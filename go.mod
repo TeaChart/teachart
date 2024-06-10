@@ -4,7 +4,7 @@ go 1.22
 
 require (
 	github.com/compose-spec/compose-go/v2 v2.0.0-rc.7
-	github.com/docker/cli v25.0.4+incompatible
+	github.com/docker/cli v26.1.4+incompatible
 	github.com/docker/compose/v2 v2.24.6
 	github.com/go-git/go-git/v5 v5.11.0
 	github.com/gosuri/uitable v0.0.4
@@ -52,6 +52,7 @@ require (
 	github.com/containerd/containerd v1.7.12 // indirect
 	github.com/containerd/continuity v0.4.3 // indirect
 	github.com/containerd/log v0.1.0 // indirect
+	github.com/containerd/platforms v0.2.0 // indirect
 	github.com/containerd/typeurl/v2 v2.1.1 // indirect
 	github.com/cyphar/filepath-securejoin v0.2.4 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
