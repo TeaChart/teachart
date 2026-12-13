@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
-	"github.com/docker/compose/v2/pkg/api"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/app"

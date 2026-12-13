@@ -8,8 +8,7 @@ import (
 	"os"
 
 	"github.com/compose-spec/compose-go/v2/cli"
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
-	"github.com/docker/compose/v2/pkg/api"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -103,7 +102,7 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		if err != nil {
 			return nil, errors.Wrap(err, "Create compose client error")
 		}
-		return client.Config(ctx, pofs, api.ConfigOptions{
+		return client.Config(ctx, pofs, compose.ConfigOptions{
 			Format:              opts.Format,
 			ResolveImageDigests: opts.resolveImageDigests,
 		})

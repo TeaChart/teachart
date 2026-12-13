@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/yp05327/teachart/pkg/values"
 )
 

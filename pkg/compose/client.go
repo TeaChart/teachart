@@ -10,10 +10,18 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	docker_cmd "github.com/docker/cli/cli/command"
 	"github.com/docker/cli/cli/flags"
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
-	"github.com/docker/compose/v2/pkg/api"
-	"github.com/docker/compose/v2/pkg/compose"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 )
+
+// Matches compose's unexported skipUnsupportedAttributesWarning constant.
+const skipUnsupportedAttributesWarning = 1
+
+type ConfigOptions struct {
+	Format              string
+	ResolveImageDigests bool
+}
 
 type Client struct {
 	*compose_cmd.ProjectOptions
@@ -36,16 +44,21 @@ func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Cli
 		return nil, err
 	}
 
+	composeService, err := compose.NewComposeService(dockerCli)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Client{
 		ProjectOptions: projectOpts,
 		dockerCli:      dockerCli,
-		composeService: compose.NewComposeService(dockerCli),
+		composeService: composeService,
 		services:       services,
 	}, nil
 }
 
 func (c *Client) toProject(ctx context.Context, pofs []cli.ProjectOptionsFn) (*types.Project, error) {
-	project, _, err := c.ToProject(ctx, c.dockerCli, c.services, pofs...)
+	project, _, err := c.ToProject(ctx, c.dockerCli, c.composeService, c.services, skipUnsupportedAttributesWarning, pofs...)
 	return project, err
 }
 
@@ -73,7 +86,7 @@ func (c *Client) Down(ctx context.Context, downOpts api.DownOptions) error {
 	return c.composeService.Down(ctx, c.ProjectName, downOpts)
 }
 
-func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, configOpts api.ConfigOptions) ([]byte, error) {
+func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, configOpts ConfigOptions) ([]byte, error) {
 	project, err := c.toProject(ctx, []cli.ProjectOptionsFn{
 		cli.WithResolvedPaths(true),
 		cli.WithDiscardEnvFile,
