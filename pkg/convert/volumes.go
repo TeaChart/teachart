@@ -188,7 +188,7 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.DefaultMode, configFileMode, source.Optional)
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
-		dir := "configmap-" + source.Name
+		dir := fileDir("configmap-"+source.Name, entry.mode, configFileMode)
 		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if err := c.registerConfig(name, fileRef); err != nil {
@@ -211,7 +211,7 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.DefaultMode, secretFileMode, source.Optional)
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
-		dir := "secret-" + source.SecretName
+		dir := fileDir("secret-"+source.SecretName, entry.mode, secretFileMode)
 		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if existing, exists := c.secretsC[name]; exists && existing.File != fileRef {
@@ -222,6 +222,13 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 	}
 	c.warnMissingSubPath(svc, mount, entries)
 	return nil
+}
+
+func fileDir(dir string, mode, defaultMode os.FileMode) string {
+	if mode == defaultMode {
+		return dir
+	}
+	return fmt.Sprintf("%s-%04o", dir, mode)
 }
 
 func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, content map[string][]byte, items []corev1.KeyToPath, defaultMode *int32, fallback os.FileMode, optional *bool) []fileEntry {

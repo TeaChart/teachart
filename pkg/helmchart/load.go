@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/registry"
@@ -61,14 +62,33 @@ func attachMissingDependencies(ch *chart.Chart, baseDir string, s Source, depth 
 }
 
 func lockedVersion(ch *chart.Chart, dep *chart.Dependency) string {
-	if ch.Lock != nil {
-		for _, locked := range ch.Lock.Dependencies {
-			if locked.Name == dep.Name && locked.Version != "" {
-				return locked.Version
-			}
+	if ch.Lock == nil {
+		return dep.Version
+	}
+	for _, locked := range ch.Lock.Dependencies {
+		if locked.Name == dep.Name && locked.Repository == dep.Repository && satisfies(dep.Version, locked.Version) {
+			return locked.Version
 		}
 	}
 	return dep.Version
+}
+
+func satisfies(constraint, version string) bool {
+	if version == "" {
+		return false
+	}
+	if strings.TrimSpace(constraint) == "" {
+		return true
+	}
+	c, err := semver.NewConstraint(constraint)
+	if err != nil {
+		return false
+	}
+	v, err := semver.NewVersion(version)
+	if err != nil {
+		return false
+	}
+	return c.Check(v)
 }
 
 func fetchDependency(dep *chart.Dependency, version, baseDir string, s Source) (*chart.Chart, string, error) {

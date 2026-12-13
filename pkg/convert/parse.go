@@ -73,27 +73,55 @@ func (o object) displayName() string {
 func parseInputs(inputs []Input) ([]object, error) {
 	var objects []object
 	for _, input := range inputs {
-		decoder := k8syaml.NewYAMLToJSONDecoder(strings.NewReader(input.Content))
-		for {
-			var raw map[string]any
-			err := decoder.Decode(&raw)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return nil, &NotManifestsError{Source: input.Name, Reason: "cannot parse document", Err: err}
-			}
-			if len(raw) == 0 {
-				continue
-			}
+		err := forEachDocument(input, func(raw map[string]any) error {
 			parsed, err := expandDocument(input.Name, raw)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			objects = append(objects, parsed...)
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	return objects, nil
+}
+
+func forEachDocument(input Input, visit func(raw map[string]any) error) error {
+	decoder := k8syaml.NewYAMLToJSONDecoder(strings.NewReader(input.Content))
+	for {
+		var raw map[string]any
+		err := decoder.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return &NotManifestsError{Source: input.Name, Reason: "cannot parse document", Err: err}
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		if err := visit(raw); err != nil {
+			return err
+		}
+	}
+}
+
+var errStopWalking = errors.New("stop")
+
+// ContainsManifest reports whether any document of the input has a top-level
+// apiVersion and kind. Documents after a parse error are not inspected.
+func ContainsManifest(input Input) bool {
+	err := forEachDocument(input, func(raw map[string]any) error {
+		apiVersion, _ := raw["apiVersion"].(string)
+		kind, _ := raw["kind"].(string)
+		if apiVersion != "" && kind != "" {
+			return errStopWalking
+		}
+		return nil
+	})
+	return errors.Is(err, errStopWalking)
 }
 
 func expandDocument(source string, raw map[string]any) ([]object, error) {

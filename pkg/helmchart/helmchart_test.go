@@ -391,4 +391,17 @@ func TestLoadFetchesDependencyAtLockedVersion(t *testing.T) {
 	if got := versionOf(map[string]string{"Chart.yaml": chartYAML}); got != "2.0.0" {
 		t.Errorf("unlocked chart resolved version %s, want 2.0.0", got)
 	}
+
+	lockFor := func(repository, version string) string {
+		return "dependencies:\n- name: child\n  repository: " + repository + "\n  version: " + version + "\ndigest: sha256:0\ngenerated: \"2024-01-01T00:00:00Z\"\n"
+	}
+	staleLocks := map[string]string{
+		"lock for another repository":    lockFor("https://other.example.com/charts", "1.0.0"),
+		"lock version outside the range": lockFor(server.URL, "0.5.0"),
+	}
+	for name, staleLock := range staleLocks {
+		if got := versionOf(map[string]string{"Chart.yaml": chartYAML, "Chart.lock": staleLock}); got != "2.0.0" {
+			t.Errorf("%s: resolved version %s, want 2.0.0 from Chart.yaml", name, got)
+		}
+	}
 }

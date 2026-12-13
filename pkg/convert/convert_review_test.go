@@ -166,10 +166,10 @@ volumes:
 	for _, file := range result.Files {
 		modes[file.Path] = file.Mode
 	}
-	assert.Equal(t, os.FileMode(0o755), modes["files/configmap-cfg/a.conf"])
-	assert.Equal(t, os.FileMode(0o400), modes["files/configmap-cfg/b.conf"])
+	assert.Equal(t, os.FileMode(0o755), modes["files/configmap-cfg-0755/a.conf"])
+	assert.Equal(t, os.FileMode(0o400), modes["files/configmap-cfg-0400/b.conf"])
 	assert.Equal(t, os.FileMode(0o644), modes["files/configmap-cfg/c.conf"])
-	assert.Equal(t, os.FileMode(0o440), modes["files/secret-sec/xkey"])
+	assert.Equal(t, os.FileMode(0o440), modes["files/secret-sec-0440/xkey"])
 	assert.Equal(t, os.FileMode(0o600), modes["files/secret-sec/ykey"])
 }
 
@@ -182,4 +182,52 @@ func TestCheckManifests(t *testing.T) {
 	err := CheckManifests([]Input{{Name: "values.yaml", Content: "replicas: 2\n"}})
 	require.ErrorAs(t, err, &notManifests)
 	assert.Equal(t, "values.yaml", notManifests.Source)
+}
+
+func TestContainsManifest(t *testing.T) {
+	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+	assert.True(t, ContainsManifest(Input{Name: "a.yaml", Content: manifest}))
+	assert.True(t, ContainsManifest(Input{Name: "mixed.yaml", Content: "replicas: 2\n---\n" + manifest}))
+	assert.False(t, ContainsManifest(Input{Name: "values.yaml", Content: "replicas: 2\n---\nname: x\n"}))
+	assert.False(t, ContainsManifest(Input{Name: "kind-only.yaml", Content: "kind: Pod\n"}))
+	assert.False(t, ContainsManifest(Input{Name: "empty.yaml", Content: "# nothing\n"}))
+}
+
+func TestConvertSameKeyWithDifferentModesGetsOwnFiles(t *testing.T) {
+	manifest := joinDocs(
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg}\ndata: {run.sh: echo}\n",
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: sec}\nstringData: {key: v}\n",
+		deployment("web", `
+containers:
+- name: web
+  image: nginx
+  volumeMounts:
+  - {name: plain, mountPath: /etc/plain}
+  - {name: exec, mountPath: /etc/exec}
+  - {name: secplain, mountPath: /etc/secplain}
+  - {name: secopen, mountPath: /etc/secopen}
+volumes:
+- name: plain
+  configMap: {name: cfg}
+- name: exec
+  configMap:
+    name: cfg
+    items: [{key: run.sh, path: run.sh, mode: 0755}]
+- name: secplain
+  secret: {secretName: sec}
+- name: secopen
+  secret:
+    secretName: sec
+    items: [{key: key, path: key, mode: 0444}]
+`),
+	)
+	result := convertManifest(t, manifest)
+	modes := map[string]os.FileMode{}
+	for _, file := range result.Files {
+		modes[file.Path] = file.Mode
+	}
+	assert.Equal(t, os.FileMode(0o644), modes["files/configmap-cfg/run.sh"])
+	assert.Equal(t, os.FileMode(0o755), modes["files/configmap-cfg-0755/run.sh"])
+	assert.Equal(t, os.FileMode(0o600), modes["files/secret-sec/key"])
+	assert.Equal(t, os.FileMode(0o444), modes["files/secret-sec-0444/key"])
 }

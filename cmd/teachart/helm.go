@@ -217,7 +217,7 @@ func checkTeachartOutput(files map[string]string) error {
 		if (ext != ".yaml" && ext != ".yml") || strings.TrimSpace(files[name]) == "" {
 			continue
 		}
-		if convert.CheckManifests([]convert.Input{{Name: name, Content: files[name]}}) == nil {
+		if convert.ContainsManifest(convert.Input{Name: name, Content: files[name]}) {
 			return wrongChartTypeError(helmchart.TypeTeaChart,
 				fmt.Errorf("%s: rendered content is Kubernetes manifests", name))
 		}
