@@ -1,0 +1,339 @@
+// Copyright © 2024 TeaChart Authors
+
+package helmchart
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v3/pkg/chart/loader"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/cli/values"
+)
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func newChartDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "demo")
+	writeFiles(t, dir, files)
+	return dir
+}
+
+const demoChartYAML = "apiVersion: v2\nname: demo\nversion: 0.1.0\n"
+
+const demoConfigMap = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+data:
+  chart: {{ .Chart.Name }}
+  kube: {{ .Capabilities.KubeVersion.Version }}
+`
+
+func TestParseChartType(t *testing.T) {
+	for _, valid := range []string{"auto", "helm", "teachart"} {
+		got, err := ParseChartType(valid)
+		if err != nil || string(got) != valid {
+			t.Errorf("ParseChartType(%q) = %q, %v", valid, got, err)
+		}
+	}
+	_, err := ParseChartType("docker")
+	if err == nil || !strings.Contains(err.Error(), "auto") || !strings.Contains(err.Error(), "teachart") {
+		t.Errorf("expected an error listing valid values, got %v", err)
+	}
+}
+
+func TestDetectType(t *testing.T) {
+	helmDir := newChartDir(t, map[string]string{"Chart.yaml": demoChartYAML})
+	teaDir := newChartDir(t, map[string]string{"Chart.yaml": "name: demo\nversion: 0.1.0\n"})
+
+	if got, err := DetectType(helmDir); err != nil || got != TypeHelm {
+		t.Errorf("helm dir: got %q, %v", got, err)
+	}
+	if got, err := DetectType(teaDir); err != nil || got != TypeTeaChart {
+		t.Errorf("teachart dir: got %q, %v", got, err)
+	}
+
+	archive := filepath.Join(t.TempDir(), "demo-0.1.0.tgz")
+	writeArchive(t, archive, map[string]string{
+		"demo/templates/Chart.yaml": "ignored: true\n",
+		"demo/Chart.yaml":           demoChartYAML,
+	})
+	if got, err := DetectType(archive); err != nil || got != TypeHelm {
+		t.Errorf("helm archive: got %q, %v", got, err)
+	}
+
+	if _, err := DetectType(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("expected an error for a missing path")
+	}
+}
+
+func writeArchive(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	for name, content := range files {
+		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSourceKind(t *testing.T) {
+	existing := t.TempDir()
+	tests := []struct {
+		name   string
+		source Source
+		want   SourceKind
+	}{
+		{"existing path", Source{Ref: existing}, SourceLocal},
+		{"existing path beats repo", Source{Ref: existing, RepoURL: "https://example.com"}, SourceLocal},
+		{"oci", Source{Ref: "oci://ghcr.io/org/chart"}, SourceOCI},
+		{"repo", Source{Ref: "podinfo", RepoURL: "https://example.com"}, SourceRepo},
+		{"git repo name", Source{Ref: "gitea"}, SourceGit},
+	}
+	for _, tt := range tests {
+		if got := tt.source.Kind(); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestSourceValidate(t *testing.T) {
+	err := Source{Ref: "oci://ghcr.io/org/chart", RepoURL: "https://example.com"}.Validate()
+	if err == nil || !strings.Contains(err.Error(), "--repo") {
+		t.Errorf("expected a conflict error, got %v", err)
+	}
+	if err := (Source{Ref: "oci://ghcr.io/org/chart"}).Validate(); err != nil {
+		t.Error(err)
+	}
+	if err := (Source{Ref: "podinfo", RepoURL: "https://example.com"}).Validate(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestLocateRejectsGitSource(t *testing.T) {
+	if _, err := Locate(context.Background(), Source{Ref: "no-such-git-repo-name"}); err == nil {
+		t.Error("expected an error for a git source")
+	}
+}
+
+func TestLocateLocalPathIsAbsolute(t *testing.T) {
+	dir := newChartDir(t, map[string]string{"Chart.yaml": demoChartYAML})
+	got, err := Locate(context.Background(), Source{Ref: dir})
+	if err != nil || got != dir {
+		t.Errorf("got %q, %v, want %q", got, err, dir)
+	}
+}
+
+func TestLocateFromRepo(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "demo-0.1.0.tgz")
+	writeArchive(t, archive, map[string]string{
+		"demo/Chart.yaml":               demoChartYAML,
+		"demo/templates/configmap.yaml": demoConfigMap,
+	})
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			fmt.Fprintf(w, "apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 0.1.0\n      apiVersion: v2\n      urls:\n        - %s/demo-0.1.0.tgz\n", serverURL)
+		case "/demo-0.1.0.tgz":
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	serverURL = server.URL
+
+	cache := t.TempDir()
+	t.Setenv("HELM_REPOSITORY_CACHE", cache)
+	t.Setenv("HELM_REPOSITORY_CONFIG", filepath.Join(t.TempDir(), "repositories.yaml"))
+
+	located, err := Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: "latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(located) != cache {
+		t.Errorf("chart %s was not placed in the Helm cache %s", located, cache)
+	}
+	ch, err := loader.Load(located)
+	if err != nil || ch.Name() != "demo" {
+		t.Fatalf("loaded chart: %v, %v", ch, err)
+	}
+
+	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: ">=9.0.0"})
+	if err == nil || !strings.Contains(err.Error(), "demo") || !strings.Contains(err.Error(), ">=9.0.0") {
+		t.Errorf("expected an error naming chart and version, got %v", err)
+	}
+
+	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: "http://127.0.0.1:1"})
+	if err == nil || !strings.Contains(err.Error(), "demo") {
+		t.Errorf("expected an error naming the chart, got %v", err)
+	}
+}
+
+func TestLoadAttachesFileDependencyWithoutWriting(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "parent")
+	writeFiles(t, root, map[string]string{
+		"parent/Chart.yaml":              "apiVersion: v2\nname: parent\nversion: 0.1.0\ndependencies:\n  - name: child\n    version: 0.2.0\n    repository: file://../child\n",
+		"child/Chart.yaml":               "apiVersion: v2\nname: child\nversion: 0.2.0\n",
+		"child/templates/configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: from-child\n",
+	})
+
+	ch, err := Load(parent, Source{Ref: parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Dependencies()) != 1 || ch.Dependencies()[0].Name() != "child" {
+		t.Fatalf("dependency not attached: %v", ch.Dependencies())
+	}
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "Chart.yaml" {
+			t.Errorf("unexpected file written to the chart directory: %s", entry.Name())
+		}
+	}
+
+	rendered, err := Render(ch, RenderOptions{ReleaseName: "rel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rendered.Manifests) != 1 || rendered.Manifests[0].Name != "parent/charts/child/templates/configmap.yaml" {
+		t.Errorf("unexpected manifests: %+v", rendered.Manifests)
+	}
+}
+
+func TestLoadReportsMissingDependency(t *testing.T) {
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 0.1.0\ndependencies:\n  - name: child\n    version: 0.2.0\n    repository: file://../nowhere\n",
+	})
+	if _, err := Load(dir, Source{Ref: dir}); err == nil || !strings.Contains(err.Error(), "child") {
+		t.Errorf("expected an error naming the dependency, got %v", err)
+	}
+}
+
+func TestRender(t *testing.T) {
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml":               demoChartYAML,
+		"templates/configmap.yaml": demoConfigMap,
+		"templates/NOTES.txt":      "notes for {{ .Release.Name }}\n",
+		"templates/hook.yaml":      "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: hook\n  annotations:\n    helm.sh/hook: pre-install\n",
+		"templates/lookup.yaml":    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: lookup\ndata:\n  found: {{ (lookup \"v1\" \"Pod\" \"default\" \"x\") | empty | quote }}\n",
+	})
+	ch, err := Load(dir, Source{Ref: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rendered, err := Render(ch, RenderOptions{ReleaseName: "rel", Namespace: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := rendered.ManifestsYAML()
+	for _, want := range []string{
+		"# Source: demo/templates/configmap.yaml",
+		"name: rel",
+		"namespace: prod",
+		"chart: demo",
+		"kube: " + chartutil.DefaultCapabilities.KubeVersion.Version,
+		"found: \"true\"",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if rendered.Notes != "notes for rel\n" {
+		t.Errorf("notes: %q", rendered.Notes)
+	}
+	last := rendered.Manifests[len(rendered.Manifests)-1]
+	if last.Name != "demo/templates/hook.yaml" {
+		t.Errorf("hooks must come last, got %s", last.Name)
+	}
+	if strings.Contains(out, "NOTES") {
+		t.Errorf("NOTES.txt leaked into the manifests:\n%s", out)
+	}
+
+	defaults, err := Render(ch, RenderOptions{ReleaseName: "rel"})
+	if err != nil || !strings.Contains(defaults.ManifestsYAML(), "namespace: default") {
+		t.Errorf("default namespace missing: %v", err)
+	}
+
+	overridden, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "v1.20.3"})
+	if err != nil || !strings.Contains(overridden.ManifestsYAML(), "kube: v1.20.3") {
+		t.Errorf("kube version override missing: %v", err)
+	}
+
+	if _, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "not-a-version"}); err == nil {
+		t.Error("expected an error for an invalid kube version")
+	}
+}
+
+func TestRenderValuesAndSchema(t *testing.T) {
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml":               demoChartYAML,
+		"values.yaml":              "replicas: 1\n",
+		"values.schema.json":       `{"type":"object","properties":{"replicas":{"type":"integer"}}}`,
+		"templates/configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  replicas: {{ .Values.replicas | quote }}\n",
+	})
+	ch, err := Load(dir, Source{Ref: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rendered, err := Render(ch, RenderOptions{ReleaseName: "rel", Values: values.Options{Values: []string{"replicas=3"}}})
+	if err != nil || !strings.Contains(rendered.ManifestsYAML(), `replicas: "3"`) {
+		t.Fatalf("--set not applied: %v", err)
+	}
+
+	rendered, err = Render(ch, RenderOptions{ReleaseName: "rel", Values: values.Options{StringValues: []string{"replicas=many"}}})
+	if err == nil || rendered != nil {
+		t.Errorf("expected a schema error and no output, got %v, %v", rendered, err)
+	}
+}
