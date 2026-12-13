@@ -18,7 +18,6 @@ import (
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
 	"helm.sh/helm/v3/pkg/cli/values"
-	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
 type helmOptions struct {
@@ -149,31 +148,28 @@ func checkRenderedManifests(chart *resolvedChart, rendered *helmchart.Rendered) 
 	if !chart.forced {
 		return nil
 	}
-	for _, manifest := range rendered.Manifests {
-		documents, err := decodeDocuments(manifest.Content)
-		if err != nil {
-			return wrongChartTypeError(chart.chartType, fmt.Errorf("%s: %w", manifest.Name, err))
-		}
-		for _, document := range documents {
-			if !hasAPIVersionAndKind(document) {
-				return wrongChartTypeError(chart.chartType,
-					fmt.Errorf("%s: rendered content is not Kubernetes manifests", manifest.Name))
-			}
-		}
+	err := convert.CheckManifests(manifestInputs(rendered))
+	var notManifests *convert.NotManifestsError
+	if errors.As(err, &notManifests) {
+		return wrongChartTypeError(chart.chartType,
+			fmt.Errorf("%s: %s: rendered content is not Kubernetes manifests", notManifests.Source, notManifests.Reason))
 	}
 	return nil
 }
 
+func manifestInputs(rendered *helmchart.Rendered) []convert.Input {
+	inputs := make([]convert.Input, 0, len(rendered.Manifests))
+	for _, manifest := range rendered.Manifests {
+		inputs = append(inputs, convert.Input{Name: manifest.Name, Content: manifest.Content})
+	}
+	return inputs
+}
 func convertHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *helmOptions, valueOpts values.Options) (*helmchart.Rendered, *convert.Result, error) {
 	rendered, err := renderHelmChart(chart, global, h, valueOpts)
 	if err != nil {
 		return nil, nil, err
 	}
-	inputs := make([]convert.Input, 0, len(rendered.Manifests))
-	for _, manifest := range rendered.Manifests {
-		inputs = append(inputs, convert.Input{Name: manifest.Name, Content: manifest.Content})
-	}
-	result, err := convert.Convert(inputs, convert.Options{
+	result, err := convert.Convert(manifestInputs(rendered), convert.Options{
 		ProjectName: global.GetProjectName(),
 		Namespace:   h.namespace,
 		PublishAll:  h.publishAll,
@@ -209,7 +205,6 @@ func printWarnings(w io.Writer, result *convert.Result) {
 	}
 }
 
-// checkTeachartOutput rejects rendered files that hold Kubernetes manifests.
 func checkTeachartOutput(files map[string]string) error {
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -222,40 +217,10 @@ func checkTeachartOutput(files map[string]string) error {
 		if (ext != ".yaml" && ext != ".yml") || strings.TrimSpace(files[name]) == "" {
 			continue
 		}
-		documents, err := decodeDocuments(files[name])
-		if err != nil {
-			continue
-		}
-		for _, document := range documents {
-			if hasAPIVersionAndKind(document) {
-				return wrongChartTypeError(helmchart.TypeTeaChart,
-					fmt.Errorf("%s: rendered content is Kubernetes manifests", name))
-			}
+		if convert.CheckManifests([]convert.Input{{Name: name, Content: files[name]}}) == nil {
+			return wrongChartTypeError(helmchart.TypeTeaChart,
+				fmt.Errorf("%s: rendered content is Kubernetes manifests", name))
 		}
 	}
 	return nil
-}
-
-func decodeDocuments(content string) ([]map[string]any, error) {
-	decoder := k8syaml.NewYAMLToJSONDecoder(strings.NewReader(content))
-	var documents []map[string]any
-	for {
-		var document map[string]any
-		err := decoder.Decode(&document)
-		if errors.Is(err, io.EOF) {
-			return documents, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if len(document) > 0 {
-			documents = append(documents, document)
-		}
-	}
-}
-
-func hasAPIVersionAndKind(document map[string]any) bool {
-	apiVersion, _ := document["apiVersion"].(string)
-	kind, _ := document["kind"].(string)
-	return apiVersion != "" && kind != ""
 }

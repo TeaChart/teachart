@@ -96,6 +96,13 @@ func TestConvertFailureDoesNotCreateOutputDir(t *testing.T) {
 	assert.NoDirExists(t, outputDir)
 }
 
+func TestConvertRejectsEmptyImageNamingTheService(t *testing.T) {
+	outputDir, _, _, err := convertHelmTestChart(t, "--set", "web.image.repository=")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "service demo-web")
+	assert.NoDirExists(t, outputDir)
+}
+
 func TestConvertRejectsRepoWithOCIReference(t *testing.T) {
 	outputDir := filepath.Join(t.TempDir(), "out")
 	_, _, err := runTeachart(t, "convert", "oci://example.invalid/charts/podinfo",

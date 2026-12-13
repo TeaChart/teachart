@@ -52,13 +52,13 @@ type converter struct {
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
 
-	services map[string]*types.ServiceConfig
-	volumes  types.Volumes
-	configs  types.Configs
-	secretsC types.Secrets
-	files    map[string]File
-	// volumeOwners records which workload first claimed a volume claim template name.
-	volumeOwners map[string]string
+	services      map[string]*types.ServiceConfig
+	volumes       types.Volumes
+	configs       types.Configs
+	secretsC      types.Secrets
+	files         map[string]File
+	volumeOwners  map[string]string
+	memoryDropped map[string]bool
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
@@ -66,16 +66,17 @@ type converter struct {
 
 func newConverter(opts Options) *converter {
 	return &converter{
-		opts:         opts,
-		configMaps:   map[string]corev1.ConfigMap{},
-		secrets:      map[string]corev1.Secret{},
-		services:     map[string]*types.ServiceConfig{},
-		volumes:      types.Volumes{},
-		configs:      types.Configs{},
-		secretsC:     types.Secrets{},
-		files:        map[string]File{},
-		volumeOwners: map[string]string{},
-		skipped:      map[skipGroup][]string{},
+		opts:          opts,
+		configMaps:    map[string]corev1.ConfigMap{},
+		secrets:       map[string]corev1.Secret{},
+		services:      map[string]*types.ServiceConfig{},
+		volumes:       types.Volumes{},
+		configs:       types.Configs{},
+		secretsC:      types.Secrets{},
+		files:         map[string]File{},
+		volumeOwners:  map[string]string{},
+		memoryDropped: map[string]bool{},
+		skipped:       map[skipGroup][]string{},
 	}
 }
 
@@ -255,29 +256,26 @@ func (c *converter) sortedFiles() []File {
 }
 
 func (c *converter) addPreInstallDependencies() {
-	var jobServices []string
-	jobOwned := map[string]bool{}
+	var preInstallServices []string
+	excluded := map[string]bool{}
 	for _, w := range c.workloads {
-		if !w.isJob {
+		if !w.preInstall {
 			continue
 		}
+		preInstallServices = append(preInstallServices, w.mainServices...)
 		for _, name := range w.allServices {
-			jobOwned[name] = true
-		}
-		if w.preInstall {
-			jobServices = append(jobServices, w.mainServices...)
+			excluded[name] = true
 		}
 	}
 	for _, name := range sortedKeys(c.services) {
-		if jobOwned[name] {
+		if excluded[name] {
 			continue
 		}
-		for _, job := range jobServices {
+		for _, job := range preInstallServices {
 			c.addDependency(c.services[name], job)
 		}
 	}
 }
-
 func (c *converter) addDependency(svc *types.ServiceConfig, dependency string) {
 	if svc.DependsOn == nil {
 		svc.DependsOn = types.DependsOnConfig{}

@@ -41,9 +41,7 @@ type WarningKind int
 const (
 	// WarningSkip means a resource or field was dropped; it counts for --strict.
 	WarningSkip WarningKind = iota
-	// WarningNotice is informational.
 	WarningNotice
-	// WarningConflict means a host port is published by several services.
 	WarningConflict
 )
 
@@ -52,7 +50,6 @@ type Warning struct {
 	Message string
 }
 
-// File is an auxiliary file referenced by compose.yaml.
 type File struct {
 	// Path is relative to the output directory and uses forward slashes.
 	Path    string
@@ -103,7 +100,6 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 	return result, nil
 }
 
-// Skipped returns the warnings about dropped resources or fields.
 func (r *Result) Skipped() []Warning {
 	var skipped []Warning
 	for _, w := range r.Warnings {

@@ -48,7 +48,7 @@ func attachMissingDependencies(ch *chart.Chart, baseDir string, s Source, depth 
 		if present[dep.Name] {
 			continue
 		}
-		sub, subDir, err := fetchDependency(dep, baseDir, s)
+		sub, subDir, err := fetchDependency(dep, lockedVersion(ch, dep), baseDir, s)
 		if err != nil {
 			return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
 		}
@@ -60,7 +60,18 @@ func attachMissingDependencies(ch *chart.Chart, baseDir string, s Source, depth 
 	return nil
 }
 
-func fetchDependency(dep *chart.Dependency, baseDir string, s Source) (*chart.Chart, string, error) {
+func lockedVersion(ch *chart.Chart, dep *chart.Dependency) string {
+	if ch.Lock != nil {
+		for _, locked := range ch.Lock.Dependencies {
+			if locked.Name == dep.Name && locked.Version != "" {
+				return locked.Version
+			}
+		}
+	}
+	return dep.Version
+}
+
+func fetchDependency(dep *chart.Dependency, version, baseDir string, s Source) (*chart.Chart, string, error) {
 	repository := strings.TrimSpace(dep.Repository)
 
 	switch {
@@ -80,12 +91,12 @@ func fetchDependency(dep *chart.Dependency, baseDir string, s Source) (*chart.Ch
 		return fetchRemoteDependency(func() (string, error) {
 			ref := strings.TrimSuffix(repository, "/") + "/" + dep.Name
 			username, password := credentialsForHost(repository, s)
-			return locateFromOCI(ref, dep.Version, username, password)
+			return locateFromOCI(ref, version, username, password)
 		})
 	case strings.HasPrefix(repository, "http://") || strings.HasPrefix(repository, "https://"):
 		return fetchRemoteDependency(func() (string, error) {
 			username, password := credentialsForHost(repository, s)
-			return locateFromRepo(repository, dep.Name, dep.Version, username, password)
+			return locateFromRepo(repository, dep.Name, version, username, password)
 		})
 	default:
 		return nil, "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)

@@ -15,6 +15,36 @@ import (
 
 const notManifestsHint = "rendered content is not Kubernetes manifests; maybe wrong --chart-type?"
 
+type NotManifestsError struct {
+	Source string
+	Reason string
+	Err    error
+}
+
+func (e *NotManifestsError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("%s: %s: %v: %s", e.Source, e.Reason, e.Err, notManifestsHint)
+	}
+	return fmt.Sprintf("%s: %s: %s", e.Source, e.Reason, notManifestsHint)
+}
+
+func (e *NotManifestsError) Unwrap() error { return e.Err }
+
+var ErrNoDocuments = errors.New("no YAML documents")
+
+// CheckManifests returns a *NotManifestsError when an input is not made of
+// Kubernetes manifests, and ErrNoDocuments when there is nothing to check.
+func CheckManifests(inputs []Input) error {
+	objects, err := parseInputs(inputs)
+	if err != nil {
+		return err
+	}
+	if len(objects) == 0 {
+		return ErrNoDocuments
+	}
+	return nil
+}
+
 type object struct {
 	source string
 	kind   string
@@ -51,7 +81,7 @@ func parseInputs(inputs []Input) ([]object, error) {
 				break
 			}
 			if err != nil {
-				return nil, fmt.Errorf("%s: cannot parse document: %w: %s", input.Name, err, notManifestsHint)
+				return nil, &NotManifestsError{Source: input.Name, Reason: "cannot parse document", Err: err}
 			}
 			if len(raw) == 0 {
 				continue
@@ -70,7 +100,7 @@ func expandDocument(source string, raw map[string]any) ([]object, error) {
 	apiVersion, _ := raw["apiVersion"].(string)
 	kind, _ := raw["kind"].(string)
 	if apiVersion == "" || kind == "" {
-		return nil, fmt.Errorf("%s: document has no apiVersion or kind: %s", source, notManifestsHint)
+		return nil, &NotManifestsError{Source: source, Reason: "document has no apiVersion or kind"}
 	}
 
 	if kind == "List" {
@@ -79,7 +109,7 @@ func expandDocument(source string, raw map[string]any) ([]object, error) {
 		for _, item := range items {
 			itemRaw, ok := item.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("%s: List item is not an object: %s", source, notManifestsHint)
+				return nil, &NotManifestsError{Source: source, Reason: "List item is not an object"}
 			}
 			parsed, err := expandDocument(source, itemRaw)
 			if err != nil {

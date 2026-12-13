@@ -219,4 +219,19 @@ func (c *converter) reportPortConflicts() {
 	for _, key := range keys {
 		c.warn(WarningConflict, "host port %s/%s is published by several services: %s", key.host, key.protocol, strings.Join(owners[key], ", "))
 	}
+	c.reportReplicatedPorts()
+}
+
+func (c *converter) reportReplicatedPorts() {
+	for _, name := range sortedKeys(c.services) {
+		svc := c.services[name]
+		if svc.Deploy == nil || svc.Deploy.Replicas == nil || *svc.Deploy.Replicas <= 1 {
+			continue
+		}
+		for _, port := range svc.Ports {
+			if port.Published != "" {
+				c.warn(WarningConflict, "host port %s/%s of service %s cannot be bound by its %d replicas", port.Published, port.Protocol, name, *svc.Deploy.Replicas)
+			}
+		}
+	}
 }

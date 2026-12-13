@@ -9,10 +9,19 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/distribution/reference"
 	corev1 "k8s.io/api/core/v1"
 )
 
-const restartNever = "no"
+const (
+	restartNever     = "no"
+	restartAlways    = "always"
+	restartOnFailure = "on-failure"
+
+	defaultProbePeriodSeconds    = 10
+	defaultProbeTimeoutSeconds   = 1
+	defaultProbeFailureThreshold = 3
+)
 
 func (c *converter) convertWorkloads() error {
 	for _, w := range c.workloads {
@@ -85,9 +94,7 @@ func (c *converter) convertWorkload(w *workload) error {
 			}
 			initServices = append(initServices, n.name)
 		default:
-			if w.isJob {
-				svc.Restart = restartNever
-			}
+			svc.Restart = restartPolicy(w)
 			for _, init := range initServices {
 				c.addDependency(svc, init)
 			}
@@ -105,12 +112,29 @@ func (c *converter) convertWorkload(w *workload) error {
 	return nil
 }
 
+func restartPolicy(w *workload) string {
+	if w.isJob {
+		return restartNever
+	}
+	switch w.pod.RestartPolicy {
+	case corev1.RestartPolicyOnFailure:
+		return restartOnFailure
+	case corev1.RestartPolicyNever:
+		return restartNever
+	default:
+		return restartAlways
+	}
+}
+
 func intPtr(v int) *int {
 	return &v
 }
 
 func (c *converter) buildService(w *workload, n serviceName, mounts map[string]int) (*types.ServiceConfig, error) {
 	ctr := n.container
+	if _, err := reference.ParseNormalizedNamed(ctr.Image); err != nil {
+		return nil, fmt.Errorf("service %s: invalid image %q: %w", n.name, ctr.Image, err)
+	}
 	svc := &types.ServiceConfig{
 		Name:       n.name,
 		Image:      ctr.Image,
@@ -209,20 +233,21 @@ func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Cont
 		return
 	}
 	check := &types.HealthCheckConfig{Test: append(types.HealthCheckTest{"CMD"}, probe.Exec.Command...)}
-	if probe.PeriodSeconds > 0 {
-		check.Interval = durationPtr(probe.PeriodSeconds)
-	}
-	if probe.TimeoutSeconds > 0 {
-		check.Timeout = durationPtr(probe.TimeoutSeconds)
-	}
+	check.Interval = durationPtr(defaultInt32(probe.PeriodSeconds, defaultProbePeriodSeconds))
+	check.Timeout = durationPtr(defaultInt32(probe.TimeoutSeconds, defaultProbeTimeoutSeconds))
+	retries := uint64(defaultInt32(probe.FailureThreshold, defaultProbeFailureThreshold))
+	check.Retries = &retries
 	if probe.InitialDelaySeconds > 0 {
 		check.StartPeriod = durationPtr(probe.InitialDelaySeconds)
 	}
-	if probe.FailureThreshold > 0 {
-		retries := uint64(probe.FailureThreshold)
-		check.Retries = &retries
-	}
 	svc.HealthCheck = check
+}
+
+func defaultInt32(value, fallback int32) int32 {
+	if value > 0 {
+		return value
+	}
+	return fallback
 }
 
 func durationPtr(seconds int32) *types.Duration {

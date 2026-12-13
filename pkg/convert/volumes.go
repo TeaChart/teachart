@@ -127,8 +127,16 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on an emptyDir is not supported", mount.Name, svc.Name)
 		return
 	}
+	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	switch {
-	case volume.EmptyDir.Medium == corev1.StorageMediumMemory:
+	case memory && shared:
+		name := w.name + "-" + volume.Name
+		if !c.memoryDropped[name] {
+			c.memoryDropped[name] = true
+			c.warn(WarningNotice, "emptyDir %s of %s %s is shared by several containers; medium Memory is dropped because tmpfs cannot be shared", volume.Name, w.kind, w.name)
+		}
+		c.mountNamedVolume(svc, name, mount)
+	case memory:
 		tmpfs := &types.ServiceVolumeTmpfs{}
 		if limit := volume.EmptyDir.SizeLimit; limit != nil {
 			tmpfs.Size = types.UnitBytes(limit.Value())
@@ -153,6 +161,14 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 type fileEntry struct {
 	relPath string
 	key     string
+	mode    os.FileMode
+}
+
+func fileMode(defaultMode *int32, fallback os.FileMode) os.FileMode {
+	if defaultMode == nil {
+		return fallback
+	}
+	return os.FileMode(*defaultMode).Perm()
 }
 
 func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
@@ -169,11 +185,11 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 	for key, value := range cm.BinaryData {
 		content[key] = value
 	}
-	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.Optional)
+	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.DefaultMode, configFileMode, source.Optional)
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
 		dir := "configmap-" + source.Name
-		fileRef := c.registerFile(dir, entry.key, content[entry.key], configFileMode)
+		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if err := c.registerConfig(name, fileRef); err != nil {
 			return err
@@ -192,11 +208,11 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 		return nil
 	}
 	content := secretData(secret)
-	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.Optional)
+	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.DefaultMode, secretFileMode, source.Optional)
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
 		dir := "secret-" + source.SecretName
-		fileRef := c.registerFile(dir, entry.key, content[entry.key], secretFileMode)
+		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if existing, exists := c.secretsC[name]; exists && existing.File != fileRef {
 			return fmt.Errorf("secret name %q is generated for two different files", name)
@@ -208,11 +224,12 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 	return nil
 }
 
-func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, content map[string][]byte, items []corev1.KeyToPath, optional *bool) []fileEntry {
+func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, content map[string][]byte, items []corev1.KeyToPath, defaultMode *int32, fallback os.FileMode, optional *bool) []fileEntry {
+	base := fileMode(defaultMode, fallback)
 	if len(items) == 0 {
 		var entries []fileEntry
 		for key := range content {
-			entries = append(entries, fileEntry{relPath: key, key: key})
+			entries = append(entries, fileEntry{relPath: key, key: key, mode: base})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].key < entries[j].key })
 		return entries
@@ -225,7 +242,11 @@ func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, con
 			}
 			continue
 		}
-		entries = append(entries, fileEntry{relPath: item.Path, key: item.Key})
+		mode := base
+		if item.Mode != nil {
+			mode = fileMode(item.Mode, base)
+		}
+		entries = append(entries, fileEntry{relPath: item.Path, key: item.Key, mode: mode})
 	}
 	return entries
 }

@@ -273,7 +273,7 @@ services:
 `,
 		},
 		{
-			name: "pre-install job gates other services, post-install job does not",
+			name: "pre-install job gates every service except its own",
 			manifest: joinDocs(
 				deployment("web", "containers:\n- {name: web, image: nginx}"),
 				withAnnotation(workloadManifest("batch/v1", "Job", "migrate", "", "restartPolicy: Never\ncontainers:\n- {name: m, image: migrate}"), "helm.sh/hook", "pre-install,pre-upgrade"),
@@ -287,7 +287,11 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully, required: true}
   migrate: {image: migrate, restart: "no"}
-  notify: {image: notify, restart: "no"}
+  notify:
+    image: notify
+    restart: "no"
+    depends_on:
+      migrate: {condition: service_completed_successfully, required: true}
 `,
 			wantWarnings: []string{},
 		},

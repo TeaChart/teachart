@@ -115,7 +115,6 @@ func Render(ch *chart.Chart, opts RenderOptions) (*Rendered, error) {
 	return rendered, nil
 }
 
-// extractNotes removes every NOTES.txt from files and returns the root chart's one.
 func extractNotes(ch *chart.Chart, files map[string]string) string {
 	rootNotes := path.Join(ch.Name(), "templates", notesFileName)
 	notes := ""

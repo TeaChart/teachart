@@ -1,0 +1,185 @@
+// Copyright © 2024 TeaChart Authors
+
+package convert
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func podManifest(name, podSpec string) string {
+	return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + name + "\n  labels: {app: " + name + "}\nspec:\n" + indent(podSpec, 2) + "\n"
+}
+
+func convertManifest(t *testing.T, manifest string) *Result {
+	t.Helper()
+	result, err := Convert([]Input{{Name: "chart/templates/all.yaml", Content: manifest}}, Options{ProjectName: "demo"})
+	require.NoError(t, err)
+	return result
+}
+
+func TestConvertRejectsInvalidImage(t *testing.T) {
+	for _, image := range []string{"", ":1.27-alpine"} {
+		_, err := Convert([]Input{{Name: "t.yaml", Content: deployment("web", "containers:\n- {name: web, image: '"+image+"'}")}}, Options{ProjectName: "demo"})
+		require.Error(t, err, "image %q", image)
+		assert.Contains(t, err.Error(), "service web")
+	}
+}
+
+func TestConvertRestartPolicy(t *testing.T) {
+	runConvertCases(t, []convertCase{
+		{
+			name: "long-running workloads restart always, pods follow their restartPolicy, jobs and init services never restart",
+			manifest: joinDocs(
+				deployment("web", "containers:\n- {name: web, image: nginx}\ninitContainers:\n- {name: prep, image: busybox}"),
+				podManifest("failing", "restartPolicy: OnFailure\ncontainers:\n- {name: c, image: nginx}"),
+				podManifest("once", "restartPolicy: Never\ncontainers:\n- {name: c, image: nginx}"),
+				podManifest("plain", "containers:\n- {name: c, image: nginx}"),
+				workloadManifest("batch/v1", "Job", "task", "", "restartPolicy: Never\ncontainers:\n- {name: t, image: task}"),
+			),
+			want: `
+services:
+  web: {restart: always}
+  web-init-prep: {restart: "no"}
+  failing: {restart: on-failure}
+  once: {restart: "no"}
+  plain: {restart: always}
+  task: {restart: "no"}
+`,
+		},
+	})
+}
+
+func TestConvertPublishedPortOfReplicatedServiceConflicts(t *testing.T) {
+	manifest := joinDocs(
+		workloadManifest("apps/v1", "Deployment", "web", "replicas: 3", "containers:\n- {name: web, image: nginx, ports: [{containerPort: 80}]}"),
+		serviceManifest("web", "selector: {app: web}\ntype: NodePort\nports: [{port: 80, nodePort: 30080}]"),
+	)
+	result := convertManifest(t, manifest)
+	assert.Contains(t, warningStrings(result.Warnings), "conflict: host port 30080/tcp of service web cannot be bound by its 3 replicas")
+}
+
+func TestConvertExecProbeUsesKubernetesDefaults(t *testing.T) {
+	runConvertCases(t, []convertCase{
+		{
+			name:     "zero probe fields get the Kubernetes defaults",
+			manifest: deployment("web", "containers:\n- name: web\n  image: nginx\n  livenessProbe:\n    exec: {command: [check]}"),
+			want: `
+services:
+  web:
+    healthcheck: {test: [CMD, check], interval: 10s, timeout: 1s, retries: 3}
+`,
+		},
+		{
+			name:     "explicit probe fields and initial delay are kept",
+			manifest: deployment("web", "containers:\n- name: web\n  image: nginx\n  livenessProbe:\n    exec: {command: [check]}\n    periodSeconds: 5\n    timeoutSeconds: 2\n    failureThreshold: 7\n    initialDelaySeconds: 30"),
+			want: `
+services:
+  web:
+    healthcheck: {test: [CMD, check], interval: 5s, timeout: 2s, retries: 7, start_period: 30s}
+`,
+		},
+	})
+}
+
+func TestConvertSharedMemoryEmptyDirUsesNamedVolume(t *testing.T) {
+	shared := deployment("web", `
+containers:
+- {name: a, image: nginx, volumeMounts: [{name: cache, mountPath: /a}]}
+- {name: b, image: nginx, volumeMounts: [{name: cache, mountPath: /b}]}
+volumes:
+- name: cache
+  emptyDir: {medium: Memory}
+`)
+	result := convertManifest(t, shared)
+	assert.Contains(t, result.Project.Volumes, "web-cache")
+	assert.Equal(t, 1, countWarnings(result, WarningNotice, "emptyDir cache of Deployment web is shared by several containers; medium Memory is dropped because tmpfs cannot be shared"))
+	for _, name := range []string{"web-a", "web-b"} {
+		require.Len(t, result.Project.Services[name].Volumes, 1)
+		assert.Equal(t, "volume", result.Project.Services[name].Volumes[0].Type)
+		assert.Equal(t, "web-cache", result.Project.Services[name].Volumes[0].Source)
+	}
+
+	single := deployment("web", `
+containers:
+- {name: a, image: nginx, volumeMounts: [{name: cache, mountPath: /a}]}
+volumes:
+- name: cache
+  emptyDir: {medium: Memory}
+`)
+	result = convertManifest(t, single)
+	assert.Equal(t, "tmpfs", result.Project.Services["web"].Volumes[0].Type)
+	assert.Empty(t, result.Project.Volumes)
+}
+
+func countWarnings(result *Result, kind WarningKind, message string) int {
+	count := 0
+	for _, w := range result.Warnings {
+		if w.Kind == kind && w.Message == message {
+			count++
+		}
+	}
+	return count
+}
+
+func TestConvertMountedFileModes(t *testing.T) {
+	manifest := joinDocs(
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg}\ndata: {a.conf: A, b.conf: B, c.conf: C}\n",
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: sec}\nstringData: {xkey: xv, ykey: yv}\n",
+		deployment("web", `
+containers:
+- name: web
+  image: nginx
+  volumeMounts:
+  - {name: cfg, mountPath: /etc/cfg}
+  - {name: plain, mountPath: /etc/plain}
+  - {name: sec, mountPath: /etc/sec}
+  - {name: defsec, mountPath: /etc/defsec}
+volumes:
+- name: cfg
+  configMap:
+    name: cfg
+    defaultMode: 0400
+    items:
+    - {key: a.conf, path: a.conf, mode: 0755}
+    - {key: b.conf, path: b.conf}
+- name: plain
+  configMap:
+    name: cfg
+    items: [{key: c.conf, path: c.conf}]
+- name: sec
+  secret:
+    secretName: sec
+    items:
+    - {key: xkey, path: xkey, mode: 0440}
+- name: defsec
+  secret:
+    secretName: sec
+    items: [{key: ykey, path: ykey}]
+`),
+	)
+	result := convertManifest(t, manifest)
+	modes := map[string]os.FileMode{}
+	for _, file := range result.Files {
+		modes[file.Path] = file.Mode
+	}
+	assert.Equal(t, os.FileMode(0o755), modes["files/configmap-cfg/a.conf"])
+	assert.Equal(t, os.FileMode(0o400), modes["files/configmap-cfg/b.conf"])
+	assert.Equal(t, os.FileMode(0o644), modes["files/configmap-cfg/c.conf"])
+	assert.Equal(t, os.FileMode(0o440), modes["files/secret-sec/xkey"])
+	assert.Equal(t, os.FileMode(0o600), modes["files/secret-sec/ykey"])
+}
+
+func TestCheckManifests(t *testing.T) {
+	list := "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
+	assert.NoError(t, CheckManifests([]Input{{Name: "list.yaml", Content: list}}))
+	assert.ErrorIs(t, CheckManifests([]Input{{Name: "empty.yaml", Content: "# only a comment\n"}}), ErrNoDocuments)
+
+	var notManifests *NotManifestsError
+	err := CheckManifests([]Input{{Name: "values.yaml", Content: "replicas: 2\n"}})
+	require.ErrorAs(t, err, &notManifests)
+	assert.Equal(t, "values.yaml", notManifests.Source)
+}

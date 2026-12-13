@@ -23,7 +23,7 @@ spec:
           command: ["sh", "-c", "echo init done"]
       containers:
         - name: web
-          image: "{{ .Values.web.image.repository }}:{{ .Values.web.image.tag }}"
+          image: "{{ with .Values.web.image.repository }}{{ . }}:{{ $.Values.web.image.tag }}{{ end }}"
           ports:
             - name: http
               containerPort: 80

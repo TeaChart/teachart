@@ -337,3 +337,58 @@ func TestRenderValuesAndSchema(t *testing.T) {
 		t.Errorf("expected a schema error and no output, got %v, %v", rendered, err)
 	}
 }
+
+func TestLoadFetchesDependencyAtLockedVersion(t *testing.T) {
+	archives := map[string][]byte{}
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		archive := filepath.Join(t.TempDir(), "child.tgz")
+		writeArchive(t, archive, map[string]string{
+			"child/Chart.yaml": "apiVersion: v2\nname: child\nversion: " + version + "\n",
+		})
+		content, err := os.ReadFile(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archives["/child-"+version+".tgz"] = content
+	}
+
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index.yaml" {
+			fmt.Fprintf(w, "apiVersion: v1\nentries:\n  child:\n    - {name: child, version: 2.0.0, apiVersion: v2, urls: [%s/child-2.0.0.tgz]}\n    - {name: child, version: 1.0.0, apiVersion: v2, urls: [%s/child-1.0.0.tgz]}\n", serverURL, serverURL)
+			return
+		}
+		if content, ok := archives[r.URL.Path]; ok {
+			_, _ = w.Write(content)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	serverURL = server.URL
+
+	t.Setenv("HELM_REPOSITORY_CACHE", t.TempDir())
+	t.Setenv("HELM_REPOSITORY_CONFIG", filepath.Join(t.TempDir(), "repositories.yaml"))
+
+	chartYAML := "apiVersion: v2\nname: parent\nversion: 0.1.0\ndependencies:\n  - name: child\n    version: \">=1.0.0\"\n    repository: " + server.URL + "\n"
+	lock := "dependencies:\n- name: child\n  repository: " + server.URL + "\n  version: 1.0.0\ndigest: sha256:0\ngenerated: \"2024-01-01T00:00:00Z\"\n"
+
+	versionOf := func(files map[string]string) string {
+		dir := newChartDir(t, files)
+		ch, err := Load(dir, Source{Ref: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ch.Dependencies()) != 1 {
+			t.Fatalf("dependency not attached: %v", ch.Dependencies())
+		}
+		return ch.Dependencies()[0].Metadata.Version
+	}
+
+	if got := versionOf(map[string]string{"Chart.yaml": chartYAML, "Chart.lock": lock}); got != "1.0.0" {
+		t.Errorf("locked chart resolved version %s, want 1.0.0", got)
+	}
+	if got := versionOf(map[string]string{"Chart.yaml": chartYAML}); got != "2.0.0" {
+		t.Errorf("unlocked chart resolved version %s, want 2.0.0", got)
+	}
+}
