@@ -47,7 +47,7 @@ func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Cli
 
 	eventProcessor := display.Plain(dockerCli.Err())
 	if dockerCli.Err().IsTerminal() {
-		eventProcessor = display.Full(dockerCli.Err(), dockerCli.Err(), false)
+		eventProcessor = display.Full(dockerCli.Err(), dockerCli.Err(), true)
 	}
 
 	composeService, err := compose.NewComposeService(dockerCli, compose.WithEventProcessor(eventProcessor))
