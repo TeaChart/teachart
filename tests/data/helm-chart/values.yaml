@@ -1,0 +1,37 @@
+web:
+  image:
+    repository: nginx
+    tag: 1.27-alpine
+  replicas: 1
+  configValue: hello-config
+  secretValue: hello-secret
+  service:
+    port: 80
+    nodePort: 30080
+  persistence:
+    size: 1Gi
+  resources:
+    limits:
+      cpu: 500m
+      memory: 128Mi
+    requests:
+      cpu: 100m
+      memory: 64Mi
+
+backend:
+  image:
+    repository: nginx
+    tag: 1.27-alpine
+  service:
+    port: 8080
+
+orphan:
+  service:
+    port: 9090
+
+ingress:
+  enabled: true
+  host: web.example.com
+
+cache:
+  enabled: true
