@@ -57,7 +57,7 @@ func NewRootCmd(ctx context.Context, globalOptions *options.GlobalOptions) (*cob
 	flags.StringVar(&globalOptions.TempDirName, "temp-dir-name", app.DefaultTempDirName, "temp path for the generated docker compose files.")
 	flags.BoolP("help", "h", false, "help for teachart")
 
-	flags.ParseErrorsWhitelist.UnknownFlags = true
+	flags.ParseErrorsAllowlist.UnknownFlags = true
 
 	return cmd, nil
 }

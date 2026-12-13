@@ -83,7 +83,9 @@ func runTemplate(ctx context.Context, cmd *cobra.Command, opts templateOptions) 
 	}
 	files, err := renderEngine.Render(opts.values, opts.save)
 	for fileName, content := range files {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n%s\n", fileName, strings.Repeat("-", len(fileName)), content)
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n%s\n", fileName, strings.Repeat("-", len(fileName)), content); err != nil {
+			return err
+		}
 	}
 	return err
 }

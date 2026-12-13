@@ -4,6 +4,7 @@ package compose
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -18,7 +19,7 @@ type Client struct {
 	*compose_cmd.ProjectOptions
 
 	dockerCli      *docker_cmd.DockerCli
-	composeService api.Service
+	composeService api.Compose
 	services       []string
 }
 
@@ -44,7 +45,7 @@ func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Cli
 }
 
 func (c *Client) toProject(ctx context.Context, pofs []cli.ProjectOptionsFn) (*types.Project, error) {
-	project, _, err := c.ProjectOptions.ToProject(ctx, c.dockerCli, c.services, pofs...)
+	project, _, err := c.ToProject(ctx, c.dockerCli, c.services, pofs...)
 	return project, err
 }
 
@@ -80,5 +81,18 @@ func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, config
 	if err != nil {
 		return nil, err
 	}
-	return c.composeService.Config(ctx, project, configOpts)
+	if configOpts.ResolveImageDigests {
+		project, err = project.WithImagesResolved(compose.ImageDigestResolver(ctx, c.dockerCli.ConfigFile(), c.dockerCli.Client()))
+		if err != nil {
+			return nil, err
+		}
+	}
+	switch configOpts.Format {
+	case "json":
+		return project.MarshalJSON()
+	case "yaml":
+		return project.MarshalYAML()
+	default:
+		return nil, fmt.Errorf("unsupported format %q", configOpts.Format)
+	}
 }

@@ -13,9 +13,9 @@ VERSION_LDFLAGS=\
   -X go.szostok.io/version.dirtyBuild=false
 
 COBRA_CLI_PACKAGE ?= github.com/spf13/cobra-cli@v1.3.0
-GOLANGCI_LINT_PACKAGE ?= github.com/golangci/golangci-lint/cmd/golangci-lint@v1.56.1
+GOLANGCI_LINT_PACKAGE ?= github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 MISSPELL_PACKAGE ?= github.com/client9/misspell/cmd/misspell@v0.3.4
-GOVULNCHECK_PACKAGE ?= golang.org/x/vuln/cmd/govulncheck@v1.0.4
+GOVULNCHECK_PACKAGE ?= golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 TEST_TAGS ?=
 GOTESTFLAGS ?=

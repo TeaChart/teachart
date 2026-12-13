@@ -81,7 +81,7 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 			return nil, errors.Wrap(err, "Create temp directory error")
 		}
 		if !opts.Debug {
-			defer os.RemoveAll(tempDir)
+			defer func() { _ = os.RemoveAll(tempDir) }()
 		}
 
 		logrus.Debugf("Temp directory created:%s", tempDir)
@@ -111,19 +111,19 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 
 	failed := 0
 	for _, chartDir := range opts.chartDirs {
-		fmt.Fprintf(cmd.OutOrStdout(), "==> Linting %s\n", chartDir)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "==> Linting %s\n", chartDir)
 
 		content, err := lintFn(chartDir)
 		if err != nil {
-			fmt.Fprintf(cmd.OutOrStderr(), "Error %s\n", err)
+			cmd.Printf("Error %s\n", err)
 			failed++
 			continue
 		}
 
 		if !opts.Quiet {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", string(content))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", string(content))
 		}
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%d chart(s) linted, %d chart(s) failed\n", len(opts.chartDirs), failed)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d chart(s) linted, %d chart(s) failed\n", len(opts.chartDirs), failed)
 	return nil
 }

@@ -40,13 +40,15 @@ func runVersion(ctx context.Context, opts *options.VersionOptions) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stdout, json)
+		_, err = fmt.Fprintf(os.Stdout, "%v\n", json)
+		return err
 	case "yaml":
 		yaml, err := versionInfo.MarshalYAML()
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stdout, yaml)
+		_, err = fmt.Fprintln(os.Stdout, yaml)
+		return err
 	default:
 		if opts.Short {
 			fmt.Println(versionInfo.Version)

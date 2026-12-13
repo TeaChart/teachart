@@ -38,8 +38,8 @@ func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions)
 	}
 
 	if len(reposMap) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "no repositories. use `repo add` to add repos")
-		return nil
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "no repositories. use `repo add` to add repos")
+		return err
 	}
 
 	table := uitable.New()
@@ -51,6 +51,6 @@ func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions)
 		}
 		table.AddRow(name, remote.Config().URLs[0])
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), table.String())
-	return nil
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), table.String())
+	return err
 }
