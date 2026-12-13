@@ -1,0 +1,278 @@
+// Copyright © 2024 TeaChart Authors
+
+package convert
+
+import (
+	"fmt"
+	"os"
+	"path"
+	"sort"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	corev1 "k8s.io/api/core/v1"
+)
+
+const (
+	secretFileMode os.FileMode = 0o600
+	configFileMode os.FileMode = 0o644
+)
+
+func countVolumeMounts(pod corev1.PodSpec) map[string]int {
+	counts := map[string]int{}
+	for _, ctr := range pod.InitContainers {
+		for _, mount := range ctr.VolumeMounts {
+			counts[mount.Name]++
+		}
+	}
+	for _, ctr := range pod.Containers {
+		for _, mount := range ctr.VolumeMounts {
+			counts[mount.Name]++
+		}
+	}
+	return counts
+}
+
+func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[string]int) error {
+	podVolumes := map[string]corev1.Volume{}
+	for _, volume := range w.pod.Volumes {
+		podVolumes[volume.Name] = volume
+	}
+
+	for _, mount := range ctr.VolumeMounts {
+		volume, ok := podVolumes[mount.Name]
+		if !ok {
+			if claim, found := w.claimTemplate(mount.Name); found {
+				c.mountNamedVolume(svc, c.claimTemplateVolume(w, claim.Name), mount)
+				continue
+			}
+			c.warn(WarningSkip, "skipped volume mount %s of service %s: volume is not defined", mount.Name, svc.Name)
+			continue
+		}
+
+		switch {
+		case volume.ConfigMap != nil:
+			if err := c.mountConfigMap(svc, volume, mount); err != nil {
+				return err
+			}
+		case volume.Secret != nil:
+			if err := c.mountSecret(svc, volume, mount); err != nil {
+				return err
+			}
+		case volume.PersistentVolumeClaim != nil:
+			c.mountPersistentVolumeClaim(svc, volume.PersistentVolumeClaim.ClaimName, mount)
+		case volume.EmptyDir != nil:
+			c.mountEmptyDir(svc, w, volume, mount, mounts[volume.Name] > 1)
+		case volume.HostPath != nil:
+			source := volume.HostPath.Path
+			if mount.SubPath != "" {
+				source = path.Join(source, mount.SubPath)
+			}
+			svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
+				Type:     types.VolumeTypeBind,
+				Source:   source,
+				Target:   mount.MountPath,
+				ReadOnly: mount.ReadOnly,
+				Bind:     &types.ServiceVolumeBind{CreateHostPath: true},
+			})
+		default:
+			c.warn(WarningSkip, "skipped volume %s of service %s: unsupported volume type", volume.Name, svc.Name)
+		}
+	}
+	return nil
+}
+
+func (w *workload) claimTemplate(name string) (corev1.PersistentVolumeClaim, bool) {
+	for _, claim := range w.claimTemplates {
+		if claim.Name == name {
+			return claim, true
+		}
+	}
+	return corev1.PersistentVolumeClaim{}, false
+}
+
+// claimTemplateVolume names the volume after the claim template, falling back
+// to "<template>-<workload>" when another workload already uses that name.
+func (c *converter) claimTemplateVolume(w *workload, template string) string {
+	name := template
+	if owner, taken := c.volumeOwners[name]; taken && owner != w.name {
+		name = template + "-" + w.name
+	}
+	c.volumeOwners[name] = w.name
+	return name
+}
+
+func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mount corev1.VolumeMount) {
+	c.volumes[volume] = types.VolumeConfig{}
+	svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
+		Type:     types.VolumeTypeVolume,
+		Source:   volume,
+		Target:   mount.MountPath,
+		ReadOnly: mount.ReadOnly,
+		Volume:   &types.ServiceVolumeVolume{},
+	})
+}
+
+func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, claim string, mount corev1.VolumeMount) {
+	if mount.SubPath != "" {
+		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on a persistent volume claim is not supported", mount.Name, svc.Name)
+		return
+	}
+	c.mountNamedVolume(svc, claim, mount)
+}
+
+// emptyDir volumes shared by several containers of a pod become named volumes,
+// because anonymous volumes cannot be shared between services.
+func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, shared bool) {
+	if mount.SubPath != "" {
+		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on an emptyDir is not supported", mount.Name, svc.Name)
+		return
+	}
+	switch {
+	case volume.EmptyDir.Medium == corev1.StorageMediumMemory:
+		tmpfs := &types.ServiceVolumeTmpfs{}
+		if limit := volume.EmptyDir.SizeLimit; limit != nil {
+			tmpfs.Size = types.UnitBytes(limit.Value())
+		}
+		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
+			Type:   types.VolumeTypeTmpfs,
+			Target: mount.MountPath,
+			Tmpfs:  tmpfs,
+		})
+	case shared:
+		c.mountNamedVolume(svc, w.name+"-"+volume.Name, mount)
+	default:
+		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
+			Type:     types.VolumeTypeVolume,
+			Target:   mount.MountPath,
+			ReadOnly: mount.ReadOnly,
+			Volume:   &types.ServiceVolumeVolume{},
+		})
+	}
+}
+
+type fileEntry struct {
+	relPath string
+	key     string
+}
+
+func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
+	source := volume.ConfigMap
+	cm, ok := c.configMaps[source.Name]
+	if !ok {
+		c.warnMissingVolumeSource(svc, "ConfigMap", source.Name, source.Optional)
+		return nil
+	}
+	content := map[string][]byte{}
+	for key, value := range cm.Data {
+		content[key] = []byte(value)
+	}
+	for key, value := range cm.BinaryData {
+		content[key] = value
+	}
+	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.Optional)
+
+	for _, entry := range selectEntries(entries, mount.SubPath) {
+		dir := "configmap-" + source.Name
+		fileRef := c.registerFile(dir, entry.key, content[entry.key], configFileMode)
+		name := dir + "-" + entry.key
+		if err := c.registerConfig(name, fileRef); err != nil {
+			return err
+		}
+		svc.Configs = append(svc.Configs, types.ServiceConfigObjConfig{Source: name, Target: mountTarget(mount, entry)})
+	}
+	c.warnMissingSubPath(svc, mount, entries)
+	return nil
+}
+
+func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
+	source := volume.Secret
+	secret, ok := c.secrets[source.SecretName]
+	if !ok {
+		c.warnMissingVolumeSource(svc, "Secret", source.SecretName, source.Optional)
+		return nil
+	}
+	content := secretData(secret)
+	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.Optional)
+
+	for _, entry := range selectEntries(entries, mount.SubPath) {
+		dir := "secret-" + source.SecretName
+		fileRef := c.registerFile(dir, entry.key, content[entry.key], secretFileMode)
+		name := dir + "-" + entry.key
+		if existing, exists := c.secretsC[name]; exists && existing.File != fileRef {
+			return fmt.Errorf("secret name %q is generated for two different files", name)
+		}
+		c.secretsC[name] = types.SecretConfig{File: fileRef}
+		svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: name, Target: mountTarget(mount, entry)})
+	}
+	c.warnMissingSubPath(svc, mount, entries)
+	return nil
+}
+
+func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, content map[string][]byte, items []corev1.KeyToPath, optional *bool) []fileEntry {
+	if len(items) == 0 {
+		var entries []fileEntry
+		for key := range content {
+			entries = append(entries, fileEntry{relPath: key, key: key})
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].key < entries[j].key })
+		return entries
+	}
+	var entries []fileEntry
+	for _, item := range items {
+		if _, exists := content[item.Key]; !exists {
+			if optional == nil || !*optional {
+				c.warn(WarningSkip, "skipped key %s of %s %s mounted in service %s: key not found", item.Key, kind, name, svc.Name)
+			}
+			continue
+		}
+		entries = append(entries, fileEntry{relPath: item.Path, key: item.Key})
+	}
+	return entries
+}
+
+func selectEntries(entries []fileEntry, subPath string) []fileEntry {
+	if subPath == "" {
+		return entries
+	}
+	for _, entry := range entries {
+		if entry.relPath == subPath {
+			return []fileEntry{entry}
+		}
+	}
+	return nil
+}
+
+func mountTarget(mount corev1.VolumeMount, entry fileEntry) string {
+	if mount.SubPath != "" {
+		return mount.MountPath
+	}
+	return path.Join(mount.MountPath, entry.relPath)
+}
+
+func (c *converter) warnMissingSubPath(svc *types.ServiceConfig, mount corev1.VolumeMount, entries []fileEntry) {
+	if mount.SubPath == "" || len(selectEntries(entries, mount.SubPath)) > 0 {
+		return
+	}
+	c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath %s matches no key", mount.Name, svc.Name, mount.SubPath)
+}
+
+func (c *converter) warnMissingVolumeSource(svc *types.ServiceConfig, kind, name string, optional *bool) {
+	if optional != nil && *optional {
+		return
+	}
+	c.warn(WarningSkip, "skipped %s volume %s of service %s: not part of the rendered manifests", kind, name, svc.Name)
+}
+
+func (c *converter) registerFile(dir, key string, content []byte, mode os.FileMode) string {
+	relative := path.Join(filesDirName, dir, key)
+	c.files[relative] = File{Path: relative, Content: content, Mode: mode}
+	return "./" + relative
+}
+
+func (c *converter) registerConfig(name, file string) error {
+	if existing, exists := c.configs[name]; exists && existing.File != file {
+		return fmt.Errorf("config name %q is generated for two different files", name)
+	}
+	c.configs[name] = types.ConfigObjConfig{File: file}
+	return nil
+}

@@ -1,0 +1,286 @@
+// Copyright © 2024 TeaChart Authors
+
+package convert
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+)
+
+const (
+	hookAnnotation  = "helm.sh/hook"
+	hookPreInstall  = "pre-install"
+	hookPostInstall = "post-install"
+	testsDirMarker  = "/templates/tests/"
+
+	conditionCompleted = "service_completed_successfully"
+	defaultNetwork     = "default"
+	defaultNamespace   = "default"
+)
+
+type skipGroup struct {
+	noun   string
+	suffix string
+}
+
+type workload struct {
+	kind           string
+	name           string
+	podLabels      map[string]string
+	replicas       *int32
+	pod            corev1.PodSpec
+	claimTemplates []corev1.PersistentVolumeClaim
+	isJob          bool
+	preInstall     bool
+
+	mainServices []string
+	allServices  []string
+}
+
+type converter struct {
+	opts Options
+
+	workloads  []*workload
+	k8sService []corev1.Service
+	configMaps map[string]corev1.ConfigMap
+	secrets    map[string]corev1.Secret
+
+	services map[string]*types.ServiceConfig
+	volumes  types.Volumes
+	configs  types.Configs
+	secretsC types.Secrets
+	files    map[string]File
+	// volumeOwners records which workload first claimed a volume claim template name.
+	volumeOwners map[string]string
+
+	skipped  map[skipGroup][]string
+	warnings []Warning
+}
+
+func newConverter(opts Options) *converter {
+	return &converter{
+		opts:         opts,
+		configMaps:   map[string]corev1.ConfigMap{},
+		secrets:      map[string]corev1.Secret{},
+		services:     map[string]*types.ServiceConfig{},
+		volumes:      types.Volumes{},
+		configs:      types.Configs{},
+		secretsC:     types.Secrets{},
+		files:        map[string]File{},
+		volumeOwners: map[string]string{},
+		skipped:      map[skipGroup][]string{},
+	}
+}
+
+func (c *converter) warn(kind WarningKind, format string, args ...any) {
+	c.warnings = append(c.warnings, Warning{Kind: kind, Message: fmt.Sprintf(format, args...)})
+}
+
+func (c *converter) skipResource(noun, suffix, name string) {
+	group := skipGroup{noun: noun, suffix: suffix}
+	c.skipped[group] = append(c.skipped[group], name)
+}
+
+func (c *converter) reportSkipped() {
+	groups := make([]skipGroup, 0, len(c.skipped))
+	for group := range c.skipped {
+		groups = append(groups, group)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].noun != groups[j].noun {
+			return groups[i].noun < groups[j].noun
+		}
+		return groups[i].suffix < groups[j].suffix
+	})
+	for _, group := range groups {
+		names := append([]string(nil), c.skipped[group]...)
+		sort.Strings(names)
+		c.warn(WarningSkip, "skipped %d %s resource(s)%s: %s", len(names), group.noun, group.suffix, strings.Join(names, ", "))
+	}
+}
+
+// hookKind returns the noun used to report a skipped hook resource, or "" when
+// the object is not a skipped hook.
+func hookKind(obj object) (noun string, preInstall bool) {
+	source := filepath.ToSlash(obj.source)
+	hooks := splitHooks(obj.meta.Annotations[hookAnnotation])
+	for _, hook := range hooks {
+		if strings.HasPrefix(hook, "test") {
+			return "test hook", false
+		}
+	}
+	if strings.Contains(source, testsDirMarker) {
+		return "test hook", false
+	}
+	if len(hooks) == 0 {
+		return "", false
+	}
+	if obj.kind == "Job" {
+		for _, hook := range hooks {
+			if hook == hookPreInstall {
+				return "", true
+			}
+		}
+		for _, hook := range hooks {
+			if hook == hookPostInstall {
+				return "", false
+			}
+		}
+	}
+	return strings.Join(hooks, ",") + " hook", false
+}
+
+func splitHooks(annotation string) []string {
+	var hooks []string
+	for _, hook := range strings.Split(annotation, ",") {
+		if hook = strings.TrimSpace(hook); hook != "" {
+			hooks = append(hooks, hook)
+		}
+	}
+	return hooks
+}
+
+func (c *converter) collect(obj object) error {
+	noun, preInstall := hookKind(obj)
+	if noun != "" {
+		c.skipResource(noun, "", obj.displayName())
+		return nil
+	}
+
+	switch obj.kind {
+	case "ConfigMap":
+		var cm corev1.ConfigMap
+		if err := obj.decode(&cm); err != nil {
+			return err
+		}
+		c.configMaps[cm.Name] = cm
+	case "Secret":
+		var secret corev1.Secret
+		if err := obj.decode(&secret); err != nil {
+			return err
+		}
+		c.secrets[secret.Name] = secret
+	case "Service":
+		var svc corev1.Service
+		if err := obj.decode(&svc); err != nil {
+			return err
+		}
+		c.k8sService = append(c.k8sService, svc)
+	case "PersistentVolumeClaim":
+	case "Deployment":
+		var d appsv1.Deployment
+		if err := obj.decode(&d); err != nil {
+			return err
+		}
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: d.Name, podLabels: d.Spec.Template.Labels, replicas: d.Spec.Replicas, pod: d.Spec.Template.Spec})
+	case "ReplicaSet":
+		var rs appsv1.ReplicaSet
+		if err := obj.decode(&rs); err != nil {
+			return err
+		}
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: rs.Name, podLabels: rs.Spec.Template.Labels, replicas: rs.Spec.Replicas, pod: rs.Spec.Template.Spec})
+	case "StatefulSet":
+		var sts appsv1.StatefulSet
+		if err := obj.decode(&sts); err != nil {
+			return err
+		}
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: sts.Name, podLabels: sts.Spec.Template.Labels, replicas: sts.Spec.Replicas, pod: sts.Spec.Template.Spec, claimTemplates: sts.Spec.VolumeClaimTemplates})
+	case "DaemonSet":
+		var ds appsv1.DaemonSet
+		if err := obj.decode(&ds); err != nil {
+			return err
+		}
+		one := int32(1)
+		c.warn(WarningNotice, "DaemonSet %s is converted to a single replica", ds.Name)
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: ds.Name, podLabels: ds.Spec.Template.Labels, replicas: &one, pod: ds.Spec.Template.Spec})
+	case "Job":
+		var job batchv1.Job
+		if err := obj.decode(&job); err != nil {
+			return err
+		}
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: job.Name, podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true, preInstall: preInstall})
+	case "Pod":
+		var pod corev1.Pod
+		if err := obj.decode(&pod); err != nil {
+			return err
+		}
+		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: pod.Name, podLabels: pod.Labels, pod: pod.Spec})
+	default:
+		c.skipResource(obj.kind, "", obj.displayName())
+	}
+	return nil
+}
+
+func (c *converter) namespace() string {
+	if c.opts.Namespace == "" {
+		return defaultNamespace
+	}
+	return c.opts.Namespace
+}
+
+func (c *converter) project() *types.Project {
+	services := types.Services{}
+	for name, svc := range c.services {
+		services[name] = *svc
+	}
+	project := &types.Project{
+		Name:     c.opts.ProjectName,
+		Services: services,
+	}
+	if len(c.volumes) > 0 {
+		project.Volumes = c.volumes
+	}
+	if len(c.configs) > 0 {
+		project.Configs = c.configs
+	}
+	if len(c.secretsC) > 0 {
+		project.Secrets = c.secretsC
+	}
+	return project
+}
+
+func (c *converter) sortedFiles() []File {
+	files := make([]File, 0, len(c.files))
+	for _, path := range sortedKeys(c.files) {
+		files = append(files, c.files[path])
+	}
+	return files
+}
+
+func (c *converter) addPreInstallDependencies() {
+	var jobServices []string
+	jobOwned := map[string]bool{}
+	for _, w := range c.workloads {
+		if !w.isJob {
+			continue
+		}
+		for _, name := range w.allServices {
+			jobOwned[name] = true
+		}
+		if w.preInstall {
+			jobServices = append(jobServices, w.mainServices...)
+		}
+	}
+	for _, name := range sortedKeys(c.services) {
+		if jobOwned[name] {
+			continue
+		}
+		for _, job := range jobServices {
+			c.addDependency(c.services[name], job)
+		}
+	}
+}
+
+func (c *converter) addDependency(svc *types.ServiceConfig, dependency string) {
+	if svc.DependsOn == nil {
+		svc.DependsOn = types.DependsOnConfig{}
+	}
+	svc.DependsOn[dependency] = types.ServiceDependency{Condition: conditionCompleted, Required: true}
+}
