@@ -11,6 +11,7 @@ import (
 	docker_cmd "github.com/docker/cli/cli/command"
 	"github.com/docker/cli/cli/flags"
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
+	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
 )
@@ -44,7 +45,12 @@ func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Cli
 		return nil, err
 	}
 
-	composeService, err := compose.NewComposeService(dockerCli)
+	eventProcessor := display.Plain(dockerCli.Err())
+	if dockerCli.Err().IsTerminal() {
+		eventProcessor = display.Full(dockerCli.Err(), dockerCli.Err(), false)
+	}
+
+	composeService, err := compose.NewComposeService(dockerCli, compose.WithEventProcessor(eventProcessor))
 	if err != nil {
 		return nil, err
 	}
