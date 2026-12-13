@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ import (
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/compose"
 	"github.com/yp05327/teachart/pkg/engine"
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
-	"github.com/yp05327/teachart/pkg/repo"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
@@ -28,6 +29,7 @@ type installOptions struct {
 	*createOptions
 	*startOptions
 
+	helm   *helmOptions
 	values values.Options
 }
 
@@ -96,6 +98,7 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 		ChartOptions:  options.NewChartOptions(globalOptions.GetRepoRootDir()),
 		createOptions: create,
 		startOptions:  start,
+		helm:          &helmOptions{},
 		values:        values.Options{},
 	}
 
@@ -108,30 +111,14 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 			return validateFlags(opts)
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				opts.Name = args[0]
-			} else if opts.Dir == "" {
-				return fmt.Errorf("should provide a repo name or a dir path to the teachart repo\n\nUsage:%s", cmd.UseLine())
+			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine())
+			if err != nil {
+				return err
+			}
+			if chart.chartType == helmchart.TypeHelm {
+				return runInstallHelm(ctx, cmd, chart, opts)
 			}
 
-			if opts.Dir == "" {
-				manager := repo.NewManager(filepath.Join(globalOptions.GetInstallDir(), app.DefaultRepoDir), app.DefaultRemoteName)
-				if err := manager.Init(); err != nil {
-					return err
-				}
-				// prepare repo
-				authMethod, err := opts.GetAuthMethod()
-				if err != nil {
-					return err
-				}
-				if err := manager.Checkout(ctx, opts.Name, authMethod, repo.CheckOutOptions{
-					Version: opts.Version,
-					Commit:  opts.Commit,
-					Debug:   opts.Debug,
-				}); err != nil {
-					return errors.Wrap(err, "Repo checkout failed")
-				}
-			}
 			// TODO: support apply services
 			services := []string{}
 
@@ -139,16 +126,16 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 			if err != nil {
 				return errors.Wrap(err, "Create compose client error")
 			}
-			renderEngine, err := engine.NewRenderEngine(opts.GetChartDir(), opts.GetTeaChart(), false)
+			renderEngine, err := engine.NewRenderEngine(chart.path, opts.GetTeaChart(), false)
 			if err != nil {
 				return errors.Wrap(err, "Create helm engine error")
 			}
-			return runInstall(ctx, client, renderEngine, opts)
+			return runInstall(ctx, client, renderEngine, opts, chart.forced)
 		},
 	}
-
 	flags := cmd.Flags()
 	addChartFlags(flags, opts.ChartOptions)
+	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
 	addCreateFlags(flags, opts.createOptions)
 	addStartFlags(flags, opts.startOptions)
@@ -166,32 +153,27 @@ func validateFlags(opts *installOptions) error {
 	return nil
 }
 
-func runInstall(ctx context.Context, client *compose.Client, renderEngine engine.RenderEngine, opts *installOptions) error {
+func runInstall(ctx context.Context, client *compose.Client, renderEngine engine.RenderEngine, opts *installOptions, forcedType bool) error {
 	// render templates
 	files, err := renderEngine.Render(opts.values, true)
 	if err != nil {
-		return errors.Wrap(err, "Render chart error")
+		err = errors.Wrap(err, "Render chart error")
+		if forcedType {
+			err = wrongChartTypeError(helmchart.TypeTeaChart, err)
+		}
+		return err
+	}
+	if forcedType {
+		if err := checkTeachartOutput(files); err != nil {
+			return err
+		}
 	}
 
 	// set config paths
 	client.ConfigPaths = renderEngine.GetConfigPaths(files)
 
-	// run compose up
-	create := api.CreateOptions{
-		RemoveOrphans:        opts.removeOrphans,
-		IgnoreOrphans:        opts.ignoreOrphans,
-		Recreate:             opts.recreateStrategy(),
-		RecreateDependencies: opts.dependenciesRecreateStrategy(),
-		Inherit:              !opts.noInherit,
-		Timeout:              opts.getTimeOut(),
-		QuietPull:            opts.quietPull,
-	}
-	start := api.StartOptions{
-		Wait:        opts.wait,
-		WaitTimeout: opts.GetWaitTimeOut(),
-	}
-	if err := client.Up(ctx, create, start); err != nil {
-		return errors.Wrap(err, "Execute docker compose up error")
+	if err := composeUp(ctx, client, opts); err != nil {
+		return err
 	}
 
 	// show notes
@@ -207,6 +189,61 @@ func runInstall(ctx context.Context, client *compose.Client, renderEngine engine
 	}
 	if notesBuffer.Len() > 0 {
 		fmt.Println(notesBuffer.String())
+	}
+	return nil
+}
+
+func runInstallHelm(ctx context.Context, cmd *cobra.Command, chart *resolvedChart, opts *installOptions) error {
+	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if err != nil {
+		return err
+	}
+	printWarnings(cmd.ErrOrStderr(), result)
+
+	tempDir := opts.GetTempDir()
+	if err := os.RemoveAll(tempDir); err != nil {
+		return errors.Wrap(err, "Remove temp directory error")
+	}
+	if err := result.Write(tempDir); err != nil {
+		return errors.Wrap(err, "Write compose project error")
+	}
+
+	// compose resolves the relative ./files/... paths against the project directory
+	projectOptions := opts.GetProjectOptions()
+	projectOptions.ProjectDir = tempDir
+	projectOptions.ConfigPaths = []string{filepath.Join(tempDir, "compose.yaml")}
+
+	// TODO: support apply services
+	client, err := compose.NewClient([]string{}, projectOptions)
+	if err != nil {
+		return errors.Wrap(err, "Create compose client error")
+	}
+	if err := composeUp(ctx, client, opts); err != nil {
+		return err
+	}
+
+	if rendered.Notes != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), rendered.Notes)
+	}
+	return nil
+}
+
+func composeUp(ctx context.Context, client *compose.Client, opts *installOptions) error {
+	create := api.CreateOptions{
+		RemoveOrphans:        opts.removeOrphans,
+		IgnoreOrphans:        opts.ignoreOrphans,
+		Recreate:             opts.recreateStrategy(),
+		RecreateDependencies: opts.dependenciesRecreateStrategy(),
+		Inherit:              !opts.noInherit,
+		Timeout:              opts.getTimeOut(),
+		QuietPull:            opts.quietPull,
+	}
+	start := api.StartOptions{
+		Wait:        opts.wait,
+		WaitTimeout: opts.GetWaitTimeOut(),
+	}
+	if err := client.Up(ctx, create, start); err != nil {
+		return errors.Wrap(err, "Execute docker compose up error")
 	}
 	return nil
 }

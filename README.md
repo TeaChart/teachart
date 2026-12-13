@@ -123,7 +123,7 @@ teachart lint ./mychart -p demo
   Warnings are written to stderr. The last line on stdout is the output directory.
 - `-p/--project-name` is both the Helm release name and the compose project name.
   `--namespace` (default `default`) and `--kube-version` set `.Release.Namespace` and `.Capabilities.KubeVersion`.
-- `--strict` makes any warning (skipped resource, unsupported field) fail with a non-zero exit code.
+- `--strict` makes any skipped resource or field fail with a non-zero exit code. Nothing is written or started.
 - `--set`, `--set-string`, `--set-file`, `--set-json`, `--set-literal` and `-f` work as usual,
   and values are validated by `values.schema.json`.
 - `install` writes the result to `.teachart` and runs `docker compose up`.
