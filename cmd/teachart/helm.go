@@ -4,13 +4,13 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/pkg/errors"
 	"github.com/spf13/pflag"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/convert"
@@ -111,7 +111,7 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Commit:  chart.Commit,
 		Debug:   global.Debug,
 	}); err != nil {
-		return "", fmt.Errorf("repo checkout failed: %w", err)
+		return "", errors.Wrap(err, "Repo checkout failed")
 	}
 	return filepath.Join(repoPath, name), nil
 }

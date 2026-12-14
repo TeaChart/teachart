@@ -60,11 +60,10 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 }
 
 func locateFromOCI(ref, version, username, password string) (string, error) {
-	registryClient, cleanup, err := newRegistryClient(ref, username, password)
+	registryClient, err := newRegistryClient(ref, username, password)
 	if err != nil {
 		return "", describeFetchError(ref, version, err)
 	}
-	defer cleanup()
 
 	located, err := download(ref, version, username, password, registryClient)
 	if err != nil {
@@ -99,29 +98,17 @@ func download(ref, version, username, password string, registryClient *registry.
 }
 
 // newRegistryClient reads Helm and Docker saved credentials. Explicit credentials are
-// logged in to a throwaway credentials file so no user configuration is modified.
-func newRegistryClient(ref, username, password string) (*registry.Client, func(), error) {
-	cleanup := func() {}
+// kept in memory and offered only to the registry host of ref; nothing is stored.
+func newRegistryClient(ref, username, password string) (*registry.Client, error) {
 	if username == "" {
-		client, err := registry.NewClient()
-		return client, cleanup, err
+		return registry.NewClient()
 	}
 
-	dir, err := os.MkdirTemp("", "teachart-registry-")
-	if err != nil {
-		return nil, cleanup, err
-	}
-	cleanup = func() { _ = os.RemoveAll(dir) }
+	return registry.NewClient(registry.ClientOptBasicAuthForHost(ociHost(ref), username, password))
+}
 
-	client, err := registry.NewClient(registry.ClientOptCredentialsFile(filepath.Join(dir, "config.json")))
-	if err != nil {
-		return nil, cleanup, err
-	}
-	host := strings.SplitN(strings.TrimPrefix(ref, registry.OCIScheme+"://"), "/", 2)[0]
-	if err := client.Login(host, registry.LoginOptBasicAuth(username, password)); err != nil {
-		return nil, cleanup, err
-	}
-	return client, cleanup, nil
+func ociHost(ref string) string {
+	return strings.SplitN(strings.TrimPrefix(ref, registry.OCIScheme+"://"), "/", 2)[0]
 }
 
 func sameHost(a, b string) bool {
