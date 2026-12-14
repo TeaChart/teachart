@@ -3,12 +3,15 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
 func TestLint(t *testing.T) {
@@ -34,6 +37,9 @@ func TestLintGiteaChart(t *testing.T) {
 		assert.NoError(t, repoCmd.Execute())
 	})
 	assert.NoError(t, repoCmd.Execute())
+
+	manager := repo.NewManager(globalOpts.GetRepoRootDir(), app.DefaultRemoteName)
+	require.NoError(t, manager.Checkout(ctx, repoName, nil, repo.CheckOutOptions{Version: "latest"}))
 
 	var out bytes.Buffer
 	lintCmd := NewLintCmd(ctx, globalOpts)
