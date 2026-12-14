@@ -21,3 +21,24 @@ func TestLint(t *testing.T) {
 	assert.NoError(t, c.Execute())
 	assert.Contains(t, out.String(), "1 chart(s) linted, 0 chart(s) failed")
 }
+
+func TestLintGiteaChart(t *testing.T) {
+	ctx := context.Background()
+	globalOpts := options.NewGlobalOptions(app.DefaultRepoDir)
+	repoName := "lint-gitea"
+
+	repoCmd := NewRepoCmd(ctx, globalOpts)
+	repoCmd.SetArgs([]string{"add", repoName, "https://github.com/TeaChart/gitea", "--force"})
+	t.Cleanup(func() {
+		repoCmd.SetArgs([]string{"remove", repoName})
+		assert.NoError(t, repoCmd.Execute())
+	})
+	assert.NoError(t, repoCmd.Execute())
+
+	var out bytes.Buffer
+	lintCmd := NewLintCmd(ctx, globalOpts)
+	lintCmd.SetOut(&out)
+	lintCmd.SetArgs([]string{filepath.Join(globalOpts.GetRepoRootDir(), repoName)})
+	assert.NoError(t, lintCmd.Execute())
+	assert.Contains(t, out.String(), "0 chart(s) failed")
+}
