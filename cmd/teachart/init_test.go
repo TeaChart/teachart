@@ -3,7 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"strings"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,9 +15,13 @@ func TestInit(t *testing.T) {
 	ctx := context.Background()
 
 	var out bytes.Buffer
-	c := NewInitCmd(ctx, options.NewGlobalOptions(app.DefaultRepoDir))
+	projectDir := t.TempDir()
+	opts := options.NewGlobalOptions(app.DefaultRepoDir)
+	opts.ProjectDir = projectDir
+	c := NewInitCmd(ctx, opts)
 	c.SetOut(&out)
-	c.SetArgs(strings.Split("init --name test", " "))
+	c.SetArgs([]string{"--name", "test"})
 	assert.NoError(t, c.Execute())
 	assert.Equal(t, "test created\n", out.String())
+	assert.FileExists(t, filepath.Join(projectDir, "test", app.DefaultMetadataFileName))
 }
