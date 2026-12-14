@@ -34,8 +34,8 @@ func NewInitCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		Use:   "init",
 		Short: "Initialize a teachart",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(initOptions.ChartOptions.Name) == 0 {
-				initOptions.ChartOptions.Name = globalOptions.GetProjectName()
+			if len(initOptions.Name) == 0 {
+				initOptions.Name = globalOptions.GetProjectName()
 			}
 			return runInit(ctx, cmd, initOptions)
 		},
@@ -48,7 +48,7 @@ func NewInitCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 
 func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 	// Sanity-check the name of a chart so user doesn't create one that causes problems.
-	if opts.ChartOptions.Name == "" || len(opts.ChartOptions.Name) > maxChartNameLength {
+	if opts.Name == "" || len(opts.Name) > maxChartNameLength {
 		return fmt.Errorf("chart name must be between 1 and %d characters", maxChartNameLength)
 	}
 	if !chartName.MatchString(opts.Name) {
@@ -66,7 +66,7 @@ func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 		return errors.Errorf("no such directory %s", path)
 	}
 
-	cdir := filepath.Join(path, opts.ChartOptions.Name)
+	cdir := filepath.Join(path, opts.Name)
 	if fi, err := os.Stat(cdir); err == nil && !fi.IsDir() {
 		return errors.Errorf("file %s already exists and is not a directory", cdir)
 	}
@@ -95,7 +95,7 @@ func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 	for _, file := range files {
 		if _, err := os.Stat(file.path); err == nil {
 			// There is no handle to a preferred output stream here.
-			fmt.Fprintf(cmd.OutOrStdout(), "WARNING: File %q already exists. Overwriting.\n", file.path)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "WARNING: File %q already exists. Overwriting.\n", file.path)
 		}
 		if err := os.MkdirAll(filepath.Dir(file.path), 0755); err != nil {
 			return err
@@ -109,6 +109,6 @@ func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "%s created\n", opts.Name)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s created\n", opts.Name)
 	return nil
 }

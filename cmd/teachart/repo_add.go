@@ -46,7 +46,7 @@ func NewRepoAddCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command {
 }
 
 func runRepoAdd(ctx context.Context, cmd *cobra.Command, manager *repo.Manager, opts *repoAddOptions) error {
-	fmt.Fprintf(cmd.OutOrStdout(), "adding repo `%s` from %s\n", opts.Name, opts.URL)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "adding repo `%s` from %s\n", opts.Name, opts.URL)
 	err := manager.Add(ctx, opts.Name, opts.URL, opts.force)
 	if errors.Is(err, git.ErrRepositoryAlreadyExists) {
 		logrus.Errorf("repo `%s` already exists. use --force/-f to overwrite the repo.", opts.Name)

@@ -4,21 +4,31 @@ package compose
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/types"
 	docker_cmd "github.com/docker/cli/cli/command"
 	"github.com/docker/cli/cli/flags"
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
-	"github.com/docker/compose/v2/pkg/api"
-	"github.com/docker/compose/v2/pkg/compose"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
+	"github.com/docker/compose/v5/cmd/display"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 )
+
+// Matches compose's unexported skipUnsupportedAttributesWarning constant.
+const skipUnsupportedAttributesWarning = 1
+
+type ConfigOptions struct {
+	Format              string
+	ResolveImageDigests bool
+}
 
 type Client struct {
 	*compose_cmd.ProjectOptions
 
 	dockerCli      *docker_cmd.DockerCli
-	composeService api.Service
+	composeService api.Compose
 	services       []string
 }
 
@@ -35,16 +45,26 @@ func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Cli
 		return nil, err
 	}
 
+	eventProcessor := display.Plain(dockerCli.Err())
+	if dockerCli.Err().IsTerminal() {
+		eventProcessor = display.Full(dockerCli.Err(), dockerCli.Err(), true)
+	}
+
+	composeService, err := compose.NewComposeService(dockerCli, compose.WithEventProcessor(eventProcessor))
+	if err != nil {
+		return nil, err
+	}
+
 	return &Client{
 		ProjectOptions: projectOpts,
 		dockerCli:      dockerCli,
-		composeService: compose.NewComposeService(dockerCli),
+		composeService: composeService,
 		services:       services,
 	}, nil
 }
 
 func (c *Client) toProject(ctx context.Context, pofs []cli.ProjectOptionsFn) (*types.Project, error) {
-	project, _, err := c.ProjectOptions.ToProject(ctx, c.dockerCli, c.services, pofs...)
+	project, _, err := c.ToProject(ctx, c.dockerCli, c.composeService, c.services, skipUnsupportedAttributesWarning, pofs...)
 	return project, err
 }
 
@@ -72,7 +92,7 @@ func (c *Client) Down(ctx context.Context, downOpts api.DownOptions) error {
 	return c.composeService.Down(ctx, c.ProjectName, downOpts)
 }
 
-func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, configOpts api.ConfigOptions) ([]byte, error) {
+func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, configOpts ConfigOptions) ([]byte, error) {
 	project, err := c.toProject(ctx, []cli.ProjectOptionsFn{
 		cli.WithResolvedPaths(true),
 		cli.WithDiscardEnvFile,
@@ -80,5 +100,18 @@ func (c *Client) Config(ctx context.Context, pofs []cli.ProjectOptionsFn, config
 	if err != nil {
 		return nil, err
 	}
-	return c.composeService.Config(ctx, project, configOpts)
+	if configOpts.ResolveImageDigests {
+		project, err = project.WithImagesResolved(compose.ImageDigestResolver(ctx, c.dockerCli.ConfigFile(), c.dockerCli.Client()))
+		if err != nil {
+			return nil, err
+		}
+	}
+	switch configOpts.Format {
+	case "json":
+		return project.MarshalJSON()
+	case "yaml":
+		return project.MarshalYAML()
+	default:
+		return nil, fmt.Errorf("unsupported format %q", configOpts.Format)
+	}
 }

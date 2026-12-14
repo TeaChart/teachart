@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/compose-spec/compose-go/v2/utils"
-	compose_cmd "github.com/docker/compose/v2/cmd/compose"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 	"github.com/yp05327/teachart/pkg/options"

@@ -38,7 +38,7 @@ func NewRepoRemoveCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command
 func runRepoRemove(ctx context.Context, cmd *cobra.Command, manager *repo.Manager, opts *repoRemoveOptions) error {
 	err := manager.Remove(opts.name)
 	if err == nil {
-		fmt.Fprintf(cmd.OutOrStdout(), "repo %s removed\n", opts.name)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "repo %s removed\n", opts.name)
 	}
 	return err
 }
