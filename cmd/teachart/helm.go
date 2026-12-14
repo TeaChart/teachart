@@ -44,7 +44,7 @@ type resolvedChart struct {
 	forced bool
 }
 
-func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, h *helmOptions, args []string, usage string) (*resolvedChart, error) {
+func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, h *helmOptions, args []string, usage, checkoutFailedMsg string) (*resolvedChart, error) {
 	wantedType, err := helmchart.ParseChartType(h.chartType)
 	if err != nil {
 		return nil, err
@@ -73,7 +73,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	case source.Kind() == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
 	case source.Kind() == helmchart.SourceGit:
-		path, err = checkoutGitChart(ctx, global, chart, ref)
+		path, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
 	default:
 		path, err = helmchart.Locate(ctx, source)
 	}
@@ -96,7 +96,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	}, nil
 }
 
-func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name string) (string, error) {
+func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (string, error) {
 	repoPath := filepath.Join(global.GetInstallDir(), app.DefaultRepoDir)
 	manager := repo.NewManager(repoPath, app.DefaultRemoteName)
 	if err := manager.Init(); err != nil {
@@ -111,7 +111,7 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Commit:  chart.Commit,
 		Debug:   global.Debug,
 	}); err != nil {
-		return "", errors.Wrap(err, "Repo checkout failed")
+		return "", errors.Wrap(err, failedMsg)
 	}
 	return filepath.Join(repoPath, name), nil
 }

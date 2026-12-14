@@ -23,8 +23,7 @@ func TestOCIHost(t *testing.T) {
 
 func TestNewRegistryClientWithCredentialsStoresNothing(t *testing.T) {
 	configDir := t.TempDir()
-	configFile := filepath.Join(configDir, "config.json")
-	t.Setenv("HELM_REGISTRY_CONFIG", configFile)
+	t.Setenv("HELM_CONFIG_HOME", configDir)
 	t.Setenv("DOCKER_CONFIG", configDir)
 
 	client, err := newRegistryClient("oci://registry.example.com/charts/app", "user", "secret")
@@ -34,7 +33,12 @@ func TestNewRegistryClientWithCredentialsStoresNothing(t *testing.T) {
 	if client == nil {
 		t.Fatal("expected a registry client")
 	}
-	if _, err := os.Stat(configFile); !os.IsNotExist(err) {
-		t.Errorf("credentials file must not be written, stat error: %v", err)
+	for _, file := range []string{
+		filepath.Join(configDir, "registry", "config.json"),
+		filepath.Join(configDir, "config.json"),
+	} {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("credentials file %s must not be written, stat error: %v", file, err)
+		}
 	}
 }

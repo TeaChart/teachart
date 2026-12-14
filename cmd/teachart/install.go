@@ -111,7 +111,7 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 			return validateFlags(opts)
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine())
+			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine(), "Repo checkout failed")
 			if err != nil {
 				return err
 			}
