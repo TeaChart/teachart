@@ -111,7 +111,7 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Commit:  chart.Commit,
 		Debug:   global.Debug,
 	}); err != nil {
-		return "", fmt.Errorf("Repo checkout failed: %w", err)
+		return "", fmt.Errorf("repo checkout failed: %w", err)
 	}
 	return filepath.Join(repoPath, name), nil
 }
@@ -201,7 +201,7 @@ func checkStrict(h *helmOptions, result *convert.Result) error {
 
 func printWarnings(w io.Writer, result *convert.Result) {
 	for _, warning := range result.Warnings {
-		fmt.Fprintf(w, "WARNING: %s\n", warning.Message)
+		_, _ = fmt.Fprintf(w, "WARNING: %s\n", warning.Message)
 	}
 }
 

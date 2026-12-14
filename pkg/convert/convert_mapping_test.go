@@ -97,8 +97,8 @@ services:
     deploy:
       replicas: 1
       resources:
-        limits: {cpus: "0.5", memory: "134217728"}
-        reservations: {cpus: "2", memory: "67108864"}
+        limits: {cpus: 0.5, memory: "134217728"}
+        reservations: {cpus: 2, memory: "67108864"}
 `,
 		},
 		{
@@ -475,7 +475,7 @@ services:
     - {type: volume, source: web-data, target: /data, volume: {}}
     - {type: volume, target: /scratch, volume: {}}
     - {type: tmpfs, target: /ram, tmpfs: {}}
-    - {type: bind, source: /var/log/web, target: /host, bind: {create_host_path: true}}
+    - {type: bind, source: /var/log/web, target: /host, bind: {}}
 volumes:
   web-data: {}
 `,

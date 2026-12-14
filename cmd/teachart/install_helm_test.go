@@ -46,7 +46,7 @@ func TestInstallHelmChartServesTheNodePortAndUninstalls(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		content, err := io.ReadAll(response.Body)
 		body = string(content)
 		return err == nil && response.StatusCode == http.StatusOK

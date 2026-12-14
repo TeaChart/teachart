@@ -81,8 +81,8 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 		return errors.Wrap(err, "Write compose project error")
 	}
 
-	fmt.Fprintln(cmd.OutOrStdout(), outputDir)
-	return nil
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), outputDir)
+	return err
 }
 
 func prepareOutputDir(outputDir, chartPath string, force bool) error {

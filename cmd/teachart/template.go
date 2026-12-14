@@ -92,8 +92,8 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 		if err := checkRenderedManifests(chart, rendered); err != nil {
 			return err
 		}
-		fmt.Fprint(cmd.OutOrStdout(), rendered.ManifestsYAML())
-		return nil
+		_, err = fmt.Fprint(cmd.OutOrStdout(), rendered.ManifestsYAML())
+		return err
 	}
 
 	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
@@ -105,6 +105,6 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(cmd.OutOrStdout(), string(content))
-	return nil
+	_, err = fmt.Fprint(cmd.OutOrStdout(), string(content))
+	return err
 }

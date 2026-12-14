@@ -5,6 +5,7 @@ package helmchart
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -65,19 +66,19 @@ func readChartYAMLFromArchive(archivePath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return nil, err
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	reader := tar.NewReader(gz)
 	for {
 		header, err := reader.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("Chart.yaml not found in archive")
+			return nil, errors.New("no Chart.yaml found in archive")
 		}
 		if err != nil {
 			return nil, err

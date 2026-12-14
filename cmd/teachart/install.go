@@ -223,7 +223,8 @@ func runInstallHelm(ctx context.Context, cmd *cobra.Command, chart *resolvedChar
 	}
 
 	if rendered.Notes != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), rendered.Notes)
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), rendered.Notes)
+		return err
 	}
 	return nil
 }

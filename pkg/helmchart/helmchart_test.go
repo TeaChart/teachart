@@ -95,7 +95,7 @@ func writeArchive(t *testing.T, path string, files map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 	for name, content := range files {
@@ -177,7 +177,7 @@ func TestLocateFromRepo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/index.yaml":
-			fmt.Fprintf(w, "apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 0.1.0\n      apiVersion: v2\n      urls:\n        - %s/demo-0.1.0.tgz\n", serverURL)
+			_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  demo:\n    - name: demo\n      version: 0.1.0\n      apiVersion: v2\n      urls:\n        - %s/demo-0.1.0.tgz\n", serverURL)
 		case "/demo-0.1.0.tgz":
 			_, _ = w.Write(archiveBytes)
 		default:
@@ -355,7 +355,7 @@ func TestLoadFetchesDependencyAtLockedVersion(t *testing.T) {
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/index.yaml" {
-			fmt.Fprintf(w, "apiVersion: v1\nentries:\n  child:\n    - {name: child, version: 2.0.0, apiVersion: v2, urls: [%s/child-2.0.0.tgz]}\n    - {name: child, version: 1.0.0, apiVersion: v2, urls: [%s/child-1.0.0.tgz]}\n", serverURL, serverURL)
+			_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  child:\n    - {name: child, version: 2.0.0, apiVersion: v2, urls: [%s/child-2.0.0.tgz]}\n    - {name: child, version: 1.0.0, apiVersion: v2, urls: [%s/child-1.0.0.tgz]}\n", serverURL, serverURL)
 			return
 		}
 		if content, ok := archives[r.URL.Path]; ok {

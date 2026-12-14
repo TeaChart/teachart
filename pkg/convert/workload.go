@@ -205,12 +205,12 @@ func (c *converter) applyResources(svc *types.ServiceConfig, ctr corev1.Containe
 func resourceFrom(list corev1.ResourceList) *types.Resource {
 	var res types.Resource
 	if cpu, ok := list[corev1.ResourceCPU]; ok {
-		res.NanoCPUs = strconv.FormatFloat(float64(cpu.MilliValue())/1000, 'f', -1, 64)
+		res.NanoCPUs = types.NanoCPUs(float32(cpu.MilliValue()) / 1000)
 	}
 	if memory, ok := list[corev1.ResourceMemory]; ok {
 		res.MemoryBytes = types.UnitBytes(memory.Value())
 	}
-	if res.NanoCPUs == "" && res.MemoryBytes == 0 {
+	if res.NanoCPUs == 0 && res.MemoryBytes == 0 {
 		return nil
 	}
 	return &res

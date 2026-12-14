@@ -157,5 +157,5 @@ func (r *Rendered) ManifestsYAML() string {
 }
 
 func writeManifest(out io.Writer, m Manifest) {
-	fmt.Fprintf(out, "---\n# Source: %s\n%s\n", m.Name, m.Content)
+	_, _ = fmt.Fprintf(out, "---\n# Source: %s\n%s\n", m.Name, m.Content)
 }
