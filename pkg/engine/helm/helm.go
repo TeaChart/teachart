@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/release"
@@ -61,36 +62,56 @@ func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Val
 	return top, nil
 }
 
+func foldedPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		key := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			key = min(key, next)
+		}
+		return key
+	}, path)
+}
+
 func (h *Helm) save(files map[string]string) error {
-	type destination struct {
-		source string
-		path   string
+	type template struct {
+		source   string
+		chartDir string
 	}
-	outputs := make(map[string]destination, len(files))
+	outputs := make(map[string]template, len(files))
+	folded := make(map[string]template)
+	conflict := func(path, chartDir string) (template, bool) {
+		if other, ok := outputs[path]; ok || !h.hasDependencies {
+			return other, ok
+		}
+		other, ok := folded[foldedPath(path)]
+		return other, ok && other.chartDir != chartDir
+	}
 	for fileName, content := range files {
 		if len(content) == 0 {
 			continue
 		}
 
-		path := h.getSavePath(fileName)
+		chartDir, path := h.saveDestination(fileName)
 		if strings.EqualFold(path, release.Path(h.teachart.TempDir)) {
 			return fmt.Errorf("template %s conflicts with the release record", fileName)
 		}
-		key := strings.ToLower(path)
-		if other, ok := outputs[key]; ok {
+		if other, ok := conflict(path, chartDir); ok {
 			return fmt.Errorf("templates %q and %q both write to %q", other.source, fileName, path)
 		}
-		outputs[key] = destination{source: fileName, path: path}
+		output := template{source: fileName, chartDir: chartDir}
+		outputs[path] = output
+		if h.hasDependencies {
+			folded[foldedPath(path)] = output
+		}
 	}
-	for key, output := range outputs {
-		for dir := filepath.Dir(key); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-			if other, ok := outputs[dir]; ok {
-				return fmt.Errorf("templates %q and %q require %q as both a file and a directory", other.source, output.source, other.path)
+	for path, output := range outputs {
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if other, ok := conflict(dir, output.chartDir); ok {
+				return fmt.Errorf("templates %q and %q require %q as both a file and a directory", other.source, output.source, dir)
 			}
 		}
 	}
-	for _, output := range outputs {
-		path := output.path
+	for path, output := range outputs {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
@@ -113,7 +134,7 @@ func (h *Helm) GetConfigPaths(files map[string]string) []string {
 		if len(data) == 0 {
 			continue
 		}
-		path := h.getSavePath(fileName)
+		_, path := h.saveDestination(fileName)
 		ext := filepath.Ext(path)
 		if ext == ".yaml" || ext == ".yml" {
 			if strings.HasPrefix(fileName, prefix) {
@@ -130,7 +151,7 @@ func (h *Helm) GetConfigPaths(files map[string]string) []string {
 	return append(paths, children...)
 }
 
-func (h *Helm) getSavePath(fileName string) string {
+func (h *Helm) saveDestination(fileName string) (chartDir, path string) {
 	rel := strings.TrimPrefix(fileName, h.chart.Name()+"/")
 	dir := h.teachart.TempDir
 	for strings.HasPrefix(rel, "charts/") {
@@ -138,5 +159,5 @@ func (h *Helm) getSavePath(fileName string) string {
 		dir = filepath.Join(dir, "charts", name)
 		rel = rest
 	}
-	return filepath.Join(dir, strings.TrimPrefix(rel, "templates/"))
+	return dir, filepath.Join(dir, strings.TrimPrefix(rel, "templates/"))
 }
