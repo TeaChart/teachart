@@ -44,15 +44,19 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		configOptions: &configOptions{},
 		helm:          &helmOptions{},
 		values:        values.Options{},
-		chartDirs:     []string{"."},
 	}
 
 	cmd := &cobra.Command{
 		Use:   "lint [PATHS]",
 		Short: "Lint charts.",
+		Long:  "Lint charts. If neither PATHS nor --dir is given, lint the current directory.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				opts.chartDirs = args
+			opts.chartDirs = args
+			if opts.Dir != "" {
+				opts.chartDirs = append(opts.chartDirs, opts.Dir)
+			}
+			if len(opts.chartDirs) == 0 {
+				opts.chartDirs = []string{"."}
 			}
 			return runLint(ctx, cmd, opts)
 		},
@@ -60,6 +64,7 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 
 	flags := cmd.Flags()
 	addChartFlags(flags, opts.ChartOptions)
+	flags.Lookup("dir").Usage = "additional chart directory to lint, appended to PATHS"
 	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
 	addConfigFlasg(flags, opts.configOptions)
