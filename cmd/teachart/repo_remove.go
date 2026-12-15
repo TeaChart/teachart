@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -37,6 +38,9 @@ func NewRepoRemoveCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command
 
 func runRepoRemove(ctx context.Context, cmd *cobra.Command, manager *repo.Manager, opts *repoRemoveOptions) error {
 	err := manager.Remove(opts.name)
+	if errors.Is(err, repo.ErrRepoNotFound) {
+		return fmt.Errorf("repo `%s` does not exist in %s", opts.name, opts.GetRepoRootDir())
+	}
 	if err == nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "repo %s removed\n", opts.name)
 	}

@@ -97,11 +97,8 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 }
 
 func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (string, error) {
-	repoPath := filepath.Join(global.GetInstallDir(), app.DefaultRepoDir)
+	repoPath := global.GetRepoRootDir()
 	manager := repo.NewManager(repoPath, app.DefaultRemoteName)
-	if err := manager.Init(); err != nil {
-		return "", err
-	}
 	authMethod, err := chart.GetAuthMethod()
 	if err != nil {
 		return "", err
@@ -111,6 +108,9 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Commit:  chart.Commit,
 		Debug:   global.Debug,
 	}); err != nil {
+		if errors.Is(err, repo.ErrRepoNotFound) {
+			return "", fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name)
+		}
 		return "", errors.Wrap(err, failedMsg)
 	}
 	return filepath.Join(repoPath, name), nil
