@@ -190,13 +190,75 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 	return &b.Result, nil
 }
 
-func (b *builder) plan() error {
-	type podKey struct {
-		id, statefulSet string
-		ordinal         int
+func (u *unit) statefulSource() string {
+	s := u.ext.StatefulSet
+	ns, rest, ok := strings.Cut(u.ext.Container.Pod, "/")
+	if !ok || ns == "" || s == nil {
+		return ""
 	}
+	base := "StatefulSet/" + s.Name
+	if rest == base || rest == fmt.Sprintf("%s/%d", base, s.Ordinal) {
+		return ns + "/" + base
+	}
+	return ""
+}
+
+func (b *builder) groupPod(members []*unit) error {
+	slices.SortStableFunc(members, func(a, b *unit) int {
+		return cmp.Compare(a.ext.Container.Index, b.ext.Container.Index)
+	})
+	if i := slices.IndexFunc(members, (*unit).hasPrimary); i > 0 && members[i].ext.Container.Index == members[0].ext.Container.Index {
+		members[0], members[i] = members[i], members[0]
+	}
+	var owner *unit
+	ordinals := map[int][]*unit{}
+	for _, u := range members {
+		s := u.ext.StatefulSet
+		if s == nil {
+			continue
+		}
+		if owner == nil {
+			owner = u
+		}
+		first := owner.ext.StatefulSet
+		if first.Name != s.Name || first.Ordinal != s.Ordinal && (owner.statefulSource() != "" || u.statefulSource() != "") {
+			return fmt.Errorf("services %s and %s have conflicting StatefulSet metadata for pod %s", owner.key, u.key, u.ext.Container.Pod)
+		}
+		ordinals[s.Ordinal] = append(ordinals[s.Ordinal], u)
+	}
+	// Older projects can reuse one opaque pod ID across several replicas.
+	if len(ordinals) > 1 {
+		for _, u := range members {
+			if u.ext.StatefulSet == nil {
+				return fmt.Errorf("service %s has no ordinal for pod %s shared by multiple replicas", u.key, u.ext.Container.Pod)
+			}
+		}
+		for _, replica := range ordinals {
+			b.joinContainers(replica, replica[0].ext.StatefulSet)
+		}
+		return nil
+	}
+	if owner == nil {
+		owner = members[0]
+	}
+	b.joinContainers(members, owner.ext.StatefulSet)
+	return nil
+}
+
+func (b *builder) joinContainers(members []*unit, stateful *xkube.StatefulSet) {
+	root := members[0]
+	root.sidecars = members[1:]
+	for _, u := range members {
+		if u.ext.StatefulSet == nil {
+			u.ext.StatefulSet = stateful
+		}
+		b.units[u.key] = root
+	}
+}
+
+func (b *builder) plan() error {
 	names := map[string]string{}
-	pods := map[podKey][]*unit{}
+	pods := map[string][]*unit{}
 	groups := map[string][]*unit{}
 	keys := slices.Sorted(maps.Keys(b.project.Services))
 	for _, key := range keys {
@@ -208,40 +270,30 @@ func (b *builder) plan() error {
 		if err != nil {
 			return err
 		}
-		name := key
-		if s := ext.StatefulSet; s != nil {
-			name = s.Name
-		}
-		u := &unit{key: key, name: dns(name), svc: svc, ext: ext, labels: map[string]string{}}
+		u := &unit{key: key, svc: svc, ext: ext, labels: map[string]string{}}
 		b.units[key] = u
 		b.skipped(u)
-		if u.name != name {
-			b.warn(convert.WarningNotice, "renamed %s to %s, environment references to %s are unchanged", name, u.name, name)
-		}
-		if pod := ext.Container.Pod; pod != "" && !u.once() {
-			id := podKey{id: pod}
-			if s := ext.StatefulSet; s != nil {
-				id.statefulSet, id.ordinal = s.Name, s.Ordinal
-			}
-			pods[id] = append(pods[id], u)
+		if pod := ext.Container.Pod; pod != "" {
+			pods[pod] = append(pods[pod], u)
 		}
 	}
-	for _, members := range pods {
-		slices.SortStableFunc(members, func(a, b *unit) int {
-			return cmp.Compare(a.ext.Container.Index, b.ext.Container.Index)
-		})
-		if i := slices.IndexFunc(members, (*unit).hasPrimary); i > 0 && members[i].ext.Container.Index == members[0].ext.Container.Index {
-			members[0], members[i] = members[i], members[0]
-		}
-		members[0].sidecars = members[1:]
-		for _, c := range members[1:] {
-			b.units[c.key] = members[0]
+	for _, pod := range slices.Sorted(maps.Keys(pods)) {
+		if err := b.groupPod(pods[pod]); err != nil {
+			return err
 		}
 	}
 	for _, key := range keys {
 		u := b.units[key]
 		if u.key != key {
 			continue
+		}
+		name := key
+		if s := u.ext.StatefulSet; s != nil {
+			name = s.Name
+		}
+		u.name = dns(name)
+		if u.name != name {
+			b.warn(convert.WarningNotice, "renamed %s to %s, environment references to %s are unchanged", name, u.name, name)
 		}
 		source := key
 		if pod := u.ext.Container.Pod; pod != "" {
@@ -304,17 +356,15 @@ func (b *builder) plan() error {
 
 func (b *builder) mergeGroup(group []*unit) error {
 	var source *unit
-	var namespace string
 	for _, u := range group {
-		s := u.ext.StatefulSet
-		ns, rest, ok := strings.Cut(u.ext.Container.Pod, "/")
-		if !ok || ns == "" || rest != fmt.Sprintf("StatefulSet/%s/%d", s.Name, s.Ordinal) {
+		id := u.statefulSource()
+		if id == "" {
 			continue
 		}
-		if source != nil && namespace != ns {
+		if source != nil && source.statefulSource() != id {
 			return fmt.Errorf("services %s (%s) and %s (%s) both map to %s", source.key, source.ext.Container.Pod, u.key, u.ext.Container.Pod, u.name)
 		}
-		source, namespace = u, ns
+		source = u
 	}
 	slices.SortStableFunc(group, func(a, c *unit) int { return a.ext.StatefulSet.Ordinal - c.ext.StatefulSet.Ordinal })
 	first := group[0]
@@ -331,6 +381,7 @@ func (b *builder) mergeGroup(group []*unit) error {
 		}
 		if ordinal == s.Ordinal && u != first {
 			first.sidecars = append(first.sidecars, u)
+			first.sidecars = append(first.sidecars, u.sidecars...)
 		}
 		b.units[u.key] = first
 		for _, c := range u.sidecars {

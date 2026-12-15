@@ -76,64 +76,124 @@ func TestRoundTripGroupedSelectors(t *testing.T) {
 	require.EqualValues(t, 9090, frontend.Ports[1].TargetPort.IntVal)
 }
 
-func TestStatefulSetPartialPodIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		pods      []string
-		collision bool
-	}{
-		{"missing", []string{"blue/StatefulSet/db/0", ""}, false},
-		{"missing first", []string{"", "blue/StatefulSet/db/1"}, false},
-		{"opaque", []string{"replica-a", "replica-b"}, false},
-		{"shared opaque", []string{"legacy", "legacy"}, false},
-		{"mixed formats", []string{"blue/StatefulSet/db/0", "StatefulSet/db/1", "green/Deployment/db/2", "green/StatefulSet/other/3", "green/StatefulSet/db/99"}, false},
-		{"conflicting sources after missing", []string{"", "blue/StatefulSet/db/1", "green/StatefulSet/db/2"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := &types.Project{Name: "demo", Services: types.Services{}}
-			for i, pod := range tc.pods {
-				ext := object{"statefulSet": object{"name": "db", "ordinal": i, "replicas": len(tc.pods), "serviceName": "peers"}}
-				if pod != "" {
-					ext["container"] = object{"pod": pod, "index": 0}
-				}
-				key := fmt.Sprintf("db-%d", i)
-				p.Services[key] = types.ServiceConfig{Image: "postgres", Extensions: types.Extensions{xkube.Key: ext}}
-			}
-			r, err := Convert(p, "")
-			if tc.collision {
-				require.Nil(t, r)
-				require.ErrorContains(t, err, "blue/StatefulSet/db")
-				require.ErrorContains(t, err, "green/StatefulSet/db")
-				return
-			}
-			require.NoError(t, err)
-			docs := render(t, r)
-			require.Len(t, docs, 1)
-			sts := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec
-			require.EqualValues(t, len(tc.pods), *sts.Replicas)
-			require.Len(t, sts.Template.Spec.Containers, 1)
-		})
-	}
-}
-
-func TestRoundTripStatefulSetNamespaceCollision(t *testing.T) {
-	const blue = `apiVersion: apps/v1
-kind: StatefulSet
-metadata: {name: pg, namespace: blue}
+func TestWorkloadGrouping(t *testing.T) {
+	const api = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
 spec:
-  replicas: 2
+  template:
+    spec:
+      containers: [{name: server, image: nginx}, {name: sidecar, image: busybox}]
+`
+	set := func(ns, name string, replicas int) string {
+		return fmt.Sprintf(`apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: %s, namespace: %s}
+spec:
+  replicas: %d
   serviceName: peers
   template:
     spec:
-      containers: [{name: server, image: postgres}]
-`
-	p := produce(t, blue+"---\n"+strings.Replace(blue, "blue", "green", 1))
-	require.Len(t, p.Services, 4)
-	r, err := Convert(p, "")
-	require.Nil(t, r)
-	require.ErrorContains(t, err, "blue/StatefulSet/pg/")
-	require.ErrorContains(t, err, "green/StatefulSet/pg/")
-	require.ErrorContains(t, err, "both map to pg")
+      containers: [{name: server, image: %s}]
+`, name, ns, replicas, name)
+	}
+	ha := set("demo", "postgresql", 3) + "---\n" + set("demo", "cache", 6)
+	member := func(pod, name string, ordinal, index int) types.ServiceConfig {
+		ext := object{}
+		if name != "" {
+			ext["statefulSet"] = object{"name": name, "ordinal": ordinal, "replicas": 1, "serviceName": "peers"}
+		}
+		if pod != "" {
+			ext["container"] = object{"pod": pod, "index": index}
+		}
+		return types.ServiceConfig{Image: fmt.Sprintf("image-%d", index), Extensions: types.Extensions{xkube.Key: ext}}
+	}
+	const id = "blue/StatefulSet/db"
+	pair := func(primary, sidecar string, ordinal int) types.Services {
+		return types.Services{"server": member(id, primary, 0, 0), "agent": member(id, sidecar, ordinal, 1)}
+	}
+	type shape struct{ replicas, containers int }
+	type workloads map[string]shape
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		services types.Services
+		pods     []string
+		remove   string
+		want     workloads
+		errors   []string
+	}{
+		{name: "same name different kinds", manifest: api + "---\n" + strings.Replace(api, "Deployment", "DaemonSet", 1),
+			want: workloads{"Deployment/api-server": {1, 2}, "Deployment/api-daemonset-server": {1, 2}}},
+		{name: "expanded namespace collision", manifest: set("blue", "pg", 3) + "---\n" + set("green", "pg", 3),
+			errors: []string{"blue/StatefulSet/pg/", "green/StatefulSet/pg/", "both map to pg"}},
+		{name: "single namespace collision", manifest: set("blue", "db", 1) + "---\n" + set("green", "db", 1),
+			errors: []string{id, "green/StatefulSet/db", "both map to db"}},
+		{name: "zero and single namespace collision", manifest: set("blue", "db", 0) + "---\n" + set("green", "db", 1),
+			errors: []string{id, "green/StatefulSet/db", "both map to db"}},
+		{name: "missing", pods: []string{id + "/0", ""}},
+		{name: "missing first", pods: []string{"", id + "/1"}},
+		{name: "opaque", pods: []string{"replica-a", "replica-b"}},
+		{name: "shared opaque", pods: []string{"legacy", "legacy"}},
+		{name: "mixed formats", pods: []string{id + "/0", "StatefulSet/db/1", "green/Deployment/db/2", "green/StatefulSet/other/3", "green/StatefulSet/db/99"}},
+		{name: "conflicting sources after missing", pods: []string{"", id + "/1", "green/StatefulSet/db/2"}, errors: []string{id, "green/StatefulSet/db"}},
+		{name: "sidecar inherits", services: pair("db", "", 0), want: workloads{"StatefulSet/db": {1, 2}}},
+		{name: "primary inherits", services: pair("", "db", 0), want: workloads{"StatefulSet/db": {1, 2}}},
+		{name: "conflicting names", services: pair("db", "other", 0), errors: []string{"server", "agent", "conflicting"}},
+		{name: "conflicting ordinals", services: pair("db", "db", 1), errors: []string{"server", "agent", "conflicting"}},
+		{name: "HA", manifest: ha, want: workloads{"StatefulSet/postgresql": {3, 1}, "StatefulSet/cache": {6, 1}}},
+		{name: "deleted ordinal", manifest: ha, remove: "postgresql-2", want: workloads{"StatefulSet/postgresql": {2, 1}, "StatefulSet/cache": {6, 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &types.Project{Name: "demo", Services: tc.services}
+			if tc.manifest != "" {
+				p = produce(t, tc.manifest)
+			}
+			if tc.pods != nil {
+				p.Services = types.Services{}
+				for i, pod := range tc.pods {
+					p.Services[fmt.Sprintf("db-%d", i)] = member(pod, "db", i, 0)
+				}
+				tc.want = workloads{"StatefulSet/db": {len(tc.pods), 1}}
+			}
+			if tc.remove != "" {
+				require.Contains(t, p.Services, tc.remove)
+				delete(p.Services, tc.remove)
+			}
+			r, err := Convert(p, "")
+			if len(tc.errors) > 0 {
+				require.Nil(t, r)
+				for _, message := range tc.errors {
+					require.ErrorContains(t, err, message)
+				}
+				return
+			}
+			require.NoError(t, err)
+			if tc.remove != "" {
+				require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningNotice, Message: "StatefulSet postgresql: ignored missing replicas starting at postgresql-2"})
+			}
+			docs := render(t, r)
+			require.Len(t, docs, len(tc.want))
+			for key, want := range tc.want {
+				var replicas *int32
+				var pod core.PodTemplateSpec
+				if strings.HasPrefix(key, "Deployment/") {
+					spec := decode[apps.Deployment](t, docs, key).Spec
+					replicas, pod = spec.Replicas, spec.Template
+				} else {
+					spec := decode[apps.StatefulSet](t, docs, key).Spec
+					replicas, pod = spec.Replicas, spec.Template
+				}
+				require.EqualValues(t, want.replicas, *replicas, key)
+				require.Len(t, pod.Spec.Containers, want.containers, key)
+				if tc.services != nil {
+					for i, c := range pod.Spec.Containers {
+						require.Equal(t, fmt.Sprintf("image-%d", i), c.Image)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestRoundTripGroupedReplicas(t *testing.T) {
