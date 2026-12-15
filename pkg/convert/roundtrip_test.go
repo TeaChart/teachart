@@ -24,6 +24,39 @@ func reloadCompose(t *testing.T, r *Result) *types.Project {
 	return project
 }
 
+func TestPodGroupsSeparateSameNamedWorkloads(t *testing.T) {
+	const pod = `containers:
+- {name: server, image: nginx}
+- {name: sidecar, image: busybox}`
+	web := deployment("api", pod)
+	agent := workloadManifest("apps/v1", "DaemonSet", "api", "", pod)
+	other := `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: staging}
+spec:
+  template:
+    spec:
+      containers: [{name: server, image: nginx}]`
+	project := reloadCompose(t, convertManifest(t, joinDocs(web, agent, other)))
+	groups := map[string]map[int]string{}
+	for name, svc := range project.Services {
+		ext := svc.Extensions[kubeKey].(map[string]any)
+		container := ext["container"].(map[string]any)
+		id := container["pod"].(string)
+		index := container["index"].(int)
+		if groups[id] == nil {
+			groups[id] = map[int]string{}
+		}
+		require.NotContains(t, groups[id], index)
+		groups[id][index] = name
+	}
+	assert.Equal(t, map[string]map[int]string{
+		"default/Deployment/api": {0: "api-server", 1: "api-sidecar"},
+		"default/DaemonSet/api":  {0: "api-daemonset-server", 1: "api-daemonset-sidecar"},
+		"staging/Deployment/api": {0: "api"},
+	}, groups)
+}
+
 func TestOriginalContainerExpressions(t *testing.T) {
 	const pod = `initContainers:
 - name: prep
@@ -52,12 +85,13 @@ containers:
 	project := reloadCompose(t, r)
 	for i := range 2 {
 		name := fmt.Sprintf("pg-%d", i)
+		podID := fmt.Sprintf("default/StatefulSet/pg/%d", i)
 		for suffix, want := range map[string]string{
 			"-init-prep": `command: ['$(BIN)']
 args: [start]
 ports: []
 env: [{name: BIN, value: setup}]`,
-			"-db": `pod: ` + name + `
+			"-db": `pod: ` + podID + `
 index: 0
 command: [run]
 primary: true
@@ -67,11 +101,11 @@ env:
 - {name: NODE, value: '$(POD).peers'}
 - {name: STATIC, value: constant}
 ports: [{name: db, containerPort: 5432, protocol: TCP}]`,
-			"-metrics": `pod: ` + name + `
+			"-metrics": `pod: ` + podID + `
 index: 1
 ports: []
 env: [{name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}]`,
-			"-proxy": `pod: ` + name + `
+			"-proxy": `pod: ` + podID + `
 index: 2
 ports: [{name: signal, containerPort: 9000, protocol: SCTP}]`,
 		} {
@@ -112,7 +146,7 @@ stringData: {ZONE: primary}`
   - {name: REGION, value: '$(REGION)-final'}`
 	r := convertManifest(t, joinDocs(settings, overrides, secret, workloadManifest("apps/v1", "Deployment", "app", "replicas: 2", pod)))
 	project := reloadCompose(t, r)
-	for _, name := range []string{"app-0", "app-1"} {
+	for i, name := range []string{"app-0", "app-1"} {
 		svc := project.Services[name]
 		assert.Equal(t, "east", *svc.Environment["ADDRESS"])
 		assert.Equal(t, "east-"+name, *svc.Environment["ENDPOINT"])
@@ -122,7 +156,7 @@ stringData: {ZONE: primary}`
 		assert.Equal(t, "live", *svc.Environment["STAGE"])
 		ext := svc.Extensions[kubeKey].(map[string]any)
 		assert.Equal(t, parseYAML(t, `ports: []
-pod: `+name+`
+pod: default/Deployment/app/`+fmt.Sprint(i)+`
 index: 0
 primary: true
 envFrom:
@@ -169,7 +203,7 @@ containers:
 			assert.NotContains(t, container, "pod")
 			assert.NotContains(t, container, "index")
 		} else {
-			assert.Equal(t, "app", container["pod"])
+			assert.Equal(t, "default/Deployment/app", container["pod"])
 			assert.Equal(t, i, container["index"])
 		}
 	}
@@ -199,7 +233,7 @@ stringData: {text: '$A $$(HOST)'}`
 	assert.Equal(t, "$(HOST) $$", *svc.Environment["COPY"])
 	assert.Equal(t, "$A $$(HOST)", *svc.Environment["TEXT"])
 	ext := svc.Extensions[kubeKey].(map[string]any)
-	assert.Equal(t, parseYAML(t, `pod: web
+	assert.Equal(t, parseYAML(t, `pod: default/Deployment/web
 index: 0
 primary: true
 ports: []

@@ -187,7 +187,7 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	}
 	container := containerMetadata(n.container, raw, inherited, literals)
 	if !n.init {
-		container["pod"] = w.name
+		container["pod"] = w.podID
 		container["index"] = n.index
 		if n.index == 0 {
 			container["primary"] = true

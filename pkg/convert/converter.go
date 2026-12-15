@@ -33,6 +33,7 @@ type skipGroup struct {
 type workload struct {
 	claimVolumes  map[string]string
 	sharedVolumes map[string]string
+	podID         string
 	podName       string
 	ipService     string
 	kind          string

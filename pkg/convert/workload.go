@@ -56,7 +56,9 @@ func (c *converter) convertWorkloads() error {
 		var previous *workload
 		for i := range count {
 			pod := *w
+			pod.podID = w.namespace + "/" + w.kind + "/" + w.name
 			if count > 1 {
+				pod.podID += "/" + strconv.Itoa(i)
 				pod.split = true
 				pod.ordinal = i
 				pod.name = fmt.Sprintf("%s-%d", w.name, i)
