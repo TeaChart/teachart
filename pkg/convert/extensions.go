@@ -3,6 +3,7 @@ package convert
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 
@@ -12,32 +13,15 @@ import (
 
 const kubeKey = "x-kubernetes"
 
-func cleanRaw(value any) any {
-	switch v := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, item := range v {
-			if item == nil {
-				continue
-			}
-			out[k] = cleanRaw(item)
-		}
-		return out
-	case []any:
-		out := make([]any, 0, len(v))
-		for _, item := range v {
-			if item != nil {
-				out = append(out, cleanRaw(item))
-			}
-		}
-		return out
-	default:
-		return value
-	}
-}
-
 func cleanManifest(raw map[string]any) map[string]any {
-	obj := cleanRaw(raw).(map[string]any)
+	obj := maps.Clone(raw)
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		if timestamp, exists := meta["creationTimestamp"]; exists && timestamp == nil {
+			meta = maps.Clone(meta)
+			delete(meta, "creationTimestamp")
+			obj["metadata"] = meta
+		}
+	}
 	// Nested status maps can enable CRD subresources even when empty.
 	if status, ok := obj["status"].(map[string]any); ok && len(status) == 0 {
 		delete(obj, "status")
@@ -131,33 +115,45 @@ func preserveExpressions(ctr corev1.Container) bool {
 	return slices.ContainsFunc(ctr.Command, variableReference.MatchString) || slices.ContainsFunc(ctr.Args, variableReference.MatchString)
 }
 
-func containerMetadata(ctr corev1.Container, raw map[string]any) map[string]any {
-	m := map[string]any{}
-	if preserveExpressions(ctr) {
-		for _, key := range []string{"env", "command", "args"} {
-			if list, ok := raw[key].([]any); ok {
-				m[key] = cleanRaw(list)
-			}
+func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []corev1.EnvVar) map[string]any {
+	ports := make([]any, 0, len(ctr.Ports))
+	for _, p := range ctr.Ports {
+		port := map[string]any{"containerPort": int(p.ContainerPort)}
+		if p.Name != "" {
+			port["name"] = p.Name
+		}
+		if p.Protocol != "" {
+			port["protocol"] = string(p.Protocol)
+		}
+		ports = append(ports, port)
+	}
+	m := map[string]any{"ports": ports}
+	if !preserveExpressions(ctr) {
+		return m
+	}
+	for _, key := range []string{"command", "args"} {
+		if list, ok := raw[key].([]any); ok {
+			m[key] = list
 		}
 	}
-	if len(ctr.Ports) > 0 {
-		ports := make([]any, 0, len(ctr.Ports))
-		for _, p := range ctr.Ports {
-			port := map[string]any{"containerPort": int(p.ContainerPort)}
-			if p.Name != "" {
-				port["name"] = p.Name
-			}
-			if p.Protocol != "" {
-				port["protocol"] = string(p.Protocol)
-			}
-			ports = append(ports, port)
+	explicit := map[string]bool{}
+	for _, v := range ctr.Env {
+		explicit[v.Name] = true
+	}
+	original, present := raw["env"].([]any)
+	env := make([]any, 0, len(inherited)+len(original))
+	for _, v := range inherited {
+		if !explicit[v.Name] {
+			env = append(env, map[string]any{"name": v.Name, "value": v.Value})
 		}
-		m["ports"] = ports
+	}
+	if present || len(env) > 0 {
+		m["env"] = append(env, original...)
 	}
 	return m
 }
 
-func (w *workload) serviceExtensions(n serviceName) types.Extensions {
+func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar) types.Extensions {
 	ext := map[string]any{}
 	if w.pod.ServiceAccountName != "" {
 		ext["serviceAccountName"] = w.pod.ServiceAccountName
@@ -175,23 +171,20 @@ func (w *workload) serviceExtensions(n serviceName) types.Extensions {
 		key = "initContainers"
 	}
 	containers, _ := spec[key].([]any)
+	var raw map[string]any
 	for _, item := range containers {
 		ctr, _ := item.(map[string]any)
-		if ctr["name"] != n.container.Name {
-			continue
-		}
-		if container := containerMetadata(n.container, ctr); len(container) > 0 {
-			ext["container"] = container
-		}
-		for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
-			probe, _ := ctr[key].(map[string]any)
-			if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
-				ext[key] = cleanRaw(probe)
-			}
+		if name, _ := ctr["name"].(string); name == n.container.Name {
+			raw = ctr
+			break
 		}
 	}
-	if len(ext) == 0 {
-		return nil
+	ext["container"] = containerMetadata(n.container, raw, inherited)
+	for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
+		probe, _ := raw[key].(map[string]any)
+		if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
+			ext[key] = probe
+		}
 	}
 	return types.Extensions{kubeKey: ext}
 }
@@ -211,7 +204,7 @@ func (w *workload) statefulMetadata() map[string]any {
 	for _, item := range raw {
 		claim, _ := item.(map[string]any)
 		pvc := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": claim["metadata"], "spec": claim["spec"]}
-		claims = append(claims, cleanRaw(pvc))
+		claims = append(claims, cleanManifest(pvc))
 	}
 	if len(claims) > 0 {
 		m["volumeClaimTemplates"] = claims

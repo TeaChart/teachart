@@ -55,6 +55,7 @@ containers:
 		for suffix, want := range map[string]string{
 			"-init-prep": `command: ['$(BIN)']
 args: [start]
+ports: []
 env: [{name: BIN, value: setup}]`,
 			"-db": `command: [run]
 args: ['--node=$(NODE)']
@@ -63,14 +64,80 @@ env:
 - {name: NODE, value: '$(POD).peers'}
 - {name: STATIC, value: constant}
 ports: [{name: db, containerPort: 5432, protocol: TCP}]`,
-			"-metrics": `env: [{name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}]`,
-			"-proxy":   `ports: [{name: signal, containerPort: 9000, protocol: SCTP}]`,
+			"-metrics": `ports: []
+env: [{name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}]`,
+			"-proxy": `ports: [{name: signal, containerPort: 9000, protocol: SCTP}]`,
 		} {
 			ext := project.Services[name+suffix].Extensions[kubeKey].(map[string]any)
 			assert.Equal(t, parseYAML(t, want), ext["container"], name+suffix)
 		}
 		assert.Equal(t, types.ShellCommand{"--node=" + name + ".peers"}, project.Services[name+"-db"].Command)
 	}
+}
+
+func TestEnvFromBeforeOriginalEnvironment(t *testing.T) {
+	const settings = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+data: {REGION: east, POD_NAME: ignored, STAGE: old}`
+	const overrides = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: overrides}
+data: {STAGE: live}`
+	const secret = `apiVersion: v1
+kind: Secret
+metadata: {name: extra}
+stringData: {ZONE: primary}`
+	const pod = `containers:
+- name: app
+  image: busybox
+  envFrom:
+  - configMapRef: {name: settings}
+  - configMapRef: {name: overrides}
+  - secretRef: {name: extra}
+    prefix: APP_
+  env:
+  - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+  - {name: ADDRESS, value: '$(REGION)-$(POD_NAME)'}`
+	r := convertManifest(t, joinDocs(settings, overrides, secret, workloadManifest("apps/v1", "Deployment", "app", "replicas: 2", pod)))
+	project := reloadCompose(t, r)
+	for _, name := range []string{"app-0", "app-1"} {
+		svc := project.Services[name]
+		assert.Equal(t, "east-"+name, *svc.Environment["ADDRESS"])
+		assert.Equal(t, "live", *svc.Environment["STAGE"])
+		ext := svc.Extensions[kubeKey].(map[string]any)
+		assert.Equal(t, parseYAML(t, `ports: []
+env:
+- {name: REGION, value: east}
+- {name: STAGE, value: live}
+- {name: APP_ZONE, value: primary}
+- {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+- {name: ADDRESS, value: '$(REGION)-$(POD_NAME)'}`), ext["container"])
+	}
+}
+
+func TestManifestPreservesNulls(t *testing.T) {
+	const manifest = `apiVersion: example.org/v1
+kind: Settings
+metadata: {name: settings, creationTimestamp: null, annotations: null}
+spec:
+  optional: null
+  values: [null, first, null, {key: null}, null]
+  status: {}
+status: {}`
+	r := convertManifest(t, joinDocs(manifest, deployment("web", "containers: [{name: web, image: nginx}]")))
+	want := parseYAML(t, `manifests:
+- apiVersion: example.org/v1
+  kind: Settings
+  metadata: {name: settings, annotations: null}
+  spec:
+    optional: null
+    values: [null, first, null, {key: null}, null]
+    status: {}`)
+	data, err := r.MarshalYAML()
+	require.NoError(t, err)
+	assert.Equal(t, want, parseYAML(t, string(data))[kubeKey])
+	assert.Equal(t, want, reloadCompose(t, r).Extensions[kubeKey])
 }
 
 func TestDeploymentReplicaIdentity(t *testing.T) {
@@ -92,6 +159,7 @@ containers:
 	svc := serviceManifest("web", "selector: {app: web}\ntype: NodePort\nports: [{port: 8080, targetPort: http, nodePort: 30080}]")
 	r := convertManifest(t, joinDocs(web, svc))
 	require.Len(t, r.Project.Services, 6)
+	project := reloadCompose(t, r)
 	for _, warning := range r.Warnings {
 		assert.NotEqual(t, WarningConflict, warning.Kind)
 	}
@@ -104,6 +172,13 @@ containers:
 		ip := app.Networks[defaultNetwork].Ipv4Address
 		assert.NotEmpty(t, ip)
 		for _, suffix := range []string{"-init-prep", "-app", "-sidecar"} {
+			ext := project.Services[name+suffix].Extensions[kubeKey].(map[string]any)
+			container := ext["container"].(map[string]any)
+			if suffix == "-app" {
+				assert.Equal(t, []any{map[string]any{"name": "http", "containerPort": 8080}}, container["ports"])
+			} else {
+				assert.Equal(t, []any{}, container["ports"])
+			}
 			env := r.Project.Services[name+suffix].Environment
 			assert.Equal(t, name, *env["POD"])
 			assert.Equal(t, ip, *env["IP"])
@@ -182,18 +257,19 @@ volumes:
 - apiVersion: v1
   kind: ServiceAccount
   metadata: {name: app}
-  secrets: [{name: config}]`), project.Extensions[kubeKey])
+  secrets: [{name: config, namespace: null}]`), project.Extensions[kubeKey])
 	for i, volume := range []string{"data-db-0-2", "data-db-1-1"} {
 		svc := project.Services[fmt.Sprintf("db-%d", i)]
 		assert.Equal(t, volume, svc.Volumes[0].Source)
 		ext := svc.Extensions[kubeKey].(map[string]any)
-		assert.Equal(t, parseYAML(t, `httpGet: {port: 8080}`), ext["readinessProbe"])
+		assert.Equal(t, parseYAML(t, `httpGet: {port: 8080, host: null}
+timeoutSeconds: null`), ext["readinessProbe"])
 		sts := ext["statefulSet"].(map[string]any)
 		assert.Equal(t, map[string]any{"data": volume}, sts["volumes"])
 		assert.Equal(t, []any{parseYAML(t, `apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: data}
-spec: {accessModes: [ReadWriteOnce]}`)}, sts["volumeClaimTemplates"])
+spec: {accessModes: [ReadWriteOnce], storageClassName: null}`)}, sts["volumeClaimTemplates"])
 	}
 	reverse := convertManifest(t, joinDocs(sts, shared, pvc))
 	assert.Equal(t, "data-db-1-1", reverse.Project.Services["data-db"].Volumes[0].Source)

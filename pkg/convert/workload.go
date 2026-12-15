@@ -239,9 +239,10 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		Image:      ctr.Image,
 		WorkingDir: ctr.WorkingDir,
 	}
-	svc.Extensions = w.serviceExtensions(n)
+	inherited := c.resolveEnvFrom(svc.Name, ctr.EnvFrom)
+	svc.Extensions = w.serviceExtensions(n, inherited)
 	resolve := func(ip string) {
-		svc.Environment = c.environment(w, svc.Name, ctr, ip)
+		svc.Environment = c.environment(w, svc.Name, ctr.Env, inherited, ip)
 		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
 		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
@@ -385,14 +386,19 @@ func expandValue(value string, env types.MappingWithEquals) string {
 	})
 }
 
-func (c *converter) environment(w *workload, service string, ctr corev1.Container, ip string) types.MappingWithEquals {
-	env := types.MappingWithEquals{}
+func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
+	var inherited []corev1.EnvVar
+	index := map[string]int{}
 	set := func(key, value string) {
-		v := value
-		env[key] = &v
+		if i, ok := index[key]; ok {
+			inherited[i].Value = value
+			return
+		}
+		index[key] = len(inherited)
+		inherited = append(inherited, corev1.EnvVar{Name: key, Value: value})
 	}
 
-	for _, from := range ctr.EnvFrom {
+	for _, from := range sources {
 		switch {
 		case from.ConfigMapRef != nil:
 			cm, ok := c.configMaps[from.ConfigMapRef.Name]
@@ -416,7 +422,16 @@ func (c *converter) environment(w *workload, service string, ctr corev1.Containe
 		}
 	}
 
-	for _, variable := range ctr.Env {
+	return inherited
+}
+
+func (c *converter) environment(w *workload, service string, explicit, inherited []corev1.EnvVar, ip string) types.MappingWithEquals {
+	env := types.MappingWithEquals{}
+	set := func(key, value string) { env[key] = &value }
+	for _, variable := range inherited {
+		set(variable.Name, variable.Value)
+	}
+	for _, variable := range explicit {
 		source := variable.ValueFrom
 		switch {
 		case source == nil:
