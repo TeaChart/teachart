@@ -208,13 +208,13 @@ services:
     image: pg
     deploy: {replicas: 1}
     volumes:
-    - {type: volume, source: data-db-0, target: /var/lib/pg, volume: {}}
+    - {type: volume, source: data, target: /var/lib/pg, volume: {}}
   db-1:
     depends_on: {db-0: {condition: service_started, required: true}}
   db-2:
     depends_on: {db-1: {condition: service_started, required: true}}
 volumes:
-  data-db-0: {x-kubernetes: {size: 1Gi}}
+  data: {x-kubernetes: {size: 1Gi}}
   data-db-1: {x-kubernetes: {size: 1Gi}}
   data-db-2: {x-kubernetes: {size: 1Gi}}
 `,

@@ -82,9 +82,12 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 }
 
 func (c *converter) claimTemplateVolume(w *workload, template string) string {
+	// Ordinal zero must keep the single-replica volume across scale changes.
 	name := template
-	if w.split || c.reservedVolumes[name] {
+	if w.ordinal > 0 {
 		name = template + "-" + w.name
+	} else if c.reservedVolumes[name] {
+		name = template + "-" + w.stateful.Name
 	}
 	return c.reserveVolume(name)
 }

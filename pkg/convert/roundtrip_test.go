@@ -373,7 +373,7 @@ volumeClaimTemplates:
   readinessProbe: {httpGet: {port: 8080, host: null}, timeoutSeconds: null}`
 	const pvc = `apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: {name: data-db-0}
+metadata: {name: data}
 spec: {accessModes: [ReadWriteMany]}`
 	const account = `apiVersion: v1
 kind: ServiceAccount
@@ -393,12 +393,12 @@ containers:
   - {name: external, mountPath: /external}
 volumes:
 - {name: "1", emptyDir: {}}
-- {name: standalone, persistentVolumeClaim: {claimName: data-db-0}}
-- {name: external, persistentVolumeClaim: {claimName: data-db-0-1}}`)
+- {name: standalone, persistentVolumeClaim: {claimName: data}}
+- {name: external, persistentVolumeClaim: {claimName: data-db-1-1}}`)
 	sts := workloadManifest("apps/v1", "StatefulSet", "db", spec, pod)
 	r := convertManifest(t, joinDocs(shared, sts, pvc, account))
 	project := reloadCompose(t, r)
-	assert.Equal(t, []string{"data-db-0", "data-db-0-1", "data-db-0-2", "data-db-1", "data-db-1-1"}, sortedKeys(project.Volumes))
+	assert.Equal(t, []string{"data", "data-db", "data-db-1", "data-db-1-1", "data-db-1-2"}, sortedKeys(project.Volumes))
 	assert.Equal(t, "data-db-1", project.Services["data-db"].Volumes[0].Source)
 	assert.Equal(t, "data-db-1", project.Services["data-db-init-init"].Volumes[0].Source)
 	assert.Equal(t, parseYAML(t, `manifests:
@@ -406,7 +406,7 @@ volumes:
   kind: ServiceAccount
   metadata: {name: app}
   secrets: [{name: config, namespace: null}]`), project.Extensions[kubeKey])
-	for i, volume := range []string{"data-db-0-2", "data-db-1-1"} {
+	for i, volume := range []string{"data-db", "data-db-1-2"} {
 		svc := project.Services[fmt.Sprintf("db-%d", i)]
 		assert.Equal(t, volume, svc.Volumes[0].Source)
 		ext := svc.Extensions[kubeKey].(map[string]any)
@@ -420,8 +420,38 @@ metadata: {name: data}
 spec: {accessModes: [ReadWriteOnce], storageClassName: null}`)}, sts["volumeClaimTemplates"])
 	}
 	reverse := convertManifest(t, joinDocs(sts, shared, pvc))
-	assert.Equal(t, "data-db-1-1", reverse.Project.Services["data-db"].Volumes[0].Source)
+	assert.Equal(t, "data-db-1-2", reverse.Project.Services["data-db"].Volumes[0].Source)
 	assert.Equal(t, "data-db-1", reverse.Project.Services["db-1"].Volumes[0].Source)
+}
+
+func TestReservedClaimNameAcrossScaleChanges(t *testing.T) {
+	const pvc = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data}
+spec: {accessModes: [ReadWriteMany]}`
+	const spec = `replicas: %d
+serviceName: peers
+volumeClaimTemplates:
+- metadata: {name: data}
+  spec: {accessModes: [ReadWriteOnce]}`
+	const pod = `containers:
+- name: db
+  image: postgres
+  volumeMounts: [{name: data, mountPath: /data}]`
+	for _, replicas := range []int{1, 2, 1} {
+		sts := workloadManifest("apps/v1", "StatefulSet", "db", fmt.Sprintf(spec, replicas), pod)
+		project := reloadCompose(t, convertManifest(t, joinDocs(sts, pvc)))
+		first := "db"
+		if replicas > 1 {
+			first = "db-0"
+			assert.Equal(t, "data-db-1", project.Services["db-1"].Volumes[0].Source)
+		}
+		svc := project.Services[first]
+		require.Len(t, svc.Volumes, 1)
+		assert.Equal(t, "data-db", svc.Volumes[0].Source)
+		metadata := svc.Extensions[kubeKey].(map[string]any)["statefulSet"].(map[string]any)
+		assert.Equal(t, map[string]any{"data": "data-db"}, metadata["volumes"])
+	}
 }
 
 func TestExpandedClaimNamesAreUnique(t *testing.T) {
@@ -431,11 +461,10 @@ func TestExpandedClaimNamesAreUnique(t *testing.T) {
 	input := joinDocs(makeSet("east-db", "data"), makeSet("db", "data-east"))
 	r := convertManifest(t, input)
 	assert.Len(t, r.Project.Volumes, 4)
-	for i := range 2 {
-		base := fmt.Sprintf("data-east-db-%d", i)
-		assert.Equal(t, base, r.Project.Services[fmt.Sprintf("east-db-%d", i)].Volumes[0].Source)
-		assert.Equal(t, base+"-1", r.Project.Services[fmt.Sprintf("db-%d", i)].Volumes[0].Source)
-	}
+	assert.Equal(t, "data", r.Project.Services["east-db-0"].Volumes[0].Source)
+	assert.Equal(t, "data-east", r.Project.Services["db-0"].Volumes[0].Source)
+	assert.Equal(t, "data-east-db-1", r.Project.Services["east-db-1"].Volumes[0].Source)
+	assert.Equal(t, "data-east-db-1-1", r.Project.Services["db-1"].Volumes[0].Source)
 	first, err := r.MarshalYAML()
 	require.NoError(t, err)
 	second, err := convertManifest(t, input).MarshalYAML()

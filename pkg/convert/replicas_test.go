@@ -55,11 +55,12 @@ services:
 			assert.Equal(t, "service_started", svc.DependsOn[fmt.Sprintf("cache-%d", i-1)].Condition)
 		}
 		require.Len(t, svc.Volumes, 1)
-		assert.Equal(t, "data-"+name, svc.Volumes[0].Source)
-		volume := doc["volumes"].(map[string]any)["data-"+name]
+		volumeName := []string{"data", "data-cache-1", "data-cache-2"}[i]
+		assert.Equal(t, volumeName, svc.Volumes[0].Source)
+		volume := doc["volumes"].(map[string]any)[volumeName]
 		assert.Equal(t, parseYAML(t, `x-kubernetes: {accessModes: [ReadWriteOnce], size: 2Gi, storageClassName: fast}`), volume)
 		service := doc["services"].(map[string]any)[name].(map[string]any)
-		assert.Equal(t, parseYAML(t, fmt.Sprintf(`serviceAccountName: cache
+		want := parseYAML(t, fmt.Sprintf(`serviceAccountName: cache
 container:
   pod: demo/StatefulSet/cache/%[1]d
   index: 0
@@ -85,7 +86,11 @@ statefulSet:
     spec:
       accessModes: [ReadWriteOnce]
       storageClassName: fast
-      resources: {requests: {storage: 2Gi}}`, i)), service[kubeKey])
+      resources: {requests: {storage: 2Gi}}`, i))
+		if i == 0 {
+			want["statefulSet"].(map[string]any)["volumes"] = map[string]any{"data": "data"}
+		}
+		assert.Equal(t, want, service[kubeKey])
 	}
 }
 
