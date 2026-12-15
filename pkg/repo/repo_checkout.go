@@ -76,6 +76,14 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 		return err
 	}
 	var branch *plumbing.Reference
+	restoreRefs := func() {
+		if branch != nil {
+			_ = store.SetReference(branch)
+		} else if target != "" {
+			_ = store.RemoveReference(target)
+		}
+		_ = store.SetReference(head)
+	}
 	checkout := &git.CheckoutOptions{Branch: target, Force: true}
 	if target == "" {
 		checkout.Hash = hash
@@ -85,20 +93,16 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 			return err
 		}
 		if err := store.SetReference(plumbing.NewHashReference(target, hash)); err != nil {
+			// A failed ref write may already have truncated the previous ref.
+			restoreRefs()
 			return err
 		}
 	}
 	if err := worktree.Checkout(checkout); err != nil {
-		// go-git moves HEAD before updating files. Restore the raw refs even if the file error persists.
 		if previous != nil {
 			_ = worktree.Checkout(&git.CheckoutOptions{Hash: previous.Hash(), Force: true})
 		}
-		if branch != nil {
-			_ = store.SetReference(branch)
-		} else if target != "" {
-			_ = store.RemoveReference(target)
-		}
-		_ = store.SetReference(head)
+		restoreRefs()
 		return err
 	}
 	return nil

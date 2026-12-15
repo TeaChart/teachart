@@ -78,8 +78,25 @@ func (s *failingIndexStore) SetIndex(idx *index.Index) error {
 	return s.Storer.SetIndex(idx)
 }
 
+type failingRefStore struct {
+	storage.Storer
+	err error
+}
+
+func (s *failingRefStore) SetReference(ref *plumbing.Reference) error {
+	if err := s.Storer.SetReference(ref); err != nil {
+		return err
+	}
+	if ref.Name() == plumbing.NewBranchReferenceName("main") {
+		err := s.err
+		s.err = nil
+		return err
+	}
+	return nil
+}
+
 func TestRepoCheckoutRollback(t *testing.T) {
-	for _, mode := range []string{"main", "detached", "commit"} {
+	for _, mode := range []string{"main", "detached", "commit", "ref-write", "ref-create"} {
 		t.Run(mode, func(t *testing.T) {
 			c := NewClient(t.TempDir(), NewClientOptions{})
 			require.NoError(t, c.Init("file:///unused"))
@@ -99,7 +116,8 @@ func TestRepoCheckoutRollback(t *testing.T) {
 			next := commit("name: replacement")
 			main := plumbing.NewBranchReferenceName("main")
 			opts := CheckOutOptions{}
-			if mode == "main" {
+			hadMain := mode == "main" || mode == "ref-write"
+			if hadMain {
 				require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(main, old)))
 				require.NoError(t, w.Checkout(&git.CheckoutOptions{Branch: main, Force: true}))
 			} else {
@@ -114,8 +132,16 @@ func TestRepoCheckoutRollback(t *testing.T) {
 			before, err := c.gitRepo.Reference(plumbing.HEAD, false)
 			require.NoError(t, err)
 			failure := errors.New("index write failed")
-			c.gitRepo.Storer = &failingIndexStore{Storer: c.gitRepo.Storer, err: failure}
-			require.ErrorIs(t, c.Checkout(t.Context(), nil, opts), failure)
+			want := "name: old"
+			if mode == "ref-write" || mode == "ref-create" {
+				failure = errors.New("ref write failed")
+				c.gitRepo.Storer = &failingRefStore{Storer: c.gitRepo.Storer, err: failure}
+				want = "name: local-edit"
+				require.NoError(t, os.WriteFile(file, []byte(want), 0644))
+			} else {
+				c.gitRepo.Storer = &failingIndexStore{Storer: c.gitRepo.Storer, err: failure}
+			}
+			require.Same(t, failure, c.Checkout(t.Context(), nil, opts))
 			after, err := c.gitRepo.Reference(plumbing.HEAD, false)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
@@ -125,7 +151,7 @@ func TestRepoCheckoutRollback(t *testing.T) {
 				require.Equal(t, old, ref.Hash())
 			}
 			ref, err := c.gitRepo.Reference(main, false)
-			if mode == "main" {
+			if hadMain {
 				require.NoError(t, err)
 				require.Equal(t, old, ref.Hash())
 			} else {
@@ -133,7 +159,7 @@ func TestRepoCheckoutRollback(t *testing.T) {
 			}
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
-			require.Equal(t, "name: old", string(data))
+			require.Equal(t, want, string(data))
 		})
 	}
 }
