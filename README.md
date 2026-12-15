@@ -90,7 +90,6 @@ Run `teachart <command> -h` for all flags.
 
 | Global flag | Description |
 | --- | --- |
-| `--compose-bin string` | path to the docker compose executable file. (default `"docker"`) |
 | `-q, --quiet` | Set log-level to warn. |
 | `--debug` | Set log-level to debug, this disables --quiet/-q. |
 | `--log-level string` | Set log level, default is "info". Will be ignored when --debug or --quiet/-q is set. |
@@ -256,7 +255,7 @@ TeaChart uses Helm's template engine. Use `.TeaChart` in place of `.Chart`.
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Fields from `Chart.yaml`, available through Helm's `chart.Metadata`. |
 | `.TeaChart.ProjectName` | Compose project name, by default the last component of the project directory. |
 | `.TeaChart.ProjectDir` | Project directory, by default the current working directory. |
-| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). |
+| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). `lint` uses a system temporary directory. |
 | `.TeaChart.IsRoot` | `true` for the root chart. |
 
 Use `.Values` for merged values, `.Files` for extra files bundled with the chart and `.Template` for the current template's name and base path.
@@ -300,7 +299,7 @@ For example, `templates/scripts/start.sh` becomes `.teachart/scripts/start.sh`.
 - TeaChart passes all rendered `.yaml` and `.yml` files with content to Docker Compose as configuration files.
 - It creates `.sh` files with mode `0755` and other files with mode `0644`.
 - Use files whose names start with `_`, such as `_helpers.tpl`, for shared template definitions. These partials produce no output files.
-- Keep `--temp-dir-name` at its default. Changing it changes `.TeaChart.TempDir`, but TeaChart still writes these files under `.teachart/`.
+- To save files in another project subdirectory, pass a single directory name such as `--temp-dir-name .gen`. Use the same name when uninstalling.
 
 #### Try the chart locally
 

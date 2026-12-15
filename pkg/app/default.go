@@ -15,8 +15,7 @@ const (
 	DefaultNotesFileName        string = "NOTES.txt"
 
 	// docker compose
-	DefaultComposeExecutable string = "docker"
-	DefaultTempDirName       string = ".teachart"
+	DefaultTempDirName string = ".teachart"
 )
 
 const DefaultMetadataFile string = `name: %s

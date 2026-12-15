@@ -12,9 +12,6 @@ import (
 
 // GlobalOptions is the global configuration
 type GlobalOptions struct {
-	// Executable is the path to the docker compose
-	ComposeExecutable string
-
 	// ProjectDir is the project dir to the workspace
 	ProjectDir string
 	// ProjectName is the project name of docker compose
@@ -46,11 +43,6 @@ func (g *GlobalOptions) GetInstallDir() string {
 		panic(err)
 	}
 	return filepath.Dir(path)
-}
-
-// GetExecutable returns the no color flag
-func (g *GlobalOptions) GetComposeExecutable() string {
-	return g.ComposeExecutable
 }
 
 // GetProjectDir returns the projectdir flag

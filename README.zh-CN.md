@@ -90,7 +90,6 @@ teachart uninstall
 
 | 全局选项 | 说明 |
 | --- | --- |
-| `--compose-bin string` | Docker Compose 可执行文件的路径，默认为 `"docker"`。 |
 | `-q, --quiet` | 将日志级别设为 warn。 |
 | `--debug` | 将日志级别设为 debug，同时禁用 --quiet/-q。 |
 | `--log-level string` | 设置日志级别，默认为 "info"。指定 --debug 或 --quiet/-q 时忽略此选项。 |
@@ -256,7 +255,7 @@ TeaChart 使用 Helm 模板引擎。请用 `.TeaChart` 代替 `.Chart`。
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | 来自 `Chart.yaml` 的字段，通过 Helm 的 `chart.Metadata` 提供。 |
 | `.TeaChart.ProjectName` | Compose 项目名称，默认取项目目录路径的最后一段。 |
 | `.TeaChart.ProjectDir` | 项目目录，默认为当前工作目录。 |
-| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。 |
+| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。`lint` 使用系统临时目录。 |
 | `.TeaChart.IsRoot` | 对于根 chart，值为 `true`。 |
 
 用 `.Values` 读取合并后的值，用 `.Files` 访问 chart 附带的其他文件，用 `.Template` 获取当前模板的名称和基础路径。
@@ -300,7 +299,7 @@ TeaChart 将每个非空的渲染结果保存到项目目录下的 `.teachart/` 
 - 所有渲染后非空的 `.yaml` 和 `.yml` 文件都会作为配置文件传给 Docker Compose。
 - 创建 `.sh` 文件时权限为 `0755`，其他文件为 `0644`。
 - 将共用模板定义放在文件名以 `_` 开头的文件中，例如 `_helpers.tpl`。这些局部模板不会单独生成文件。
-- 请保留 `--temp-dir-name` 的默认值。修改它会改变 `.TeaChart.TempDir`，但 TeaChart 仍将文件写入 `.teachart/`。
+- 要将文件保存到项目下的其他子目录，请指定单个目录名，例如 `--temp-dir-name .gen`。卸载时使用相同的目录名。
 
 #### 在本地试用 chart
 

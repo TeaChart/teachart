@@ -90,7 +90,9 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		logrus.Debugf("Temp directory created:%s", tempDir)
 
 		// render templates
-		renderEngine, err := engine.NewRenderEngine(chartDir, opts.GetTeaChart(), true)
+		teaChart := opts.GetTeaChart()
+		teaChart.TempDir = tempDir
+		renderEngine, err := engine.NewRenderEngine(chartDir, teaChart, true)
 		if err != nil {
 			return nil, errors.Wrap(err, "Create helm engine error")
 		}

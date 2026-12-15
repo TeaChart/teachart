@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,6 +51,40 @@ func TestLintMixedCharts(t *testing.T) {
 	assert.Contains(t, out.String(), "==> Linting "+chart)
 	assert.Contains(t, out.String(), "==> Linting "+missing)
 	assert.Contains(t, out.String(), "2 chart(s) linted, 1 chart(s) failed")
+}
+
+func TestLintUsesSystemTempDir(t *testing.T) {
+	chart, err := filepath.Abs("../../tests/data/chart")
+	require.NoError(t, err)
+	values, err := filepath.Abs("../../tests/data/values.yaml")
+	require.NoError(t, err)
+	cwd, project, temp := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Chdir(cwd)
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	args := []string{"lint", chart, "--project-directory", project, "--temp-dir-name=.gen", "-f"}
+	out, err := executeRoot(t, append(args, values)...)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "1 chart(s) linted, 0 chart(s) failed")
+	require.Contains(t, out, "teachart-lint")
+	_, err = executeRoot(t, append(args, "missing-values.yaml")...)
+	require.EqualError(t, err, "1 of 1 chart(s) failed lint")
+	for _, dir := range []string{cwd, project, temp} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, dir)
+	}
+
+	_, err = executeRoot(t, append(args, values, "--debug")...)
+	require.NoError(t, err)
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	path := filepath.Join(temp, entries[0].Name())
+	data, err := os.ReadFile(filepath.Join(path, "test_values.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), "TEMP_DIR="+path)
 }
 
 func TestLintGiteaChart(t *testing.T) {

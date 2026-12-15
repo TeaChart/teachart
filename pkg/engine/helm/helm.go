@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -103,6 +102,6 @@ func (h *Helm) GetConfigPaths(files map[string]string) []string {
 }
 
 func (h *Helm) getSavePath(fileName string) string {
-	absPath := strings.Replace(fileName, path.Join(h.chart.Name(), "templates"), "", 1)
-	return filepath.Join(h.teachart.ProjectDir, app.DefaultTempDirName, absPath)
+	relPath := strings.TrimPrefix(fileName, path.Join(h.chart.Name(), "templates")+"/")
+	return filepath.Join(h.teachart.TempDir, relPath)
 }
