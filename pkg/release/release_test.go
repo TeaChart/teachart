@@ -56,6 +56,25 @@ func validRelease(revision int) *Release {
 	}
 }
 
+func TestReleaseHelmMetadata(t *testing.T) {
+	dir := t.TempDir()
+	r := validRelease(1)
+	r.Chart.DetectedType = "helm"
+	r.Services = []string{"db-0-init-prepare", "api"}
+	zero := 0
+	r.ServiceIdentities = map[string]ServiceIdentity{
+		"db-0-init-prepare": {Workload: "team/StatefulSet/db", Container: "prepare", Init: true, Ordinal: &zero},
+		"api":               {Workload: "team/Deployment/api", Container: "server"},
+	}
+	r.VolumeOwners = map[string]string{"data": "team/StatefulSet/db/0/data"}
+	require.NoError(t, Write(dir, r))
+	got, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.SchemaVersion)
+	require.Equal(t, r.ServiceIdentities, got.ServiceIdentities)
+	require.Equal(t, r.VolumeOwners, got.VolumeOwners)
+}
+
 func TestReleaseNumberRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	r := validRelease(1)
@@ -84,6 +103,8 @@ func TestReadOptionalValues(t *testing.T) {
 		r, err := Read(dir)
 		require.NoError(t, err)
 		require.Nil(t, r.Values)
+		require.Nil(t, r.ServiceIdentities)
+		require.Nil(t, r.VolumeOwners)
 	}
 }
 

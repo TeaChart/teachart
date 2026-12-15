@@ -4,63 +4,61 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/compose-spec/compose-go/v2/types"
-	"github.com/yp05327/teachart/pkg/xkube"
+	"github.com/yp05327/teachart/pkg/convert"
+	"github.com/yp05327/teachart/pkg/release"
 )
 
-func expandedWorkload(extensions types.Extensions) string {
-	ext, _ := extensions[xkube.Key].(map[string]any)
-	stateful, _ := ext["statefulSet"].(map[string]any)
-	if replicas, _ := stateful["replicas"].(int); replicas > 1 {
-		name, _ := stateful["name"].(string)
-		return name
+func selectedIdentities(names []string, previous *release.Release, current map[string]convert.ServiceIdentity) map[string]release.ServiceIdentity {
+	if len(names) == 0 {
+		return nil
 	}
-	container, _ := ext["container"].(map[string]any)
-	pod, _ := container["pod"].(string)
-	parts := strings.Split(pod, "/")
-	if len(parts) != 4 {
-		return ""
-	}
-	if _, err := strconv.ParseUint(parts[3], 10, 32); err != nil {
-		return ""
-	}
-	return parts[2]
-}
-
-func reconcileServices(w io.Writer, recorded []string, project *types.Project) []string {
-	replicas := map[string][]string{}
-	for _, name := range project.ServiceNames() {
-		if workload := expandedWorkload(project.Services[name].Extensions); workload != "" {
-			replicas[workload] = append(replicas[workload], name)
-		}
-	}
-	var selected []string
-	for _, name := range recorded {
-		if _, exists := project.Services[name]; exists {
-			selected = append(selected, name)
-			continue
-		}
-		if matches := replicas[name]; len(matches) > 0 {
-			selected = append(selected, matches...)
-			continue
-		}
-		if i := strings.LastIndexByte(name, '-'); i > 0 {
-			base := name[:i]
-			_, exists := project.Services[base]
-			if _, err := strconv.ParseUint(name[i+1:], 10, 32); err == nil && exists && len(replicas[base]) == 0 {
-				name = base
+	selected := make(map[string]release.ServiceIdentity, len(names))
+	for _, name := range names {
+		// Keep the original ordinal choice even while several replicas share one service.
+		if previous != nil {
+			if id, ok := previous.ServiceIdentities[name]; ok {
+				selected[name] = id
+				continue
 			}
 		}
-		selected = append(selected, name)
+		if id, ok := current[name]; ok {
+			selected[name] = release.ServiceIdentity(id)
+		}
+	}
+	return selected
+}
+
+func sameService(old release.ServiceIdentity, current convert.ServiceIdentity) bool {
+	return old.Workload == current.Workload && old.Container == current.Container && old.Init == current.Init &&
+		(old.Ordinal == nil || current.Ordinal == nil || *old.Ordinal == *current.Ordinal)
+}
+
+func reconcileServices(w io.Writer, previous *release.Release, result *convert.Result) ([]string, error) {
+	recorded := previous.Services
+	names := result.Project.ServiceNames()
+	var selected []string
+	for _, name := range recorded {
+		before := len(selected)
+		if old, known := previous.ServiceIdentities[name]; known {
+			for _, candidate := range names {
+				if id, ok := result.ServiceIdentities[candidate]; ok && sameService(old, id) {
+					selected = append(selected, candidate)
+				}
+			}
+		} else if _, exists := result.Project.Services[name]; exists {
+			selected = append(selected, name)
+		}
+		if len(selected) == before {
+			return nil, fmt.Errorf("no such service: %s", name)
+		}
 	}
 	selected = uniqueServices(selected)
 	if !slices.Equal(recorded, selected) {
 		_, _ = fmt.Fprintf(w, "NOTICE: remapped recorded service selection from %s to %s\n", strings.Join(recorded, ", "), strings.Join(selected, ", "))
 	}
-	return selected
+	return selected, nil
 }
 
 func uniqueServices(names []string) []string {
