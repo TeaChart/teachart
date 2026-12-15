@@ -1,0 +1,19 @@
+image:
+  repository: quay.io/keycloak/keycloak
+  tag: "26.8.3"
+args: [start-dev]
+cache:
+  stack: custom
+proxy:
+  enabled: false
+http:
+  relativePath: /
+service:
+  httpPort: 8080
+health:
+  enabled: true
+extraEnv: |
+  - name: KC_BOOTSTRAP_ADMIN_USERNAME
+    value: admin
+  - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+    value: TeachartFixture42!

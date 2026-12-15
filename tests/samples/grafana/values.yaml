@@ -1,0 +1,9 @@
+image:
+  repository: grafana/grafana
+  tag: "13.4.0-distroless"
+testFramework:
+  enabled: false
+adminUser: admin
+adminPassword: TeachartFixture42!
+service:
+  port: 3000
