@@ -105,6 +105,21 @@ func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpO
 	})
 }
 
+func (c *Client) ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error) {
+	containers, err := c.composeService.Ps(ctx, c.ProjectName, api.PsOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("list containers for project %q: %w", c.ProjectName, err)
+	}
+	services := make([]string, 0, len(containers))
+	for _, container := range containers {
+		if !includeOneOff && container.Labels[api.OneoffLabel] != "False" {
+			continue
+		}
+		services = append(services, container.Service)
+	}
+	return services, nil
+}
+
 func (c *Client) Down(ctx context.Context, downOpts api.DownOptions) error {
 	downOpts.Services = c.services
 	return c.composeService.Down(ctx, c.ProjectName, downOpts)

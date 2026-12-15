@@ -31,8 +31,9 @@ type installOptions struct {
 	*createOptions
 	*startOptions
 
-	helm   *helmOptions
-	values values.Options
+	helm     *helmOptions
+	values   values.Options
+	services []string
 }
 
 type createOptions struct {
@@ -101,14 +102,16 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 	}
 
 	cmd := &cobra.Command{
-		Use:   "install REPO_NAME",
+		Use:   "install REPO_NAME [SERVICE...]",
 		Short: "Install a chart",
 		PreRunE: compose_cmd.AdaptCmd(func(ctx context.Context, cmd *cobra.Command, args []string) error {
 			create.timeChanged = cmd.Flags().Changed("timeout")
 			return validateFlags(opts)
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine(), "Repo checkout failed")
+			chartArgs, services := splitInstallArgs(opts.Dir, args)
+			opts.services = services
+			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, chartArgs, cmd.UseLine(), "Repo checkout failed")
 			if err != nil {
 				return err
 			}
@@ -125,6 +128,7 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 	}
 	flags := cmd.Flags()
 	addChartFlags(flags, opts.ChartOptions)
+	flags.Lookup("dir").Usage = "local chart directory, equivalent to passing the path as REPO_NAME. All positional arguments are then SERVICE names"
 	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
 	addCreateFlags(flags, opts.createOptions)
@@ -210,7 +214,7 @@ func runInstall(ctx context.Context, renderEngine engine.RenderEngine, opts *ins
 	if err != nil {
 		return err
 	}
-	client, err := compose.NewClient(nil, projectOptions)
+	client, err := compose.NewClient(opts.services, projectOptions)
 	if err != nil {
 		return errors.Wrap(err, "Create compose client error")
 	}
@@ -256,8 +260,7 @@ func runInstallHelm(ctx context.Context, cmd *cobra.Command, chart *resolvedChar
 	projectOptions.ProjectDir = tempDir
 	projectOptions.ConfigPaths = []string{filepath.Join(tempDir, "compose.yaml")}
 
-	// TODO: support apply services
-	client, err := compose.NewClient([]string{}, projectOptions)
+	client, err := compose.NewClient(opts.services, projectOptions)
 	if err != nil {
 		return errors.Wrap(err, "Create compose client error")
 	}
