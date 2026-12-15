@@ -81,8 +81,9 @@ func (m *Manager) Remove(name string) error {
 	if err != nil {
 		return err
 	}
+	ignoreCase := m.caseInsensitive()
 	for _, entry := range entries {
-		if owned, _ := matchRepoTemp(entry.Name(), name); owned && entry.IsDir() {
+		if owned, _ := matchRepoTemp(entry.Name(), name, ignoreCase); owned && entry.IsDir() {
 			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
 				return err
 			}
@@ -122,14 +123,36 @@ func (m *Manager) List() ([]*Client, error) {
 	return repos, nil
 }
 
-func matchRepoTemp(dir, name string) (owned, backup bool) {
+func (m *Manager) caseInsensitive() bool {
+	fallback := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	f, err := os.CreateTemp(m.rootDir, ".case-*")
+	if err != nil {
+		return fallback
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	info, err := f.Stat()
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return fallback
+	}
+	upper := strings.ToUpper(filepath.Base(f.Name()))
+	other, err := os.Stat(filepath.Join(m.rootDir, upper))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return fallback
+	}
+	return os.SameFile(info, other)
+}
+
+func matchRepoTemp(dir, name string, ignoreCase bool) (owned, backup bool) {
 	i := strings.LastIndexByte(dir, '-')
 	if i < 0 || i == len(dir)-1 {
 		return false, false
 	}
 	base := dir[:i]
 	matches := func(prefix string) bool {
-		if runtime.GOOS == "windows" {
+		if ignoreCase {
 			return strings.EqualFold(base, prefix+name)
 		}
 		return base == prefix+name
@@ -147,11 +170,12 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	ignoreCase := m.caseInsensitive()
 	cutoff := time.Now().Add(-time.Hour)
 	var newest string
 	var newestTime time.Time
 	for _, entry := range entries {
-		owned, backup := matchRepoTemp(entry.Name(), dest.Name())
+		owned, backup := matchRepoTemp(entry.Name(), dest.Name(), ignoreCase)
 		if !entry.IsDir() || !owned {
 			continue
 		}

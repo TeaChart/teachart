@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -24,14 +23,34 @@ import (
 func TestRepoTempOwnership(t *testing.T) {
 	for _, prefix := range []string{".tmp-", ".old-.tmp-"} {
 		dir := prefix + "my-chart-123"
-		owned, backup := matchRepoTemp(dir, "my-chart")
-		require.True(t, owned)
-		require.Equal(t, prefix == ".old-.tmp-", backup)
-		owned, _ = matchRepoTemp(dir, "my")
-		require.False(t, owned)
-		owned, backup = matchRepoTemp(dir, "My-Chart")
-		require.Equal(t, runtime.GOOS == "windows", owned)
-		require.Equal(t, owned && prefix == ".old-.tmp-", backup)
+		for _, ignoreCase := range []bool{false, true} {
+			owned, backup := matchRepoTemp(dir, "my-chart", ignoreCase)
+			require.True(t, owned)
+			require.Equal(t, prefix == ".old-.tmp-", backup)
+			owned, _ = matchRepoTemp(dir, "my", ignoreCase)
+			require.False(t, owned)
+			owned, backup = matchRepoTemp(dir, "My-Chart", ignoreCase)
+			require.Equal(t, ignoreCase, owned)
+			require.Equal(t, ignoreCase && prefix == ".old-.tmp-", backup)
+		}
+	}
+}
+
+func TestRepoRemoveMixedCaseBackup(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "demo"), 0755))
+	backup := filepath.Join(root, ".old-.tmp-Demo-123")
+	require.NoError(t, os.Mkdir(backup, 0755))
+	_, statErr := os.Stat(filepath.Join(root, "Demo"))
+	require.NoError(t, NewManager(root, "").Remove("demo"))
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	if os.IsNotExist(statErr) {
+		require.Len(t, entries, 1)
+		require.DirExists(t, backup)
+	} else {
+		require.NoError(t, statErr)
+		require.Empty(t, entries)
 	}
 }
 
