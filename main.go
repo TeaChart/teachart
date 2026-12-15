@@ -66,6 +66,7 @@ func main() {
 	case err := <-errChan:
 		if err != nil {
 			logrus.Error(err)
+			os.Exit(1)
 		}
 	}
 }

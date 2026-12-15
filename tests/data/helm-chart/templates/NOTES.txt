@@ -1,0 +1,3 @@
+Release {{ .Release.Name }} installed.
+Web is published on NodePort {{ .Values.web.service.nodePort }}:
+  curl http://localhost:{{ .Values.web.service.nodePort }}/

@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "helm-chart.fullname" . }}-web
+  labels:
+    {{- include "helm-chart.labels" . | nindent 4 }}
+data:
+  index.html: |
+    <html><body>hello from {{ .Release.Name }}</body></html>
+  config-value: {{ .Values.web.configValue | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "helm-chart.fullname" . }}-env
+  labels:
+    {{- include "helm-chart.labels" . | nindent 4 }}
+data:
+  APP_MODE: production
+  APP_NAMESPACE: {{ .Release.Namespace | quote }}

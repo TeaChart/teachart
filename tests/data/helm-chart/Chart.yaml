@@ -1,0 +1,11 @@
+apiVersion: v2
+name: helm-chart
+description: Standard Helm chart used to test Helm to Compose conversion
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+dependencies:
+  - name: cache
+    version: 0.1.0
+    repository: file://../helm-subchart
+    condition: cache.enabled

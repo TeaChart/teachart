@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/compose"
 	"github.com/yp05327/teachart/pkg/engine"
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
@@ -23,6 +24,7 @@ type lintOptions struct {
 	*options.ChartOptions
 	*configOptions
 
+	helm      *helmOptions
 	values    values.Options
 	chartDirs []string
 }
@@ -41,6 +43,7 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		GlobalOptions: globalOptions,
 		ChartOptions:  options.NewChartOptions(globalOptions.GetRepoRootDir()),
 		configOptions: &configOptions{},
+		helm:          &helmOptions{},
 		values:        values.Options{},
 		chartDirs:     []string{"."},
 	}
@@ -58,6 +61,7 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 
 	flags := cmd.Flags()
 	addChartFlags(flags, opts.ChartOptions)
+	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
 	addConfigFlasg(flags, opts.configOptions)
 
@@ -73,7 +77,7 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		cli.WithDiscardEnvFile,
 	}
 
-	lintFn := func(chartDir string) ([]byte, error) {
+	lintTeachart := func(chartDir string, forcedType bool) ([]byte, error) {
 		// create a temp dir to save rendered files
 		tempDir, err := os.MkdirTemp("", "teachart-lint")
 		if err != nil {
@@ -92,7 +96,16 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		}
 		files, err := renderEngine.Render(opts.values, true)
 		if err != nil {
-			return nil, errors.Wrap(err, "Render chart error")
+			err = errors.Wrap(err, "Render chart error")
+			if forcedType {
+				err = wrongChartTypeError(helmchart.TypeTeaChart, err)
+			}
+			return nil, err
+		}
+		if forcedType {
+			if err := checkTeachartOutput(files); err != nil {
+				return nil, err
+			}
 		}
 		// run compose config
 		client, err := compose.NewClient(nil, &compose_cmd.ProjectOptions{
@@ -106,6 +119,17 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 			Format:              opts.Format,
 			ResolveImageDigests: opts.resolveImageDigests,
 		})
+	}
+
+	lintFn := func(chartDir string) ([]byte, error) {
+		chart, err := resolveLintChart(opts, chartDir)
+		if err != nil {
+			return nil, err
+		}
+		if chart.chartType == helmchart.TypeHelm {
+			return lintHelm(cmd, chart, opts)
+		}
+		return lintTeachart(chartDir, chart.forced)
 	}
 
 	failed := 0
@@ -125,4 +149,38 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d chart(s) linted, %d chart(s) failed\n", len(opts.chartDirs), failed)
 	return nil
+}
+
+func resolveLintChart(opts lintOptions, chartDir string) (*resolvedChart, error) {
+	wantedType, err := helmchart.ParseChartType(opts.helm.chartType)
+	if err != nil {
+		return nil, err
+	}
+	chartType := wantedType
+	if wantedType == helmchart.TypeAuto {
+		chartType, err = helmchart.DetectType(chartDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &resolvedChart{
+		path:      chartDir,
+		chartType: chartType,
+		source: helmchart.Source{
+			Ref:      chartDir,
+			RepoURL:  opts.URL,
+			Username: opts.UserName,
+			Password: opts.Password,
+		},
+		forced: wantedType != helmchart.TypeAuto,
+	}, nil
+}
+
+func lintHelm(cmd *cobra.Command, chart *resolvedChart, opts lintOptions) ([]byte, error) {
+	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if err != nil {
+		return nil, err
+	}
+	printWarnings(cmd.ErrOrStderr(), result)
+	return result.MarshalYAML()
 }
