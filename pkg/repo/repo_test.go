@@ -62,11 +62,10 @@ func TestRepoOwnerCleanup(t *testing.T) {
 
 func TestRepoCaseDetection(t *testing.T) {
 	root := t.TempDir()
-	m := NewManager(root, "")
 	require.NoError(t, os.Mkdir(filepath.Join(root, "123"), 0755))
 	entries, err := os.ReadDir(root)
 	require.NoError(t, err)
-	require.Equal(t, runtime.GOOS == "windows" || runtime.GOOS == "darwin", m.caseInsensitive(entries))
+	require.Equal(t, runtime.GOOS == "windows" || runtime.GOOS == "darwin", caseInsensitive(root, entries))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "Demo"), 0755))
 	err = os.Mkdir(filepath.Join(root, "dEMO"), 0755)
 	if err != nil {
@@ -75,7 +74,7 @@ func TestRepoCaseDetection(t *testing.T) {
 	ignoreCase := err != nil
 	entries, err = os.ReadDir(root)
 	require.NoError(t, err)
-	require.Equal(t, ignoreCase, m.caseInsensitive(entries))
+	require.Equal(t, ignoreCase, caseInsensitive(root, entries))
 }
 
 func TestRepoRecoverDeadOwnerBackup(t *testing.T) {

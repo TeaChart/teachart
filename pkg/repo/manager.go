@@ -84,7 +84,7 @@ func (m *Manager) Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	ignoreCase := m.caseInsensitive(entries)
+	ignoreCase := caseInsensitive(m.rootDir, entries)
 	for _, entry := range entries {
 		if owned, _ := matchRepoTemp(entry.Name(), name, ignoreCase); owned && entry.IsDir() {
 			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
@@ -126,7 +126,7 @@ func (m *Manager) List() ([]*Client, error) {
 	return repos, nil
 }
 
-func (m *Manager) caseInsensitive(entries []os.DirEntry) bool {
+func caseInsensitive(dir string, entries []os.DirEntry) bool {
 	for _, entry := range entries {
 		swapped := strings.Map(func(r rune) rune {
 			if unicode.IsUpper(r) {
@@ -141,7 +141,7 @@ func (m *Manager) caseInsensitive(entries []os.DirEntry) bool {
 		if err != nil {
 			continue
 		}
-		other, err := os.Stat(filepath.Join(m.rootDir, swapped))
+		other, err := os.Stat(filepath.Join(dir, swapped))
 		if errors.Is(err, os.ErrNotExist) {
 			return false
 		}
@@ -208,7 +208,7 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ignoreCase := m.caseInsensitive(entries)
+	ignoreCase := caseInsensitive(m.rootDir, entries)
 	cutoff := time.Now().Add(-time.Minute)
 	var newest string
 	var newestTime time.Time

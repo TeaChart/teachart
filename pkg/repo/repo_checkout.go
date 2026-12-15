@@ -127,7 +127,10 @@ func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, o
 	hash := plumbing.NewHash(id)
 	_, err := c.gitRepo.CommitObject(hash)
 	if errors.Is(err, plumbing.ErrObjectNotFound) {
-		err = c.fetch(ctx, auth, opts.Debug, config.RefSpec(id+":refs/teachart/commit"))
+		err = c.fetch(ctx, auth, opts.Debug, 1, config.RefSpec(id+":refs/teachart/commit"))
+		if errors.Is(err, git.ErrExactSHA1NotSupported) {
+			err = c.syncRefs(ctx, auth, 0)
+		}
 		if err == nil {
 			_, err = c.gitRepo.CommitObject(hash)
 		}

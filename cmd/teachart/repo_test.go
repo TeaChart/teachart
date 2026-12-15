@@ -318,7 +318,7 @@ func TestRepoRollback(t *testing.T) {
 
 func TestRepoExplicitTagRequiresExactMatch(t *testing.T) {
 	f := newRepoFixture(t, "main")
-	f.commit("name: original")
+	original := f.commit("name: original")
 	f.git("tag", "v1")
 	f.success("add", "demo", f.url)
 	f.commit("name: replacement")
@@ -327,8 +327,37 @@ func TestRepoExplicitTagRequiresExactMatch(t *testing.T) {
 	f.git("branch", "refs/tags/v9")
 	require.ErrorContains(t, f.checkout("demo", "V1", ""), `tag "V1" collides with existing local tag "v1"`)
 	require.ErrorContains(t, f.checkout("demo", "v9", ""), `fetch tag "v9": tag not found`)
+	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	_, statErr := os.Stat(filepath.Join(local, ".git", "refs", "tags", "V1"))
+	out, err := f.run("update", "demo")
+	if statErr == nil {
+		require.ErrorContains(t, err, "failed to update repos: demo")
+		require.Contains(t, out, `tag "V1" collides with existing local tag "v1"`)
+		require.Equal(t, original, f.git("-C", local, "rev-parse", "refs/remotes/origin/main"))
+	} else {
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+		require.NoError(t, err)
+		require.NoError(t, f.checkout("demo", "V1", ""))
+		require.Equal(t, "name: replacement", f.chart("demo"))
+	}
 	require.NoError(t, f.checkout("demo", "v1", ""))
 	require.Equal(t, "name: original", f.chart("demo"))
+}
+
+func TestRepoCommitWithoutSHAWants(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.git("config", "--unset", "uploadpack.allowReachableSHA1InWant")
+	first := f.commit("name: first")
+	middle := f.commit("name: middle")
+	f.commit("name: tip")
+	f.success("add", "demo", f.url)
+	require.ErrorIs(t, f.checkout("demo", "", middle[:7]), repo.ErrInvalidCommit)
+	require.NoError(t, f.checkout("demo", "", middle))
+	require.Equal(t, "name: middle", f.chart("demo"))
+	require.NoError(t, f.checkout("demo", "", first[:7]))
+	require.Equal(t, "name: first", f.chart("demo"))
+	missing := strings.Repeat("b", 40)
+	require.ErrorContains(t, f.checkout("demo", "", missing), "cannot find commit "+missing)
 }
 
 func TestRepoVersions(t *testing.T) {
