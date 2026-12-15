@@ -280,6 +280,15 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 	if exists && !opts.Force {
 		return "", ErrRepoExists
 	}
+	if url != "" && !filepath.IsAbs(url) && !strings.Contains(url, "://") {
+		endpoint, err := transport.NewEndpoint(url)
+		if err != nil {
+			return "", err
+		}
+		if endpoint.Protocol == "file" {
+			url = endpoint.Path
+		}
+	}
 	tmp, err := os.MkdirTemp(m.rootDir, ".tmp-"+name+"-*")
 	if err != nil {
 		return "", err

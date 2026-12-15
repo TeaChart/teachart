@@ -95,6 +95,21 @@ func (f *repoFixture) chart(name string) string {
 	return string(data)
 }
 
+func TestRepoRelativePath(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: original")
+	t.Chdir(filepath.Dir(f.dir))
+	relative := "./" + filepath.Base(f.dir)
+	f.success("add", "demo", relative)
+	f.commit("name: updated")
+	f.git("tag", "v2")
+	t.Chdir(t.TempDir())
+	require.Equal(t, "repo `demo` updated, latest tag: v2", f.success("update", "demo"))
+	require.Contains(t, f.success("list"), f.dir)
+	require.NoError(t, f.checkout("demo", "latest", ""))
+	require.Equal(t, "name: updated", f.chart("demo"))
+}
+
 func TestRepoCommands(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	root := f.global.GetRepoRootDir()
