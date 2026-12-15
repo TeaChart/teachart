@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"slices"
 	"sort"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -14,9 +15,59 @@ import (
 )
 
 const (
-	secretFileMode os.FileMode = 0o600
-	configFileMode os.FileMode = 0o644
+	secretFileMode         os.FileMode = 0o600
+	configFileMode         os.FileMode = 0o644
+	volumePermissionsImage             = "alpine:3.25.0"
 )
+
+func needsVolumePermissions(pod corev1.PodSpec) bool {
+	var podUID *int64
+	if ctx := pod.SecurityContext; ctx != nil {
+		if ctx.FSGroup != nil {
+			return true
+		}
+		podUID = ctx.RunAsUser
+	}
+	nonRoot := func(ctr corev1.Container) bool {
+		uid := podUID
+		if ctx := ctr.SecurityContext; ctx != nil && ctx.RunAsUser != nil {
+			uid = ctx.RunAsUser
+		}
+		return uid != nil && *uid != 0
+	}
+	return slices.ContainsFunc(pod.InitContainers, nonRoot) || slices.ContainsFunc(pod.Containers, nonRoot)
+}
+
+func (c *converter) addVolumePermissions(w *workload) {
+	base := w.primaryService + "-volume-permissions"
+	name := base
+	for i := 1; c.services[name] != nil; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	helper := &types.ServiceConfig{
+		Name:       name,
+		Image:      volumePermissionsImage,
+		User:       "root",
+		Restart:    restartNever,
+		Command:    types.ShellCommand{"chmod", "0777"},
+		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
+	}
+	for _, target := range sortedKeys(w.permissionMounts) {
+		helper.Command = append(helper.Command, target)
+		helper.Volumes = append(helper.Volumes, types.ServiceVolumeConfig{
+			Type:   types.VolumeTypeVolume,
+			Source: w.permissionMounts[target],
+			Target: target,
+			// The helper image must not populate the application's empty directory.
+			Volume: &types.ServiceVolumeVolume{NoCopy: true},
+		})
+	}
+	for _, service := range w.allServices {
+		c.addDependency(c.services[service], name)
+	}
+	c.services[name] = helper
+	w.allServices = append(w.allServices, name)
+}
 
 func countVolumeMounts(pod corev1.PodSpec) map[string]int {
 	counts := map[string]int{}
@@ -166,7 +217,7 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 	}
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	switch {
-	case shared:
+	case shared || w.permissionMounts != nil:
 		name, ok := w.sharedVolumes[volume.Name]
 		if !ok {
 			owner := w.podID + "/emptyDir/" + volume.Name
@@ -177,6 +228,14 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 			}
 		}
 		c.mountNamedVolume(svc, name, mount)
+		if w.permissionMounts != nil {
+			target := mount.MountPath
+			// Different containers can mount distinct volumes at the same path.
+			for i := 1; w.permissionMounts[target] != "" && w.permissionMounts[target] != name; i++ {
+				target = fmt.Sprintf("/teachart-volume-%d", i)
+			}
+			w.permissionMounts[target] = name
+		}
 	case memory:
 		tmpfs := &types.ServiceVolumeTmpfs{}
 		if limit := volume.EmptyDir.SizeLimit; limit != nil {

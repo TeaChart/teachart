@@ -74,6 +74,11 @@ func (c *converter) convertWorkloads() error {
 			previous = &pod
 		}
 	}
+	for _, w := range c.workloads {
+		if len(w.permissionMounts) > 0 {
+			c.addVolumePermissions(w)
+		}
+	}
 	return c.assignPodIPs()
 }
 
@@ -159,11 +164,14 @@ func (c *converter) convertWorkload(w *workload) error {
 	}
 	// Compose cannot bind one address to multiple services. The first regular container owns the pod IP.
 	if len(w.pod.Containers) > 0 {
-		w.ipService = names[len(w.pod.InitContainers)].name
+		w.primaryService = names[len(w.pod.InitContainers)].name
 	} else if len(names) > 0 {
-		w.ipService = names[0].name
+		w.primaryService = names[0].name
 	}
 	w.sharedVolumes = map[string]string{}
+	if needsVolumePermissions(w.pod) {
+		w.permissionMounts = map[string]string{}
+	}
 	mounts := countVolumeMounts(w.pod)
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}
@@ -259,7 +267,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		return env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP"
 	}) {
 		// Dependent values need the final address, assigned in sorted service order.
-		c.onPodIP[w.ipService] = append(c.onPodIP[w.ipService], resolve)
+		c.onPodIP[w.primaryService] = append(c.onPodIP[w.primaryService], resolve)
 	} else {
 		resolve("")
 	}

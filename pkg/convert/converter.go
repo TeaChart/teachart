@@ -31,24 +31,25 @@ type skipGroup struct {
 }
 
 type workload struct {
-	claimVolumes  map[string]string
-	sharedVolumes map[string]string
-	workloadID    string
-	podID         string
-	podName       string
-	ipService     string
-	kind          string
-	name          string
-	namespace     string
-	ordinal       int
-	stateful      *appsv1.StatefulSet
-	rawSpec       map[string]any
-	split         bool
-	podLabels     map[string]string
-	replicas      *int32
-	pod           corev1.PodSpec
-	isJob         bool
-	preInstall    bool
+	claimVolumes     map[string]string
+	sharedVolumes    map[string]string
+	permissionMounts map[string]string
+	workloadID       string
+	podID            string
+	podName          string
+	primaryService   string
+	kind             string
+	name             string
+	namespace        string
+	ordinal          int
+	stateful         *appsv1.StatefulSet
+	rawSpec          map[string]any
+	split            bool
+	podLabels        map[string]string
+	replicas         *int32
+	pod              corev1.PodSpec
+	isJob            bool
+	preInstall       bool
 
 	mainServices []string
 	allServices  []string
