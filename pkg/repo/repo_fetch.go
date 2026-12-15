@@ -166,7 +166,7 @@ func fetchRefs(ctx context.Context, remote *git.Remote, auth transport.AuthMetho
 		Force:      true,
 	}
 	if debug {
-		opts.Progress = os.Stdout
+		opts.Progress = os.Stderr
 	}
 	err := remote.FetchContext(ctx, opts)
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {

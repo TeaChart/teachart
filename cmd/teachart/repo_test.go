@@ -403,18 +403,36 @@ func TestRepoCommitInTagHistory(t *testing.T) {
 }
 
 func TestRepoCommitMissingTree(t *testing.T) {
-	f := newRepoFixture(t, "main")
-	id := f.commit("name: historical")
-	f.commit("name: tip")
-	f.success("add", "demo", f.url)
-	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
-	object := filepath.Join(".git", "objects", id[:2], id[2:])
-	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(local, object)), 0755))
-	data, err := os.ReadFile(filepath.Join(f.dir, object))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(local, object), data, 0644))
-	require.NoError(t, f.checkout("demo", "", id[:7]))
-	require.Equal(t, "name: historical", f.chart("demo"))
+	for _, mode := range []string{"commit", "tag", "latest", "main"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRepoFixture(t, "main")
+			f.commit("name: initial")
+			f.success("add", "demo", f.url)
+			id := f.commit("name: recovered")
+			local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+			object := filepath.Join(".git", "objects", id[:2], id[2:])
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(local, object)), 0755))
+			data, err := os.ReadFile(filepath.Join(f.dir, object))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(local, object), data, 0644))
+
+			version, commit := "latest", ""
+			switch mode {
+			case "commit":
+				commit = id[:7]
+			case "main":
+				f.git("-C", local, "update-ref", "refs/remotes/origin/main", id)
+			case "tag", "latest":
+				f.git("tag", "v1")
+				f.git("-C", local, "update-ref", "refs/tags/v1", id)
+				if mode == "tag" {
+					version = "v1"
+				}
+			}
+			require.NoError(t, f.checkout("demo", version, commit))
+			require.Equal(t, "name: recovered", f.chart("demo"))
+		})
+	}
 }
 
 func TestRepoVersions(t *testing.T) {

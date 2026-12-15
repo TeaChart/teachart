@@ -30,28 +30,40 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 		return err
 	}
 	checkout := &git.CheckoutOptions{Force: true}
+	var hash plumbing.Hash
 	if opts.Commit != "" {
-		checkout.Hash, err = c.resolveCommit(ctx, auth, opts)
+		hash, err = c.resolveCommit(opts.Commit)
+		if err != nil {
+			return err
+		}
 	} else {
-		checkout.Branch, err = c.resolveVersion(ctx, auth, opts)
-	}
-	if err != nil {
-		return err
-	}
-	if checkout.Branch.IsTag() {
-		ref, err := c.gitRepo.Reference(checkout.Branch, true)
+		name, err := c.resolveVersion(ctx, auth, opts)
 		if err != nil {
 			return err
 		}
-		commit, err := c.tagCommit(ref.Hash())
+		ref, err := c.gitRepo.Reference(name, true)
 		if err != nil {
 			return err
 		}
-		if commit == nil {
-			return fmt.Errorf("tag %q does not point to a commit", checkout.Branch.Short())
+		hash = ref.Hash()
+		if name.IsBranch() {
+			checkout.Branch = name
+		} else {
+			commit, err := c.tagCommit(hash)
+			if err != nil {
+				return err
+			}
+			if commit == nil {
+				return fmt.Errorf("tag %q does not point to a commit", name.Short())
+			}
+			hash = commit.Hash
 		}
-		checkout.Branch = ""
-		checkout.Hash = commit.Hash
+	}
+	if err := c.ensureCommit(ctx, auth, opts.Debug, hash); err != nil {
+		return fmt.Errorf("cannot find commit %s: %w", hash, err)
+	}
+	if checkout.Branch == "" {
+		checkout.Hash = hash
 	}
 	return worktree.Checkout(checkout)
 }
@@ -115,30 +127,24 @@ func (c *Client) defaultVersion() (plumbing.ReferenceName, error) {
 
 var commitPattern = regexp.MustCompile(`^[a-fA-F0-9]{1,40}$`)
 
-func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) (plumbing.Hash, error) {
-	id := strings.ToLower(opts.Commit)
+func (c *Client) resolveCommit(id string) (plumbing.Hash, error) {
 	if !commitPattern.MatchString(id) {
 		return plumbing.ZeroHash, ErrInvalidCommit
 	}
-	hash := plumbing.NewHash(id)
 	if len(id) < 40 {
-		var err error
-		hash, err = c.localCommit(id)
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
+		return c.localCommit(strings.ToLower(id))
 	}
-	err := c.checkCommit(hash)
-	if err != nil {
-		err = c.fetchCommit(ctx, auth, opts.Debug, hash)
-		if err == nil {
-			err = c.checkCommit(hash)
-		}
+	return plumbing.NewHash(id), nil
+}
+
+func (c *Client) ensureCommit(ctx context.Context, auth transport.AuthMethod, debug bool, hash plumbing.Hash) error {
+	if err := c.checkCommit(hash); err == nil {
+		return nil
 	}
-	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("cannot find commit %s: %w", id, err)
+	if err := c.fetchCommit(ctx, auth, debug, hash); err != nil {
+		return err
 	}
-	return hash, nil
+	return c.checkCommit(hash)
 }
 
 func (c *Client) checkCommit(hash plumbing.Hash) error {
