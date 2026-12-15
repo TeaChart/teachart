@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	"github.com/go-git/go-git/v5/storage"
+	"github.com/go-git/go-git/v5/storage/memory"
 )
 
 func (c *Client) remoteMain() plumbing.ReferenceName {
@@ -42,9 +43,9 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 	}
 	main := config.RefSpec("+refs/heads/main:" + c.remoteMain().String())
 	const tags config.RefSpec = "+refs/tags/*:refs/tags/*"
-	err = c.fetch(ctx, auth, false, 1, main, tags)
+	err = c.fetch(ctx, auth, false, main, tags)
 	if errors.Is(err, git.NoMatchingRefSpecError{}) {
-		err = c.fetch(ctx, auth, false, 1, tags)
+		err = c.fetch(ctx, auth, false, tags)
 		if err == nil {
 			_, err = c.GetLatestTag()
 		}
@@ -108,29 +109,56 @@ func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, debug 
 	}
 	for _, advertised := range refs {
 		if advertised.Name() == ref {
-			return c.fetch(ctx, auth, debug, 1, config.RefSpec("+"+ref.String()+":"+ref.String()))
+			return c.fetch(ctx, auth, debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
 		}
 	}
 	return git.ErrTagNotFound
 }
 
-type fullHistoryStorage struct{ storage.Storer }
-
-// go-git otherwise advertises shallow tips as complete history during a depth-zero fetch.
-func (fullHistoryStorage) IterReferences() (storer.ReferenceIter, error) {
-	return storer.NewReferenceSliceIter(nil), nil
+// Keep lookup refs and negotiation state ephemeral, but write complete packs to the real object store.
+type lookupStorage struct {
+	*memory.Storage
+	writer storer.PackfileWriter
 }
 
-func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, depth int, specs ...config.RefSpec) error {
+func (s lookupStorage) PackfileWriter() (io.WriteCloser, error) {
+	return s.writer.PackfileWriter()
+}
+
+func (c *Client) fetchCommit(ctx context.Context, auth transport.AuthMethod, debug bool, hash plumbing.Hash) error {
 	remote, err := c.fetchRemote()
 	if err != nil {
 		return err
 	}
-	if depth == 0 {
-		remote = git.NewRemote(fullHistoryStorage{c.gitRepo.Storer}, remote.Config())
+	writer, ok := c.gitRepo.Storer.(storer.PackfileWriter)
+	if !ok {
+		return errors.New("repository storage does not support packfile writes")
 	}
+	lookup := git.NewRemote(lookupStorage{memory.NewStorage(), writer}, remote.Config())
+	err = fetchRefs(ctx, lookup, auth, debug, 1, config.RefSpec(hash.String()+":refs/teachart/lookup/commit"))
+	if !shouldFetchHistory(ctx, err) {
+		return err
+	}
+	const main = "+refs/heads/main:refs/teachart/lookup/heads/main"
+	const tags = "+refs/tags/*:refs/teachart/lookup/tags/*"
+	err = fetchRefs(ctx, lookup, auth, debug, 0, main, tags)
+	if errors.Is(err, git.NoMatchingRefSpecError{}) {
+		err = fetchRefs(ctx, lookup, auth, debug, 0, tags)
+	}
+	return err
+}
+
+func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {
+	remote, err := c.fetchRemote()
+	if err != nil {
+		return err
+	}
+	return fetchRefs(ctx, remote, auth, debug, 1, specs...)
+}
+
+func fetchRefs(ctx context.Context, remote *git.Remote, auth transport.AuthMethod, debug bool, depth int, specs ...config.RefSpec) error {
 	opts := &git.FetchOptions{
-		RemoteName: c.remoteName,
+		RemoteName: remote.Config().Name,
 		Auth:       auth,
 		Depth:      depth,
 		Tags:       git.NoTags,
@@ -140,7 +168,7 @@ func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug boo
 	if debug {
 		opts.Progress = os.Stdout
 	}
-	err = remote.FetchContext(ctx, opts)
+	err := remote.FetchContext(ctx, opts)
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return nil
 	}

@@ -31,6 +31,7 @@ func TestRepoSSHAuthError(t *testing.T) {
 		"ssh: unable to authenticate, attempted methods [none publickey]",
 		"ssh: handshake failed: ssh: unable to authenticate",
 		"ssh: handshake failed: unable to authenticate",
+		"ssh: handshake failed: ssh: disconnect, reason 2: Too many authentication failures",
 	} {
 		err := fmt.Errorf("fetch: %w", errors.New(msg))
 		require.True(t, isAuthError(err))

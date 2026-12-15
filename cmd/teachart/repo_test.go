@@ -378,6 +378,45 @@ func testRepoCommitFallback(t *testing.T, tipOnly bool) {
 	require.Equal(t, "name: tip", f.chart("demo"))
 }
 
+func TestRepoCommitInTagHistory(t *testing.T) {
+	for _, branch := range []string{"main", "master"} {
+		t.Run(branch, func(t *testing.T) {
+			f := newRepoFixture(t, branch)
+			f.git("config", "--unset", "uploadpack.allowReachableSHA1InWant")
+			f.commit("name: base")
+			f.git("checkout", "-b", "release")
+			id := f.commit("name: historical")
+			f.commit("name: tagged")
+			f.git("tag", "-a", "v1", "-m", "release")
+			f.git("checkout", branch)
+			f.git("branch", "-D", "release")
+			f.success("add", "demo", f.url)
+			local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+			refs := f.git("-C", local, "for-each-ref")
+			require.ErrorIs(t, f.checkout("demo", "", id[:7]), repo.ErrInvalidCommit)
+			require.NoError(t, f.checkout("demo", "", id))
+			require.Equal(t, "name: historical", f.chart("demo"))
+			require.NoFileExists(t, filepath.Join(local, ".git", "objects", id[:2], id[2:]))
+			require.Equal(t, refs, f.git("-C", local, "for-each-ref"))
+		})
+	}
+}
+
+func TestRepoCommitMissingTree(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	id := f.commit("name: historical")
+	f.commit("name: tip")
+	f.success("add", "demo", f.url)
+	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	object := filepath.Join(".git", "objects", id[:2], id[2:])
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(local, object)), 0755))
+	data, err := os.ReadFile(filepath.Join(f.dir, object))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(local, object), data, 0644))
+	require.NoError(t, f.checkout("demo", "", id[:7]))
+	require.Equal(t, "name: historical", f.chart("demo"))
+}
+
 func TestRepoVersions(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	f.commit("name: one")

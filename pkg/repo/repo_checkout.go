@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -121,17 +120,19 @@ func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, o
 	if !commitPattern.MatchString(id) {
 		return plumbing.ZeroHash, ErrInvalidCommit
 	}
-	if len(id) < 40 {
-		return c.localCommit(id)
-	}
 	hash := plumbing.NewHash(id)
-	_, err := c.gitRepo.CommitObject(hash)
-	if errors.Is(err, plumbing.ErrObjectNotFound) {
-		err = c.fetch(ctx, auth, opts.Debug, 1, config.RefSpec(id+":refs/teachart/commit"))
-		if shouldFetchHistory(ctx, err) {
-			err = c.lookupInMain(ctx, auth, opts.Debug, hash)
-		} else if err == nil {
-			_, err = c.gitRepo.CommitObject(hash)
+	if len(id) < 40 {
+		var err error
+		hash, err = c.localCommit(id)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+	}
+	err := c.checkCommit(hash)
+	if err != nil {
+		err = c.fetchCommit(ctx, auth, opts.Debug, hash)
+		if err == nil {
+			err = c.checkCommit(hash)
 		}
 	}
 	if err != nil {
@@ -140,17 +141,13 @@ func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, o
 	return hash, nil
 }
 
-func (c *Client) lookupInMain(ctx context.Context, auth transport.AuthMethod, debug bool, hash plumbing.Hash) error {
-	const lookup = "refs/teachart/lookup/main"
-	err := c.fetch(ctx, auth, debug, 0, "+refs/heads/main:"+lookup)
-	if err == nil {
-		_, err = c.gitRepo.CommitObject(hash)
-	}
-	cleanupErr := c.gitRepo.Storer.RemoveReference(lookup)
-	if errors.Is(cleanupErr, plumbing.ErrReferenceNotFound) {
+func (c *Client) checkCommit(hash plumbing.Hash) error {
+	commit, err := c.gitRepo.CommitObject(hash)
+	if err != nil {
 		return err
 	}
-	return errors.Join(err, cleanupErr)
+	_, err = commit.Tree()
+	return err
 }
 
 func isAuthError(err error) bool {
@@ -161,8 +158,9 @@ func isAuthError(err error) bool {
 		return true
 	}
 	// x/crypto/ssh returns a plain error when the client exhausts its authentication methods.
-	msg := err.Error()
-	return strings.Contains(msg, "ssh: unable to authenticate") ||
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "too many authentication failures") ||
+		strings.Contains(msg, "ssh: unable to authenticate") ||
 		(strings.Contains(msg, "ssh: handshake failed") && strings.Contains(msg, "unable to authenticate"))
 }
 
