@@ -1,0 +1,58 @@
+services:
+  db-0-init-permissions:
+    image: busybox
+    restart: 'no'
+    volumes: [data-db-0:/data]
+  db-1-init-permissions:
+    image: busybox
+    restart: 'no'
+    volumes: [data-db-1:/data]
+  db-0:
+    image: db:1
+    depends_on: [db-0-init-permissions]
+    volumes: [data-db-0:/data, shared:/srv]
+    x-kubernetes:
+      statefulSet: &stateful
+        name: db
+        ordinal: 0
+        replicas: 3
+        serviceName: headless
+        podManagementPolicy: Parallel
+        volumeClaimTemplates:
+          - metadata: {name: data}
+            spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 3Gi}}}
+      livenessProbe: {httpGet: {path: /live, port: 8080}, timeoutSeconds: 5}
+      readinessProbe: {tcpSocket: {port: postgres}}
+      startupProbe: {exec: {command: [check]}}
+  db-1:
+    image: db:1
+    depends_on: [db-0, db-1-init-permissions]
+    volumes: [data-db-1:/data, shared:/srv]
+    x-kubernetes:
+      statefulSet: {<<: *stateful, ordinal: 1}
+  db-0-metrics:
+    image: exporter:1
+    x-kubernetes:
+      statefulSet: *stateful
+  db-1-metrics:
+    image: exporter:1
+    x-kubernetes:
+      statefulSet: {<<: *stateful, ordinal: 1}
+volumes:
+  data-db-0: {}
+  data-db-1: {}
+  shared:
+    x-kubernetes: {accessModes: [ReadWriteMany], size: 4Gi, storageClassName: nfs}
+x-kubernetes:
+  services:
+    - name: headless
+      headless: true
+      selector: [db-0, db-1, db-2]
+      ports: [{name: postgres, port: 5432, targetPort: postgres}]
+    - name: public-db
+      type: LoadBalancer
+      selector: [db-1]
+      ports: [{port: 80, targetPort: 8080, nodePort: 30080, protocol: TCP}]
+    - name: stale
+      selector: [gone]
+      ports: [{port: 99}]

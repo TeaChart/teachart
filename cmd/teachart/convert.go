@@ -35,15 +35,21 @@ func NewConvertCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 	}
 
 	cmd := &cobra.Command{
-		Use:   "convert CHART",
-		Short: "Convert a standard Helm chart to a docker compose project",
+		Use:   "convert CHART|COMPOSE",
+		Short: "Convert between Helm charts and Docker Compose projects",
+		Long: `Convert a standard Helm chart to Docker Compose, or a Compose YAML file,
+Compose directory or teachart chart to Helm. Chart.yaml takes precedence in
+directories. Values flags apply when rendering charts.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if input := composeInput(opts, args); input != "" {
+				return runToHelm(ctx, cmd, opts, input, nil)
+			}
 			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine(), "Repo checkout failed")
 			if err != nil {
 				return err
 			}
 			if chart.chartType != helmchart.TypeHelm {
-				return fmt.Errorf("%s is not a standard Helm chart, convert only supports standard Helm charts", chart.path)
+				return runToHelm(ctx, cmd, opts, chart.path, chart)
 			}
 			return runConvert(cmd, chart, opts)
 		},
@@ -53,7 +59,8 @@ func NewConvertCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 	addChartFlags(flags, opts.ChartOptions)
 	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
-	flags.StringVarP(&opts.output, "output", "o", "", "output directory. default is ./<release>-compose")
+	flags.Lookup("strict").Usage = "fail if any resource or field is skipped"
+	flags.StringVarP(&opts.output, "output", "o", "", "output directory (default ./<project>-compose or ./<project>-helm)")
 	flags.BoolVar(&opts.force, "force", false, "overwrite the output directory if it exists and is not empty")
 
 	return cmd

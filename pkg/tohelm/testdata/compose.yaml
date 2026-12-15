@@ -1,0 +1,81 @@
+services:
+  web:
+    image: registry.example:5000/web:2.0
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+      resources:
+        limits: {cpus: '0.5', memory: 64M}
+        reservations: {cpus: '0.1', memory: 16M}
+    depends_on: [setup, backend]
+    entrypoint: [/bin/sh, -c]
+    command: ['echo {{ literal }}']
+    working_dir: /site
+    user: '123:456'
+    privileged: true
+    cap_add: [NET_ADMIN]
+    cap_drop: [ALL]
+    env_file: web.env
+    environment: {MESSAGE: original}
+    ports: ['30080:80', '9999:90/udp']
+    expose: ['80']
+    healthcheck:
+      test: [CMD-SHELL, echo ok]
+      interval: 12s
+      timeout: 3s
+      retries: 4
+    configs: [inline, {source: disk, target: /etc/config, mode: 0400}]
+    secrets: [start.sh]
+    volumes:
+      - shared:/srv
+      - ./missing:/data
+      - ./web.env:/test.env:ro
+      - /etc/localtime:/etc/localtime
+      - /var/run/docker.sock:/var/run/docker.sock
+    x-kubernetes:
+      serviceAccountName: app
+      environment: {MESSAGE: override}
+      excludeVolumes: [/var/run/docker.sock, /unused]
+      files: {/hello.sh: 'echo {{ .Release.Name }}'}
+      ports: [443, {name: admin, port: 8080, targetPort: 8888, protocol: TCP}]
+  setup:
+    image: busybox
+    restart: on-failure
+    depends_on: [prepare]
+    ports: ['8080']
+    volumes: ['./missing:/init']
+  prepare:
+    image: busybox
+    restart: 'no'
+    volumes: [shared:/srv]
+  backend:
+    image: busybox
+    restart: always
+    depends_on: [prepare]
+    expose: ['1234']
+    healthcheck: {test: [CMD, /ready]}
+  standalone:
+    image: busybox
+    restart: 'no'
+    build: .
+    container_name: test
+    logging: {driver: local}
+    network_mode: host
+  retry:
+    image: busybox
+    restart: on-failure
+    networks: [custom]
+networks:
+  custom: {}
+configs:
+  inline: {content: hello}
+  disk: {file: ./web.env}
+secrets:
+  start.sh: {file: ./web.env}
+volumes:
+  shared: {}
+x-kubernetes:
+  manifests:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: app, namespace: old, annotations: {literal: '{{ fail "unsafe" }}'}}
