@@ -91,7 +91,7 @@ func TestDetectType(t *testing.T) {
 	}
 }
 
-func writeArchive(t *testing.T, path string, files map[string]string) {
+func writeArchive(t *testing.T, path string, groups ...map[string]string) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -100,13 +100,15 @@ func writeArchive(t *testing.T, path string, files map[string]string) {
 	defer func() { _ = file.Close() }()
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
-	for name, content := range files {
-		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}
-		if err := tw.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tw.Write([]byte(content)); err != nil {
-			t.Fatal(err)
+	for _, files := range groups {
+		for name, content := range files {
+			header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}
+			if err := tw.WriteHeader(header); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -312,6 +314,19 @@ func TestTeaChartRejectsVendoredHelmCharts(t *testing.T) {
 			require.ErrorContains(t, err, "teachart charts can only depend on teachart charts")
 		})
 	}
+}
+
+func TestTeaChartRejectsDuplicateDependencyMetadata(t *testing.T) {
+	dir := newChartDir(t, map[string]string{"Chart.yaml": "name: parent\nversion: 1.0.0\n"})
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "charts"), 0755))
+	const child = "name: cache\nversion: 1.0.0\n"
+	writeArchive(t, filepath.Join(dir, "charts/cache.tgz"),
+		map[string]string{"cache/Chart.yaml": child},
+		map[string]string{"cache/Chart.yaml": "apiVersion: v2\n" + child},
+	)
+	_, err := (Dependencies{}).LoadTeaChart(dir)
+	require.ErrorContains(t, err, `cannot resolve dependency "cache" of chart "parent"`)
+	require.ErrorContains(t, err, "duplicate Chart.yaml")
 }
 
 func TestTeaChartRejectsMismatchedDependencyName(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -77,10 +76,7 @@ func (h *Helm) save(files map[string]string) error {
 		if strings.EqualFold(path, release.Path(h.teachart.TempDir)) {
 			return fmt.Errorf("template %s conflicts with the release record", fileName)
 		}
-		key := path
-		if runtime.GOOS == "windows" {
-			key = strings.ToLower(key)
-		}
+		key := strings.ToLower(path)
 		if other, ok := outputs[key]; ok {
 			return fmt.Errorf("templates %q and %q both write to %q", other.source, fileName, path)
 		}

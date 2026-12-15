@@ -95,7 +95,7 @@ func TestTeaChartDependencies(t *testing.T) {
 }
 
 func TestConflictingTemplateDestinations(t *testing.T) {
-	for _, target := range []string{"charts/cache/compose.yaml", "charts/cache"} {
+	for _, target := range []string{"charts/cache/compose.yaml", "charts/cache/Compose.yaml", "charts/cache"} {
 		t.Run(target, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, content := range map[string]string{

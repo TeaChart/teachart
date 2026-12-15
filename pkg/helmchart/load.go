@@ -70,10 +70,7 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 	for _, sub := range ch.Dependencies() {
 		present[sub.Name()] = sub
 		if d.teachart {
-			var subDir string
-			if data := rawChartYAML(sub); len(data) > 0 {
-				subDir = dirs[&data[0]]
-			}
+			subDir := vendoredDir(sub, dirs)
 			if err := d.attachMissingDependencies(sub, subDir, depth+1); err != nil {
 				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
 			}
@@ -103,13 +100,13 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 	return nil
 }
 
-func rawChartYAML(ch *chart.Chart) []byte {
+func vendoredDir(ch *chart.Chart, dirs map[*byte]string) string {
 	for _, file := range ch.Raw {
-		if file.Name == "Chart.yaml" {
-			return file.Data
+		if file.Name == "Chart.yaml" && len(file.Data) > 0 {
+			return dirs[&file.Data[0]]
 		}
 	}
-	return nil
+	return ""
 }
 
 func vendoredDirs(ch *chart.Chart, baseDir string) map[*byte]string {
@@ -140,7 +137,20 @@ func (d Dependencies) resolve(ch *chart.Chart, dep *chart.Dependency, baseDir st
 }
 
 func checkTeaChart(sub *chart.Chart) error {
-	kind, err := chartType(rawChartYAML(sub))
+	var metadata *chart.File
+	for _, file := range sub.Raw {
+		if file.Name != "Chart.yaml" {
+			continue
+		}
+		if metadata != nil {
+			return fmt.Errorf("duplicate Chart.yaml entries in chart %q", sub.Name())
+		}
+		metadata = file
+	}
+	if metadata == nil {
+		return fmt.Errorf("missing Chart.yaml in chart %q", sub.Name())
+	}
+	kind, err := chartType(metadata.Data)
 	if err != nil {
 		return err
 	}
