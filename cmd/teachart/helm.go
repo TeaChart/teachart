@@ -14,9 +14,11 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/convert"
+	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
+	teaValues "github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
@@ -49,9 +51,25 @@ type resolvedChart struct {
 	path      string
 	chartType helmchart.ChartType
 	source    helmchart.Source
+	fetchGit  helmchart.GitFetcher
 	kind      helmchart.SourceKind
 	// forced is true when --chart-type was set to helm or teachart.
 	forced bool
+}
+
+func (c *resolvedChart) teaChartEngine(tea *teaValues.TeaChart, strict bool) (engine.RenderEngine, error) {
+	deps := helmchart.Dependencies{Source: c.source, FetchGit: c.fetchGit}
+	renderEngine, err := engine.NewRenderEngine(c.path, tea, strict, deps)
+	if err != nil {
+		return nil, hintIfForced(c, errors.Wrap(err, "Create helm engine error"))
+	}
+	return renderEngine, nil
+}
+
+func gitFetcher(ctx context.Context, global *options.GlobalOptions, source repo.DependencySource) helmchart.GitFetcher {
+	return func(remote, version string) (string, error) {
+		return source.Fetch(ctx, filepath.Join(global.GetInstallDir(), "deps"), remote, version)
+	}
 }
 
 func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, h *helmOptions, args []string, usage, checkoutFailedMsg string) (*resolvedChart, error) {
@@ -83,11 +101,13 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		return nil, fmt.Errorf("chart source changed: recorded %s, resolved %s", h.expectedSource, kind)
 	}
 	var path string
+	var gitSource repo.DependencySource
 	switch {
 	case kind == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
 	case kind == helmchart.SourceGit:
-		path, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
+		gitSource, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
+		path = filepath.Join(global.GetRepoRootDir(), ref)
 	default:
 		path, err = helmchart.Locate(ctx, source)
 	}
@@ -106,17 +126,18 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		path:      path,
 		chartType: chartType,
 		source:    source,
+		fetchGit:  gitFetcher(ctx, global, gitSource),
 		kind:      kind,
 		forced:    wantedType != helmchart.TypeAuto,
 	}, nil
 }
 
-func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (string, error) {
+func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (repo.DependencySource, error) {
 	repoPath := global.GetRepoRootDir()
 	manager := repo.NewManager(repoPath, app.DefaultRemoteName)
 	authMethod, err := chart.GetAuthMethod()
 	if err != nil {
-		return "", err
+		return repo.DependencySource{}, err
 	}
 	if err := manager.Checkout(ctx, name, authMethod, repo.CheckOutOptions{
 		Version: chart.Version,
@@ -124,11 +145,21 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Debug:   global.Debug,
 	}); err != nil {
 		if errors.Is(err, repo.ErrRepoNotFound) {
-			return "", fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name)
+			return repo.DependencySource{}, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name)
 		}
-		return "", errors.Wrap(err, failedMsg)
+		return repo.DependencySource{}, errors.Wrap(err, failedMsg)
 	}
-	return filepath.Join(repoPath, name), nil
+	var source repo.DependencySource
+	if authMethod != nil {
+		remote, err := repo.NewClient(filepath.Join(repoPath, name), repo.NewClientOptions{}).GetRemote()
+		if err != nil {
+			return source, err
+		}
+		if urls := remote.Config().URLs; len(urls) > 0 {
+			source = repo.DependencySource{Origin: urls[0], Auth: authMethod}
+		}
+	}
+	return source, nil
 }
 
 func wrongChartTypeError(forced helmchart.ChartType, err error) error {

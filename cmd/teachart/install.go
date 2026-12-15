@@ -3,10 +3,10 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -311,9 +311,9 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 
 func prepareTeaChart(chart *resolvedChart, opts *installOptions, projectOptions *compose_cmd.ProjectOptions) (string, error) {
 	tea := opts.GetTeaChart()
-	renderEngine, err := engine.NewRenderEngine(chart.path, tea, false)
+	renderEngine, err := chart.teaChartEngine(tea, false)
 	if err != nil {
-		return "", errors.Wrap(err, "Create helm engine error")
+		return "", err
 	}
 	chart.metadata = tea.Metadata
 	files, err := renderEngine.RenderValues(chart.values, true)
@@ -330,16 +330,7 @@ func prepareTeaChart(chart *resolvedChart, opts *installOptions, projectOptions 
 		return "", err
 	}
 
-	var notesBuffer bytes.Buffer
-	for fileName, content := range files {
-		if strings.HasSuffix(fileName, app.DefaultNotesFileName) {
-			if notesBuffer.Len() > 0 {
-				notesBuffer.WriteString("\n")
-			}
-			notesBuffer.WriteString(content)
-		}
-	}
-	return notesBuffer.String(), nil
+	return files[path.Join(tea.Name, "templates", app.DefaultNotesFileName)], nil
 }
 
 func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions, projectOptions *compose_cmd.ProjectOptions) (string, error) {

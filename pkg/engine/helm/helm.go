@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	helm_engine "helm.sh/helm/v3/pkg/engine"
 )
@@ -25,14 +24,12 @@ type Helm struct {
 	teachart *values.TeaChart
 }
 
-func New(chartDir string, teachart *values.TeaChart, strict bool) (*Helm, error) {
-	chart, err := loader.Load(chartDir)
+func New(chartDir string, teachart *values.TeaChart, strict bool, deps helmchart.Dependencies) (*Helm, error) {
+	chart, err := deps.LoadTeaChart(chartDir)
 	if err != nil {
 		return nil, err
 	}
 	teachart.Metadata = chart.Metadata
-
-	// TODO support Dependencies
 
 	return &Helm{
 		engine: &helm_engine.Engine{
@@ -44,6 +41,9 @@ func New(chartDir string, teachart *values.TeaChart, strict bool) (*Helm, error)
 }
 
 func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Values, error) {
+	if err := chartutil.ProcessDependenciesWithMerge(h.chart, userValues); err != nil {
+		return nil, err
+	}
 	top := map[string]interface{}{}
 	values, err := chartutil.CoalesceValues(h.chart, userValues)
 	if err != nil {
@@ -98,6 +98,12 @@ func (h *Helm) GetConfigPaths(files map[string]string) []string {
 }
 
 func (h *Helm) getSavePath(fileName string) string {
-	relPath := strings.TrimPrefix(fileName, path.Join(h.chart.Name(), "templates")+"/")
-	return filepath.Join(h.teachart.TempDir, relPath)
+	rel := strings.TrimPrefix(fileName, h.chart.Name()+"/")
+	dir := h.teachart.TempDir
+	for strings.HasPrefix(rel, "charts/") {
+		name, rest, _ := strings.Cut(strings.TrimPrefix(rel, "charts/"), "/")
+		dir = filepath.Join(dir, "charts", name)
+		rel = rest
+	}
+	return filepath.Join(dir, strings.TrimPrefix(rel, "templates/"))
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/storer"
 )
 
 func (c *Client) GetLatestTag() (string, error) {
@@ -41,9 +42,13 @@ func (c *Client) latestTag(at plumbing.Hash) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return c.latestFrom(tags, at)
+}
+
+func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash) (string, error) {
 	var latest string
 	var when time.Time
-	err = tags.ForEach(func(ref *plumbing.Reference) error {
+	err := tags.ForEach(func(ref *plumbing.Reference) error {
 		commit, err := c.tagCommit(ref.Hash())
 		if err != nil {
 			return err

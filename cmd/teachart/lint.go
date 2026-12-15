@@ -12,9 +12,9 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/compose"
-	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/repo"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
@@ -81,7 +81,13 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		cli.WithDiscardEnvFile,
 	}
 
-	lintTeachart := func(chartDir string, forcedType bool) ([]byte, error) {
+	lintTeachart := func(chart *resolvedChart) ([]byte, error) {
+		teaChart := opts.GetTeaChart()
+		chart.fetchGit = gitFetcher(ctx, opts.GlobalOptions, repo.DependencySource{})
+		renderEngine, err := chart.teaChartEngine(teaChart, true)
+		if err != nil {
+			return nil, err
+		}
 		// create a temp dir to save rendered files
 		tempDir, err := os.MkdirTemp("", "teachart-lint")
 		if err != nil {
@@ -94,21 +100,16 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		logrus.Debugf("Temp directory created:%s", tempDir)
 
 		// render templates
-		teaChart := opts.GetTeaChart()
 		teaChart.TempDir = tempDir
-		renderEngine, err := engine.NewRenderEngine(chartDir, teaChart, true)
-		if err != nil {
-			return nil, errors.Wrap(err, "Create helm engine error")
-		}
 		files, err := renderEngine.Render(opts.values, true)
 		if err != nil {
 			err = errors.Wrap(err, "Render chart error")
-			if forcedType {
+			if chart.forced {
 				err = wrongChartTypeError(helmchart.TypeTeaChart, err)
 			}
 			return nil, err
 		}
-		if forcedType {
+		if chart.forced {
 			if err := checkTeachartOutput(files); err != nil {
 				return nil, err
 			}
@@ -138,7 +139,7 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		if chart.chartType == helmchart.TypeHelm {
 			return lintHelm(cmd, chart, opts)
 		}
-		return lintTeachart(chartDir, chart.forced)
+		return lintTeachart(chart)
 	}
 
 	failed := 0

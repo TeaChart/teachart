@@ -284,6 +284,23 @@ teachart init -n demo
 | `demo/templates/NOTES.txt` | ユーザー向けの案内。インストールに成功すると、レンダリングした内容が表示されます。 |
 | `demo/templates/compose.yaml` | `web` サービスのイメージに `.Values.image` を使う Compose テンプレート。 |
 
+#### TeaChart の依存関係
+
+依存先の TeaChart チャートを `Chart.yaml` に記述します。TeaChart は `charts/` 内のコピーを優先し、不足している依存関係をメモリ上で補います。
+
+```yaml
+dependencies:
+  - name: cache
+    repository: file://../cache
+    condition: cache.enabled
+  - name: worker
+    repository: git+https://example.org/team/worker.git
+    version: v1
+```
+
+`file://` のパスは依存関係を宣言したチャートのディレクトリを基準にします。Helm リポジトリ（`http://`、`https://`）と `oci://` ではセマンティックバージョンの制約を使えます。
+`git+https://`、`git+ssh://`、`git+file://` の場合はチャートをリポジトリのルートに置きます。`version` には正確なタグ名を指定します。省略するか `latest` を指定すると最新のタグを使います。Git の依存関係では `Chart.lock` を無視します。
+
 #### 設定値とテンプレート
 
 例として、BusyBox でページを配信してみます。`demo/values.yaml` の既存の `image` の値を次のように変更します。

@@ -49,11 +49,19 @@ func DetectType(chartPath string) (ChartType, error) {
 		return "", fmt.Errorf("cannot detect chart type of %s: %w", chartPath, err)
 	}
 
+	kind, err := chartType(raw)
+	if err != nil {
+		return "", fmt.Errorf("cannot parse Chart.yaml of %s: %w", chartPath, err)
+	}
+	return kind, nil
+}
+
+func chartType(raw []byte) (ChartType, error) {
 	var meta struct {
 		APIVersion string `json:"apiVersion"`
 	}
 	if err := yaml.Unmarshal(raw, &meta); err != nil {
-		return "", fmt.Errorf("cannot parse Chart.yaml of %s: %w", chartPath, err)
+		return "", err
 	}
 	if meta.APIVersion != "" {
 		return TypeHelm, nil

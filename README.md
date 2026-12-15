@@ -284,6 +284,23 @@ teachart init -n demo
 | `demo/templates/NOTES.txt` | Instructions that TeaChart renders and displays after a successful installation. |
 | `demo/templates/compose.yaml` | A Compose template that uses `.Values.image` for the `web` service. |
 
+#### TeaChart dependencies
+
+Declare other TeaChart charts in `Chart.yaml`. TeaChart uses copies in `charts/` first and loads missing dependencies in memory.
+
+```yaml
+dependencies:
+  - name: cache
+    repository: file://../cache
+    condition: cache.enabled
+  - name: worker
+    repository: git+https://example.org/team/worker.git
+    version: v1
+```
+
+`file://` paths are relative to the declaring chart. Helm repositories (`http://`, `https://`) and `oci://` use semver constraints.
+For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag. Omit it or use `latest` for the latest tag. Git dependencies ignore `Chart.lock`.
+
 #### Values and templates
 
 To serve a page with BusyBox, change the existing `image` setting in `demo/values.yaml` to the following value.

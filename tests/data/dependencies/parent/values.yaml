@@ -1,0 +1,6 @@
+primary:
+  enabled: true
+  image: nginx:alpine
+  service: web
+secondary:
+  service: backup

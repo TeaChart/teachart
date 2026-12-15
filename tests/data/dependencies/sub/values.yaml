@@ -1,0 +1,5 @@
+image: nginx
+service: sub
+exports:
+  data:
+    port: 8080
