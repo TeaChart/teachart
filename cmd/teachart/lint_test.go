@@ -25,6 +25,33 @@ func TestLint(t *testing.T) {
 	assert.Contains(t, out.String(), "1 chart(s) linted, 0 chart(s) failed")
 }
 
+func TestLintMissingPath(t *testing.T) {
+	var out bytes.Buffer
+	c := NewLintCmd(context.Background(), options.NewGlobalOptions(app.DefaultRepoDir))
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SetArgs([]string{filepath.Join(t.TempDir(), "missing")})
+
+	require.ErrorContains(t, c.Execute(), "1 of 1")
+	assert.Contains(t, out.String(), "1 chart(s) linted, 1 chart(s) failed")
+}
+
+func TestLintMixedCharts(t *testing.T) {
+	const chart = "../../tests/data/chart"
+	missing := filepath.Join(t.TempDir(), "missing")
+	var out bytes.Buffer
+	c := NewLintCmd(context.Background(), options.NewGlobalOptions(app.DefaultRepoDir))
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SetArgs([]string{chart, missing, "-f", "../../tests/data/values.yaml"})
+
+	require.ErrorContains(t, c.Execute(), "1 of 2")
+	assert.Equal(t, 2, strings.Count(out.String(), "==> Linting "))
+	assert.Contains(t, out.String(), "==> Linting "+chart)
+	assert.Contains(t, out.String(), "==> Linting "+missing)
+	assert.Contains(t, out.String(), "2 chart(s) linted, 1 chart(s) failed")
+}
+
 func TestLintGiteaChart(t *testing.T) {
 	ctx := context.Background()
 	globalOpts := options.NewGlobalOptions(app.DefaultRepoDir)

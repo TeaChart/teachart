@@ -148,6 +148,9 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		}
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d chart(s) linted, %d chart(s) failed\n", len(opts.chartDirs), failed)
+	if failed > 0 {
+		return fmt.Errorf("%d of %d chart(s) failed lint", failed, len(opts.chartDirs))
+	}
 	return nil
 }
 
