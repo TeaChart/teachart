@@ -368,6 +368,13 @@ dependencies:
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
+将 TeaChart 依赖发布到 Helm 仓库时，请用 `tar` 打包，确保 `Chart.yaml` 中不含 `apiVersion`。`helm package` 会补写 `apiVersion: v1`，导致 TeaChart 将该包识别为标准 Helm chart 并拒绝加载。
+
+``` bash
+tar -czf cache-0.1.0.tgz cache
+helm repo index .
+```
+
 #### 配置值和模板
 
 例如，要用 BusyBox 提供一个网页，请将 `demo/values.yaml` 中已有的 `image` 设置改为以下内容。

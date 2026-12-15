@@ -368,6 +368,13 @@ In this example, set `cache.enabled` to `false` to render the parent chart witho
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
+To publish a TeaChart dependency in a Helm repository, use `tar` to preserve `Chart.yaml` without `apiVersion`. `helm package` adds `apiVersion: v1`, so TeaChart rejects the package as a standard Helm chart.
+
+``` bash
+tar -czf cache-0.1.0.tgz cache
+helm repo index .
+```
+
 #### Values and templates
 
 To serve a page with BusyBox, change the existing `image` setting in `demo/values.yaml` to the following value.
