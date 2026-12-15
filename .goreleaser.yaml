@@ -1,0 +1,34 @@
+version: 2
+
+builds:
+  - binary: teachart
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -X go.szostok.io/version.version={{ .Tag }}
+      - -X go.szostok.io/version.commit={{ .ShortCommit }}
+      - -X go.szostok.io/version.buildDate={{ .Date }}
+      - -X go.szostok.io/version.commitDate={{ .CommitDate }}
+      - -X go.szostok.io/version.dirtyBuild=false
+
+archives:
+  - name_template: 'teachart_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+release:
+  prerelease: auto
+
+changelog:
+  use: github-native

@@ -13,6 +13,7 @@
 # binary file
 /teachart
 /*.exe
+/dist/
 
 # test folder
 /test
