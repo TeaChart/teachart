@@ -368,6 +368,13 @@ dependencies:
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
+依存先の TeaChart チャートを Helm リポジトリで公開する場合は、`Chart.yaml` に `apiVersion` を追加せず、チャートのディレクトリを `tar` で圧縮します。`helm package` は `apiVersion: v1` を追加するため、TeaChart はそのパッケージを標準の Helm チャートとみなし、読み込みを拒否します。
+
+``` bash
+tar -czf cache-0.1.0.tgz cache
+helm repo index .
+```
+
 #### 設定値とテンプレート
 
 例として、BusyBox でページを配信してみます。`demo/values.yaml` の既存の `image` の値を次のように変更します。
