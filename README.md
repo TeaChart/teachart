@@ -50,7 +50,7 @@ postgresql:
 ## Install
 
 As project is WIP, so binary releases will not be provided now.
-We recommend you using [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers), then there's no need to prepare the build enviroment.
+We recommend you using [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers), then there's no need to prepare the build environment.
 
 Then run the command below in terminal to build the binary.
 
@@ -69,15 +69,15 @@ They will be all saved in `repos` folder under the binary install folder.
 
 ``` bash
 # add teachart repository, NAME will be the folder name. 
-# So disallowed charactors in folder name, can not be used here
+# So disallowed characters in folder name, can not be used here
 teachart repo add REPO_NAME https://github.com/xxx/xxx
-# if the repo folder already exists, you can add --force/-f flag to overwirte it.
+# if the repo folder already exists, you can add --force/-f flag to overwrite it.
 teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
 Then you can install the added chart repo.
 But before do that, you should notice that there are many changeable values in a chart.
-All of them have default values. For most of the time, the default values should be overwirted.
+All of them have default values. For most of the time, the default values should be overwritten.
 For example, the database username and password. So if necessary, you can edit your own `values.yaml`.
 And pass it by using `--values/-f` flag as following.
 
