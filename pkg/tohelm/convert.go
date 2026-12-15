@@ -207,9 +207,6 @@ func (b *builder) groupPod(members []*unit) error {
 	slices.SortStableFunc(members, func(a, b *unit) int {
 		return cmp.Compare(a.ext.Container.Index, b.ext.Container.Index)
 	})
-	if i := slices.IndexFunc(members, (*unit).hasPrimary); i > 0 && members[i].ext.Container.Index == members[0].ext.Container.Index {
-		members[0], members[i] = members[i], members[0]
-	}
 	var owner *unit
 	ordinals := map[int][]*unit{}
 	for _, u := range members {
@@ -223,6 +220,9 @@ func (b *builder) groupPod(members []*unit) error {
 		first := owner.ext.StatefulSet
 		if first.Name != s.Name || first.Ordinal != s.Ordinal && (owner.statefulSource() != "" || u.statefulSource() != "") {
 			return fmt.Errorf("services %s and %s have conflicting StatefulSet metadata for pod %s", owner.key, u.key, u.ext.Container.Pod)
+		}
+		if first.ServiceName != s.ServiceName {
+			return fmt.Errorf("services %s and %s have conflicting StatefulSet serviceName values %q and %q for pod %s", owner.key, u.key, first.ServiceName, s.ServiceName, u.ext.Container.Pod)
 		}
 		ordinals[s.Ordinal] = append(ordinals[s.Ordinal], u)
 	}
@@ -246,12 +246,21 @@ func (b *builder) groupPod(members []*unit) error {
 }
 
 func (b *builder) joinContainers(members []*unit, stateful *xkube.StatefulSet) {
-	root := members[0]
-	root.sidecars = members[1:]
 	for _, u := range members {
 		if u.ext.StatefulSet == nil {
 			u.ext.StatefulSet = stateful
 		}
+	}
+	members = slices.DeleteFunc(members, (*unit).once)
+	if len(members) == 0 {
+		return
+	}
+	if i := slices.IndexFunc(members, (*unit).hasPrimary); i > 0 && members[i].ext.Container.Index == members[0].ext.Container.Index {
+		members[0], members[i] = members[i], members[0]
+	}
+	root := members[0]
+	root.sidecars = members[1:]
+	for _, u := range root.sidecars {
 		b.units[u.key] = root
 	}
 }

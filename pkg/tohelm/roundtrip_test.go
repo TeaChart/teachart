@@ -112,16 +112,29 @@ spec:
 	pair := func(primary, sidecar string, ordinal int) types.Services {
 		return types.Services{"server": member(id, primary, 0, 0), "agent": member(id, sidecar, ordinal, 1)}
 	}
+	conflict := pair("db", "db", 0)
+	conflict["agent"].Extensions[xkube.Key].(object)["statefulSet"].(object)["serviceName"] = "other-peers"
+	inherited := pair("db", "", 0)
+	agent := inherited["agent"]
+	agent.Restart = "no"
+	inherited["agent"] = agent
+	migrate, seed := member("setup", "", 0, 1), member("setup", "", 0, 0)
+	migrate.Restart, seed.Restart = "no", "no"
+	seed.DependsOn = types.DependsOnConfig{"migrate": {Required: true}}
+	web := member("", "", 0, 0)
+	web.DependsOn = types.DependsOnConfig{"migrate": {Required: true}, "seed": {Required: true}}
 	type shape struct{ replicas, containers int }
 	type workloads map[string]shape
 	for _, tc := range []struct {
-		name     string
-		manifest string
-		services types.Services
-		pods     []string
-		remove   string
-		want     workloads
-		errors   []string
+		name      string
+		manifest  string
+		services  types.Services
+		pods      []string
+		remove    string
+		want      workloads
+		initNames []string
+		jobs      []string
+		errors    []string
 	}{
 		{name: "same name different kinds", manifest: api + "---\n" + strings.Replace(api, "Deployment", "DaemonSet", 1),
 			want: workloads{"Deployment/api-server": {1, 2}, "Deployment/api-daemonset-server": {1, 2}}},
@@ -139,6 +152,11 @@ spec:
 		{name: "conflicting sources after missing", pods: []string{"", id + "/1", "green/StatefulSet/db/2"}, errors: []string{id, "green/StatefulSet/db"}},
 		{name: "sidecar inherits", services: pair("db", "", 0), want: workloads{"StatefulSet/db": {1, 2}}},
 		{name: "primary inherits", services: pair("", "db", 0), want: workloads{"StatefulSet/db": {1, 2}}},
+		{name: "inherit before restart check", services: inherited, want: workloads{"StatefulSet/db": {1, 2}}},
+		{name: "shared pod init order", services: types.Services{"migrate": migrate, "seed": seed, "web": web},
+			want: workloads{"Deployment/web": {1, 1}}, initNames: []string{"migrate", "seed"}},
+		{name: "shared pod standalone jobs", services: types.Services{"migrate": migrate, "seed": seed}, jobs: []string{"migrate", "seed"}},
+		{name: "conflicting service names", services: conflict, errors: []string{"server", "agent", "serviceName"}},
 		{name: "conflicting names", services: pair("db", "other", 0), errors: []string{"server", "agent", "conflicting"}},
 		{name: "conflicting ordinals", services: pair("db", "db", 1), errors: []string{"server", "agent", "conflicting"}},
 		{name: "HA", manifest: ha, want: workloads{"StatefulSet/postgresql": {3, 1}, "StatefulSet/cache": {6, 1}}},
@@ -173,7 +191,12 @@ spec:
 				require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningNotice, Message: "StatefulSet postgresql: ignored missing replicas starting at postgresql-2"})
 			}
 			docs := render(t, r)
-			require.Len(t, docs, len(tc.want))
+			require.Len(t, docs, len(tc.want)+len(tc.jobs))
+			for _, name := range tc.jobs {
+				containers := decode[batch.Job](t, docs, "Job/"+name).Spec.Template.Spec.Containers
+				require.Len(t, containers, 1)
+				require.Equal(t, name, containers[0].Name)
+			}
 			for key, want := range tc.want {
 				var replicas *int32
 				var pod core.PodTemplateSpec
@@ -186,6 +209,11 @@ spec:
 				}
 				require.EqualValues(t, want.replicas, *replicas, key)
 				require.Len(t, pod.Spec.Containers, want.containers, key)
+				var initNames []string
+				for _, c := range pod.Spec.InitContainers {
+					initNames = append(initNames, c.Name)
+				}
+				require.Equal(t, tc.initNames, initNames)
 				if tc.services != nil {
 					for i, c := range pod.Spec.Containers {
 						require.Equal(t, fmt.Sprintf("image-%d", i), c.Image)
