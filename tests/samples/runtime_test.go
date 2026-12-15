@@ -101,13 +101,16 @@ func (r runtime) verifyWeb(t *testing.T, id string) {
 	const timeout = 8 * time.Minute
 	ports := []string{r.port}
 	management := r.port
+	requests := 2
 	if r.id == "keycloak" {
 		management = "9000"
 		ports = append(ports, management)
+		requests = 8
 	}
 	if r.kind {
-		portforward.Eventually(t, timeout, r.project, "pod/"+id, ports, func(_ context.Context, urls map[string]string) error {
-			return r.checkWeb(urls[r.port], urls[management])
+		attemptTimeout := 20*time.Second + time.Duration(requests)*client.Timeout
+		portforward.Eventually(t, timeout, attemptTimeout, r.project, "pod/"+id, ports, func(ctx context.Context, urls map[string]string) error {
+			return r.checkWeb(ctx, urls[r.port], urls[management])
 		})
 		return
 	}
@@ -115,7 +118,7 @@ func (r runtime) verifyWeb(t *testing.T, id string) {
 	for _, port := range ports {
 		urls[port] = r.dockerEndpoint(t, id, port)
 	}
-	eventually(t, timeout, func() error { return r.checkWeb(urls[r.port], urls[management]) })
+	eventually(t, timeout, func() error { return r.checkWeb(t.Context(), urls[r.port], urls[management]) })
 }
 
 func (r runtime) dockerEndpoint(t *testing.T, id, port string) string {
@@ -166,16 +169,21 @@ func (r runtime) checkHA(t *testing.T, web []string) {
 		return nil
 	})
 	t.Log("Valkey cluster_state:ok")
+	assertSurvivor := func(ctx context.Context, base string) {
+		t.Helper()
+		if err := giteaPage(ctx, base); err != nil {
+			t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], err)
+		}
+	}
 	if r.kind {
 		run(t, r.dir, "kubectl", r.kube("delete", "pod", web[0], "--timeout=2m")...)
-		portforward.Eventually(t, time.Minute, r.project, "pod/"+web[1], []string{r.port}, func(_ context.Context, urls map[string]string) error {
-			return giteaPage(urls[r.port])
+		portforward.Eventually(t, time.Minute, 20*time.Second+client.Timeout, r.project, "pod/"+web[1], []string{r.port}, func(ctx context.Context, urls map[string]string) error {
+			assertSurvivor(ctx, urls[r.port])
+			return nil
 		})
 	} else {
 		run(t, r.dir, "docker", "stop", web[0])
-		if err := giteaPage(r.dockerEndpoint(t, web[1], r.port)); err != nil {
-			t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], err)
-		}
+		assertSurvivor(t.Context(), r.dockerEndpoint(t, web[1], r.port))
 	}
 	t.Logf("%s still serves Gitea after stopping %s", web[1], web[0])
 }

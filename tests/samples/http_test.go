@@ -3,6 +3,7 @@
 package samples_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,12 +18,12 @@ var client = http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func request(endpoint, user string, form url.Values) ([]byte, error) {
+func request(ctx context.Context, endpoint, user string, form url.Values) ([]byte, error) {
 	method := http.MethodGet
 	if form != nil {
 		method = http.MethodPost
 	}
-	req, err := http.NewRequest(method, endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -47,8 +48,8 @@ func doRequest(c *http.Client, req *http.Request) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 }
 
-func giteaPage(base string) error {
-	page, err := request(base+"/", "", nil)
+func giteaPage(ctx context.Context, base string) error {
+	page, err := request(ctx, base+"/", "", nil)
 	if err != nil {
 		return err
 	}
@@ -58,41 +59,41 @@ func giteaPage(base string) error {
 	return nil
 }
 
-func (s sample) checkWeb(base, management string) error {
+func (s sample) checkWeb(ctx context.Context, base, management string) error {
 	switch s.name {
 	case "gitea":
-		if err := giteaPage(base); err != nil {
+		if err := giteaPage(ctx, base); err != nil {
 			return err
 		}
-		return admin(base+"/api/v1/user", "gitea_admin", "is_admin")
+		return admin(ctx, base+"/api/v1/user", "gitea_admin", "is_admin")
 	case "grafana":
-		if err := health(base+"/api/health", "database", "ok"); err != nil {
+		if err := health(ctx, base+"/api/health", "database", "ok"); err != nil {
 			return err
 		}
-		return admin(base+"/api/user", "admin", "isGrafanaAdmin")
+		return admin(ctx, base+"/api/user", "admin", "isGrafanaAdmin")
 	case "keycloakx":
-		if err := health(management+"/health/ready", "status", "UP"); err != nil {
+		if err := health(ctx, management+"/health/ready", "status", "UP"); err != nil {
 			return err
 		}
-		return keycloakAdmin(base)
+		return keycloakAdmin(ctx, base)
 	}
 	return fmt.Errorf("no web check for %s", s.name)
 }
 
-func keycloakAdmin(base string) error {
-	if err := checkRealmAccess(base, url.Values{
+func keycloakAdmin(ctx context.Context, base string) error {
+	if err := checkRealmAccess(ctx, base, url.Values{
 		"client_id": {"admin-cli"}, "grant_type": {"password"},
 		"username": {"admin"}, "password": {fixturePassword},
 	}); err != nil {
 		return fmt.Errorf("admin-cli: %w", err)
 	}
-	return consoleLogin(base)
+	return consoleLogin(ctx, base)
 }
 
 const oidcPath = "/realms/master/protocol/openid-connect/"
 
-func checkRealmAccess(base string, grant url.Values) error {
-	body, err := request(base+oidcPath+"token", "", grant)
+func checkRealmAccess(ctx context.Context, base string, grant url.Values) error {
+	body, err := request(ctx, base+oidcPath+"token", "", grant)
 	if err != nil {
 		return err
 	}
@@ -102,7 +103,7 @@ func checkRealmAccess(base string, grant url.Values) error {
 	if json.Unmarshal(body, &token) != nil || token.Access == "" {
 		return fmt.Errorf("Keycloak did not issue an access token")
 	}
-	req, err := http.NewRequest(http.MethodGet, base+"/admin/realms/master", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/admin/realms/master", nil)
 	if err != nil {
 		return err
 	}
@@ -120,8 +121,8 @@ func checkRealmAccess(base string, grant url.Values) error {
 	return nil
 }
 
-func health(endpoint, key, want string) error {
-	body, err := request(endpoint, "", nil)
+func health(ctx context.Context, endpoint, key, want string) error {
+	body, err := request(ctx, endpoint, "", nil)
 	if err != nil {
 		return err
 	}
@@ -132,8 +133,8 @@ func health(endpoint, key, want string) error {
 	return nil
 }
 
-func admin(endpoint, user, flag string) error {
-	body, err := request(endpoint, user, nil)
+func admin(ctx context.Context, endpoint, user, flag string) error {
+	body, err := request(ctx, endpoint, user, nil)
 	if err != nil {
 		return err
 	}

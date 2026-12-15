@@ -16,13 +16,13 @@ import (
 const KubeContext = "kind-teachart"
 
 // The URLs are valid only during check. A refused connection can terminate kubectl even after the pod is Ready.
-func Eventually(t *testing.T, timeout time.Duration, ns, target string, ports []string, check func(context.Context, map[string]string) error) {
+func Eventually(t *testing.T, timeout, attemptTimeout time.Duration, ns, target string, ports []string, check func(context.Context, map[string]string) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	var last error
 	for {
-		err := attempt(ctx, ns, target, ports, check)
+		err := attempt(ctx, attemptTimeout, ns, target, ports, check)
 		if err == nil {
 			return
 		}
@@ -38,8 +38,8 @@ func Eventually(t *testing.T, timeout time.Duration, ns, target string, ports []
 	}
 }
 
-func attempt(ctx context.Context, ns, target string, ports []string, check func(context.Context, map[string]string) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+func attempt(ctx context.Context, timeout time.Duration, ns, target string, ports []string, check func(context.Context, map[string]string) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	kubectl := func(args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--context", KubeContext, "-n", ns}, args...)...)

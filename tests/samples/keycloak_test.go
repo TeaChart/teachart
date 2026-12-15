@@ -4,6 +4,7 @@ package samples_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,7 +16,7 @@ import (
 	"strings"
 )
 
-func consoleLogin(base string) error {
+func consoleLogin(ctx context.Context, base string) error {
 	const console = "security-admin-console"
 	redirect := base + "/admin/master/console/"
 	jar, err := cookiejar.New(nil)
@@ -32,7 +33,7 @@ func consoleLogin(base string) error {
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(digest[:])},
 		"code_challenge_method": {"S256"},
 	}
-	auth, err := http.NewRequest(http.MethodGet, base+oidcPath+"auth?"+params.Encode(), nil)
+	auth, err := http.NewRequestWithContext(ctx, http.MethodGet, base+oidcPath+"auth?"+params.Encode(), nil)
 	if err != nil {
 		return fmt.Errorf("invalid Keycloak authorization URL")
 	}
@@ -44,7 +45,13 @@ func consoleLogin(base string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := session.PostForm(action, url.Values{"username": {"admin"}, "password": {fixturePassword}})
+	credentials := url.Values{"username": {"admin"}, "password": {fixturePassword}}
+	login, err := http.NewRequestWithContext(ctx, http.MethodPost, action, strings.NewReader(credentials.Encode()))
+	if err != nil {
+		return fmt.Errorf("invalid Keycloak login request")
+	}
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := session.Do(login)
 	if err != nil {
 		return fmt.Errorf("Keycloak login submission failed")
 	}
@@ -61,13 +68,13 @@ func consoleLogin(base string) error {
 	if location.String() != redirect || query.Get("state") != state || query.Get("code") == "" {
 		return fmt.Errorf("Keycloak did not return a matching console authorization redirect")
 	}
-	if err := checkRealmAccess(base, url.Values{
+	if err := checkRealmAccess(ctx, base, url.Values{
 		"client_id": {console}, "redirect_uri": {redirect}, "grant_type": {"authorization_code"},
 		"code": {query.Get("code")}, "code_verifier": {verifier},
 	}); err != nil {
 		return fmt.Errorf("security-admin-console: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodGet, redirect, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, redirect, nil)
 	if err != nil {
 		return err
 	}
