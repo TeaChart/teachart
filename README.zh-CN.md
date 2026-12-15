@@ -325,7 +325,8 @@ teachart install --dir ./demo
 
 建议在 [Dev Container](.devcontainer/devcontainer.json) 中打开本仓库。
 容器提供 Go 1.27 和 Docker-in-Docker，创建后会执行 `make deps`。
-手动搭建环境时，请安装 Go 1.27.0 或更高版本（见 [go.mod](go.mod)）、Docker、GNU make 和 Git。
+手动搭建环境时，请安装 Go 1.27 的最新补丁版本、Docker、GNU make 和 Git。
+[go.mod](go.mod) 要求的最低版本是 Go 1.27.0，但如果所用版本的标准库存在已知漏洞，`make checks` 运行的 `govulncheck` 就会失败。
 使用提供 `date`、`grep` 和 `cut` 的 shell，在仓库根目录中运行 `make deps`。
 
 #### 构建和测试

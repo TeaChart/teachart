@@ -325,7 +325,8 @@ teachart install --dir ./demo
 
 このリポジトリを [Dev Container](.devcontainer/devcontainer.json) で開くことをおすすめします。
 Go 1.27 と Docker-in-Docker が用意され、コンテナの作成後に `make deps` が実行されます。
-手動で準備する場合は、Go 1.27.0 以降（[go.mod](go.mod) を参照）、Docker、GNU make、Git をインストールしてください。
+手動で準備する場合は、Go 1.27 の最新パッチ版、Docker、GNU make、Git をインストールしてください。
+[go.mod](go.mod) が要求する最低バージョンは Go 1.27.0 ですが、標準ライブラリに既知の脆弱性があるバージョンでは `make checks` が実行する `govulncheck` が失敗します。
 `date`、`grep`、`cut` が使えるシェルで、リポジトリのルートから `make deps` を実行します。
 
 #### ビルドとテスト
