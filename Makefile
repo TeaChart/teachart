@@ -106,11 +106,11 @@ test-e2e-samples:
 	@for tool in kind kubectl helm docker; do \
 		command -v $$tool >/dev/null || { echo "SKIP: install $$tool and run make kind-up"; exit 0; }; \
 	done; \
-	$(GO) test $(GOTESTFLAGS) -tags=samples -timeout 180m -v ./tests/samples/...
+	$(GO) test $(GOTESTFLAGS) -tags=samples -count=1 -timeout 180m -v ./tests/samples/...
 
 test-samples-roundtrip: export SAMPLES_MODE=roundtrip
 test-samples-roundtrip:
-	$(GO) test $(GOTESTFLAGS) -tags=samples -timeout 180m -v ./tests/samples/...
+	$(GO) test $(GOTESTFLAGS) -tags=samples -count=1 -timeout 180m -v ./tests/samples/...
 
 .PHONY: tidy
 tidy:
