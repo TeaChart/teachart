@@ -65,6 +65,17 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	return c.applyCheckout(worktree, branch, hash)
 }
 
+func (c *Client) HeadCommit() (string, error) {
+	if err := c.LoadGitRepo(); err != nil {
+		return "", err
+	}
+	head, err := c.gitRepo.Head()
+	if err != nil {
+		return "", err
+	}
+	return head.Hash().String(), nil
+}
+
 func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.ReferenceName, hash plumbing.Hash) error {
 	store := c.gitRepo.Storer
 	head, err := store.Reference(plumbing.HEAD)

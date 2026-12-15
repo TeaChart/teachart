@@ -1,0 +1,166 @@
+// Copyright © 2024 TeaChart Authors
+
+package release
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	FileName      = "teachart-release.json"
+	SchemaVersion = 1
+)
+
+var ErrNotFound = errors.New("no teachart release found")
+
+type Release struct {
+	SchemaVersion int                    `json:"schemaVersion"`
+	Project       string                 `json:"project"`
+	Revision      int                    `json:"revision"`
+	InstalledAt   time.Time              `json:"installedAt"`
+	UpdatedAt     time.Time              `json:"updatedAt"`
+	Chart         Chart                  `json:"chart"`
+	Helm          Helm                   `json:"helm"`
+	Services      []string               `json:"services"`
+	Values        map[string]interface{} `json:"values"`
+}
+
+type Chart struct {
+	Ref            string `json:"ref"`
+	Dir            bool   `json:"dir"`
+	Source         string `json:"source"`
+	RepoURL        string `json:"repoURL"`
+	ChartType      string `json:"chartType"`
+	DetectedType   string `json:"detectedType"`
+	Version        string `json:"version"`
+	Commit         string `json:"commit"`
+	ResolvedCommit string `json:"resolvedCommit"`
+	Name           string `json:"name"`
+	ChartVersion   string `json:"chartVersion"`
+	AppVersion     string `json:"appVersion"`
+}
+
+type Helm struct {
+	Namespace   string `json:"namespace"`
+	KubeVersion string `json:"kubeVersion"`
+	PublishAll  bool   `json:"publishAll"`
+	Strict      bool   `json:"strict"`
+}
+
+func Path(tempDir string) string {
+	return filepath.Join(tempDir, FileName)
+}
+
+func Read(tempDir string) (*Release, error) {
+	path := Path(tempDir)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w in %s", ErrNotFound, tempDir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r Release
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	if r.SchemaVersion != SchemaVersion {
+		return nil, fmt.Errorf("unsupported schemaVersion %d in %s", r.SchemaVersion, path)
+	}
+	return &r, nil
+}
+
+func Write(tempDir string, r *Release) error {
+	if r == nil {
+		return errors.New("cannot write a nil release")
+	}
+	record := *r
+	record.SchemaVersion = SchemaVersion
+	if err := os.MkdirAll(tempDir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(tempDir, FileName+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if err := json.NewEncoder(f).Encode(&record); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", Path(tempDir), err)
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), Path(tempDir))
+}
+
+func Remove(tempDir string) error {
+	err := os.Remove(Path(tempDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func CleanDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to clean %s: expected a directory", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != FileName {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func MergeValues(base, override map[string]interface{}) map[string]interface{} {
+	merged := make(map[string]interface{}, len(base))
+	mergeInto(merged, base)
+	mergeInto(merged, override)
+	return merged
+}
+
+func mergeInto(dst, src map[string]interface{}) {
+	for key, value := range src {
+		dst[key] = mergeValue(dst[key], value)
+	}
+}
+
+func mergeValue(base, override interface{}) interface{} {
+	switch v := override.(type) {
+	case map[string]interface{}:
+		m, _ := base.(map[string]interface{})
+		if m == nil {
+			m = make(map[string]interface{}, len(v))
+		}
+		mergeInto(m, v)
+		return m
+	case []interface{}:
+		items := make([]interface{}, len(v))
+		for i, item := range v {
+			items[i] = mergeValue(nil, item)
+		}
+		return items
+	default:
+		return v
+	}
+}

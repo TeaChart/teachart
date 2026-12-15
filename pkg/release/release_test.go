@@ -1,0 +1,139 @@
+// Copyright © 2024 TeaChart Authors
+
+package release
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestReleaseRoundTrip(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".teachart")
+	path := filepath.Join(dir, "teachart-release.json")
+	require.Equal(t, path, Path(dir))
+	r := &Release{
+		SchemaVersion: SchemaVersion,
+		Project:       "demo",
+		Revision:      2,
+		InstalledAt:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		UpdatedAt:     time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+		Chart: Chart{
+			Ref: "demo/chart", Dir: true, Source: "git", RepoURL: "https://example.org/charts",
+			ChartType: "auto", DetectedType: "helm", Version: "latest", Commit: "abc",
+			ResolvedCommit: "abcdef", Name: "chart", ChartVersion: "1.2.3", AppVersion: "nightly",
+		},
+		Helm:     Helm{Namespace: "demo", KubeVersion: "1.30", PublishAll: true, Strict: true},
+		Services: []string{"web", "db"},
+		Values:   map[string]interface{}{"web": map[string]interface{}{"port": float64(3001)}},
+	}
+	require.NoError(t, Write(dir, r))
+	got, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, r, got)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"schemaVersion":1,"project":"demo","revision":2,
+		"installedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z",
+		"chart":{"ref":"demo/chart","dir":true,"source":"git","repoURL":"https://example.org/charts",
+			"chartType":"auto","detectedType":"helm","version":"latest","commit":"abc",
+			"resolvedCommit":"abcdef","name":"chart","chartVersion":"1.2.3","appVersion":"nightly"},
+		"helm":{"namespace":"demo","kubeVersion":"1.30","publishAll":true,"strict":true},
+		"services":["web","db"],"values":{"web":{"port":3001}}
+	}`, string(data))
+}
+
+func TestWritePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support Unix permission bits")
+	}
+	dir := t.TempDir()
+	for i := range 2 {
+		if i == 1 {
+			require.NoError(t, os.Chmod(Path(dir), 0644))
+		}
+		require.NoError(t, Write(dir, &Release{}))
+		info, err := os.Stat(Path(dir))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+}
+
+func TestFailedWritePreservesRelease(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, Write(dir, &Release{Revision: 1}))
+	require.Error(t, Write(dir, &Release{Values: map[string]interface{}{"bad": make(chan int)}}))
+	r, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, 1, r.Revision)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestRemoveAndReadMissing(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, Write(dir, &Release{}))
+	require.NoError(t, Remove(dir))
+	require.NoError(t, Remove(dir))
+	_, err := Read(dir)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.EqualError(t, err, "no teachart release found in "+dir)
+}
+
+func TestReadInvalidRelease(t *testing.T) {
+	dir := t.TempDir()
+	for _, content := range []string{`{bad`, `{"schemaVersion":2}`} {
+		require.NoError(t, os.WriteFile(Path(dir), []byte(content), 0600))
+		_, err := Read(dir)
+		require.ErrorContains(t, err, Path(dir))
+		data, err := os.ReadFile(Path(dir))
+		require.NoError(t, err)
+		require.Equal(t, content, string(data))
+	}
+}
+
+func TestCleanDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".teachart")
+	require.NoError(t, CleanDir(dir))
+	require.NoError(t, Write(dir, &Release{Revision: 3}))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "nested"), 0700))
+	for _, parent := range []string{dir, filepath.Join(dir, "nested")} {
+		require.NoError(t, os.WriteFile(filepath.Join(parent, "compose.yaml"), nil, 0600))
+	}
+	require.NoError(t, CleanDir(dir))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, FileName, entries[0].Name())
+	r, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, 3, r.Revision)
+}
+
+func TestMergeValues(t *testing.T) {
+	type values = map[string]interface{}
+	base := values{
+		"web": values{"ports": values{"http": 80, "https": 443}},
+		"db":  true, "cache": values{"enabled": true}, "hosts": []interface{}{"old"},
+	}
+	override := values{
+		"web": values{"ports": values{"http": 3001}},
+		"db":  values{"enabled": false}, "cache": false, "hosts": []interface{}{values{"name": "new"}},
+	}
+	merged := MergeValues(base, override)
+	require.Equal(t, values{
+		"web": values{"ports": values{"http": 3001, "https": 443}},
+		"db":  values{"enabled": false}, "cache": false, "hosts": []interface{}{values{"name": "new"}},
+	}, merged)
+	merged["web"].(values)["ports"].(values)["http"] = 8080
+	merged["hosts"].([]interface{})[0].(values)["name"] = "changed"
+	require.Equal(t, values{"http": 80, "https": 443}, base["web"].(values)["ports"])
+	require.Equal(t, values{"http": 3001}, override["web"].(values)["ports"])
+	require.Equal(t, []interface{}{values{"name": "new"}}, override["hosts"])
+}
