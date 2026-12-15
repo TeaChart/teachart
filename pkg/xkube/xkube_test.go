@@ -29,6 +29,18 @@ func TestInheritedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "envFrom[1].name")
 }
 
+func TestComposeOnly(t *testing.T) {
+	for _, value := range []bool{false, true} {
+		w, err := DecodeService("helper", map[string]any{Key: map[string]any{"composeOnly": value}})
+		require.NoError(t, err)
+		require.Equal(t, value, w.ComposeOnly)
+	}
+	for _, value := range []any{"true", 1, nil} {
+		_, err := DecodeService("helper", map[string]any{Key: map[string]any{"composeOnly": value}})
+		require.ErrorContains(t, err, "services.helper.x-kubernetes.composeOnly")
+	}
+}
+
 func TestPodIdentity(t *testing.T) {
 	for field, invalid := range map[string][]any{"pod": {true, 1, nil}, "index": {"1", -1, 1.5, nil}} {
 		for _, value := range invalid {

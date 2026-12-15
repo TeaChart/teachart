@@ -55,6 +55,7 @@ type Container struct {
 }
 
 type Workload struct {
+	ComposeOnly        bool              `json:"composeOnly,omitempty"`
 	Container          Container         `json:"container,omitempty"`
 	ServiceAccountName string            `json:"serviceAccountName,omitempty"`
 	Environment        map[string]string `json:"environment,omitempty"`

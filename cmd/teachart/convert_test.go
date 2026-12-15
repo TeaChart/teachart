@@ -245,6 +245,18 @@ func TestConvertInitContainerPorts(t *testing.T) {
 	require.NotContains(t, manifest, "ports:")
 }
 
+func TestConvertStrictAnonymousVolumes(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "chart")
+	_, warnings, err := runTeachart(t, "convert", "../../pkg/tohelm/testdata/anonymous.yaml", "-p", "demo", "--strict", "-o", out)
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(warnings, "mapped anonymous volume"))
+	require.NotContains(t, warnings, "grafana-volume-permissions")
+	manifest, _, err := runTeachart(t, "template", out, "--show-manifests")
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(manifest, "emptyDir: {}"))
+	require.NotContains(t, manifest, "grafana-volume-permissions")
+}
+
 func TestConvertStrictNestedFields(t *testing.T) {
 	const compose = `services:
   app:

@@ -64,6 +64,7 @@ type unit struct {
 	labels        map[string]string
 	ports         []object
 	inheritedFile string
+	emptyDirs     map[string]bool
 }
 
 func (u *unit) once() bool {
@@ -269,22 +270,41 @@ func (b *builder) plan() error {
 	names := map[string]string{}
 	pods := map[string][]*unit{}
 	groups := map[string][]*unit{}
-	keys := slices.Sorted(maps.Keys(b.project.Services))
-	for _, key := range keys {
+	composeOnly := types.Services{}
+	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
 		svc := b.project.Services[key]
-		if svc.Image == "" {
-			return fmt.Errorf("services.%s: image is required, build alone is unsupported", key)
-		}
 		ext, err := xkube.DecodeService(key, svc.Extensions)
 		if err != nil {
 			return err
 		}
+		if ext.ComposeOnly {
+			composeOnly[key] = svc
+			continue
+		}
+		if svc.Image == "" {
+			return fmt.Errorf("services.%s: image is required, build alone is unsupported", key)
+		}
 		u := &unit{key: key, svc: svc, ext: ext, labels: map[string]string{}}
 		b.units[key] = u
-		b.skipped(u)
 		if pod := ext.Container.Pod; pod != "" {
 			pods[pod] = append(pods[pod], u)
 		}
+	}
+	keys := slices.Sorted(maps.Keys(b.units))
+	dependencies := make(map[string]types.DependsOnConfig, len(keys))
+	for _, key := range keys {
+		u := b.units[key]
+		if len(composeOnly) > 0 {
+			u.svc.DependsOn = maps.Clone(u.svc.DependsOn)
+			for name := range u.svc.DependsOn {
+				if helper, ok := composeOnly[name]; ok {
+					u.restoreEmptyDirs(name, helper)
+					delete(u.svc.DependsOn, name)
+				}
+			}
+		}
+		dependencies[key] = u.svc.DependsOn
+		b.skipped(u)
 	}
 	for _, pod := range slices.Sorted(maps.Keys(pods)) {
 		if err := b.groupPod(pods[pod]); err != nil {
@@ -324,7 +344,7 @@ func (b *builder) plan() error {
 			return err
 		}
 	}
-	if err := b.validateDependencies(keys); err != nil {
+	if err := b.validateDependencies(keys, dependencies); err != nil {
 		return err
 	}
 	for _, key := range keys {
@@ -423,7 +443,7 @@ func (b *builder) mergeGroup(group []*unit) error {
 	return nil
 }
 
-func (b *builder) validateDependencies(keys []string) error {
+func (b *builder) validateDependencies(keys []string, dependencies map[string]types.DependsOnConfig) error {
 	seen := map[string]bool{}
 	var stack []string
 	var visit func(string) error
@@ -436,7 +456,7 @@ func (b *builder) validateDependencies(keys []string) error {
 		}
 		seen[key] = true
 		stack = append(stack, key)
-		for _, dep := range slices.Sorted(maps.Keys(b.project.Services[key].DependsOn)) {
+		for _, dep := range slices.Sorted(maps.Keys(dependencies[key])) {
 			if b.units[dep] == nil {
 				b.warn(convert.WarningNotice, "%s: ignored dependency on missing service %s", key, dep)
 				continue

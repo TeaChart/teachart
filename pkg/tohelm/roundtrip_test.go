@@ -42,6 +42,57 @@ func produceFixture(t *testing.T, name string) *types.Project {
 	return produce(t, string(data))
 }
 
+func TestRoundTripEmptyDirPermissions(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grafana}
+spec:
+  template:
+    spec:
+      securityContext: {runAsUser: 472, fsGroup: 472}
+      containers:
+        - name: grafana
+          image: grafana/grafana
+          volumeMounts:
+            - {name: search, mountPath: /var/lib/grafana-search}
+            - {name: data, mountPath: /var/lib/grafana}
+        - name: indexer
+          image: example/indexer
+          volumeMounts: [{name: search, mountPath: /index, readOnly: true}]
+      volumes:
+        - {name: search, emptyDir: {}}
+        - {name: data, persistentVolumeClaim: {claimName: data}}
+`)
+	const helper = "grafana-grafana-volume-permissions"
+	require.Contains(t, p.Services, helper)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Contains(t, p.Services["grafana-grafana"].DependsOn, helper)
+	for _, w := range r.Warnings {
+		require.NotContains(t, w.Message, helper)
+	}
+	for file, content := range r.Files {
+		require.NotContains(t, file+content, helper)
+	}
+	docs := render(t, r)
+	require.Len(t, docs, 2)
+	require.Contains(t, docs, "PersistentVolumeClaim/data")
+	pod := decode[apps.Deployment](t, docs, "Deployment/grafana-grafana").Spec.Template.Spec
+	require.Empty(t, pod.InitContainers)
+	require.Len(t, pod.Containers, 2)
+	require.Len(t, pod.Volumes, 2)
+	index := pod.Containers[1].VolumeMounts[0]
+	require.True(t, index.ReadOnly)
+	for _, v := range pod.Volumes {
+		if v.Name == index.Name {
+			require.NotNil(t, v.EmptyDir)
+		} else {
+			require.NotNil(t, v.PersistentVolumeClaim)
+		}
+	}
+	require.Contains(t, pod.Containers[0].VolumeMounts, core.VolumeMount{Name: index.Name, MountPath: "/var/lib/grafana-search"})
+}
+
 func TestRoundTripGroupedSelectors(t *testing.T) {
 	p := produceFixture(t, "grouped.yaml")
 	r, err := Convert(p, "")

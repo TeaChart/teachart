@@ -173,6 +173,53 @@ func TestMapping(t *testing.T) {
 	require.Equal(t, "nfs", *decode[core.PersistentVolumeClaim](t, changed, "PersistentVolumeClaim/shared").Spec.StorageClassName)
 }
 
+func TestAnonymousVolumes(t *testing.T) {
+	r := fixture(t, "anonymous.yaml")
+	require.ElementsMatch(t, []convert.Warning{
+		{Kind: convert.WarningNotice, Message: "grafana: no ports or expose, no Service generated"},
+		{Kind: convert.WarningNotice, Message: "grafana: mapped anonymous volume at /var/lib/grafana-search to emptyDir"},
+		{Kind: convert.WarningNotice, Message: "grafana: mapped anonymous volume at /scratch to emptyDir"},
+	}, r.Warnings)
+	for path, body := range r.Files {
+		require.NotContains(t, path+body, "grafana-volume-permissions")
+		require.NotContains(t, body, "helper-data")
+	}
+	docs := render(t, r)
+	require.Len(t, docs, 1)
+	pod := decode[apps.Deployment](t, docs, "Deployment/grafana").Spec.Template.Spec
+	require.Empty(t, pod.InitContainers)
+	require.Len(t, pod.Containers, 1)
+	require.Len(t, pod.Volumes, 2)
+	volumes := map[string]bool{}
+	for _, v := range pod.Volumes {
+		require.NotNil(t, v.EmptyDir)
+		require.NotContains(t, volumes, v.Name)
+		volumes[v.Name] = true
+	}
+	mounts := map[string]bool{}
+	for _, m := range pod.Containers[0].VolumeMounts {
+		require.Contains(t, volumes, m.Name)
+		delete(volumes, m.Name)
+		mounts[m.MountPath] = m.ReadOnly
+	}
+	require.Equal(t, map[string]bool{"/var/lib/grafana-search": false, "/scratch": true}, mounts)
+}
+
+func TestComposeOnlyDependencyKeepsNamedPVC(t *testing.T) {
+	volume := types.ServiceVolumeConfig{Type: "volume", Source: "data", Target: "/data"}
+	p := &types.Project{Name: "demo", Volumes: types.Volumes{"data": {}}, Services: types.Services{
+		"app":                    {Image: "app", Volumes: []types.ServiceVolumeConfig{volume}, DependsOn: types.DependsOnConfig{"app-volume-permissions": {Required: true}}},
+		"app-volume-permissions": {Image: "busybox", Volumes: []types.ServiceVolumeConfig{volume}, Extensions: types.Extensions{"x-kubernetes": map[string]any{"composeOnly": true}}},
+	}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	require.Len(t, docs, 2)
+	require.Contains(t, docs, "PersistentVolumeClaim/data")
+	pod := decode[apps.Deployment](t, docs, "Deployment/app").Spec.Template.Spec
+	require.Equal(t, "data", pod.Volumes[0].PersistentVolumeClaim.ClaimName)
+}
+
 func TestGiteaInitDependencies(t *testing.T) {
 	r := fixture(t, "gitea-init.yaml")
 	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "runner: skipped depends_on gitea, Kubernetes does not guarantee startup order"})

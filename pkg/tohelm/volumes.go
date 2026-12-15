@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -23,13 +24,14 @@ import (
 type podVolumes struct {
 	owner     *unit
 	claims    map[string]string
+	emptyDirs map[string]string
 	reserved  map[string]bool
 	templates map[string]string
 	list      []object
 }
 
 func newPodVolumes(u *unit) *podVolumes {
-	p := &podVolumes{owner: u, claims: map[string]string{}, reserved: map[string]bool{}, templates: map[string]string{}}
+	p := &podVolumes{owner: u, claims: map[string]string{}, emptyDirs: map[string]string{}, reserved: map[string]bool{}, templates: map[string]string{}}
 	if s := u.ext.StatefulSet; s != nil {
 		for _, claim := range s.VolumeClaimTemplates {
 			name := claim["metadata"].(object)["name"].(string)
@@ -260,6 +262,42 @@ func fileTarget(source, target string, secret bool) string {
 	return "/" + target
 }
 
+var permissionsHelper = regexp.MustCompile(`-volume-permissions(-[0-9]+)?$`)
+
+// Compose requires named volumes to share an emptyDir with the permissions helper.
+func (u *unit) restoreEmptyDirs(name string, helper types.ServiceConfig) {
+	if !permissionsHelper.MatchString(name) || helper.User != "root" || helper.Restart != "no" {
+		return
+	}
+	if len(helper.Command) < 3 || helper.Command[0] != "chmod" || helper.Command[1] != "0777" {
+		return
+	}
+	if u.emptyDirs == nil {
+		u.emptyDirs = map[string]bool{}
+	}
+	for _, v := range helper.Volumes {
+		if v.Type == types.VolumeTypeVolume && v.Source != "" && v.Volume != nil && v.Volume.NoCopy && slices.Contains(helper.Command[2:], v.Target) {
+			u.emptyDirs[v.Source] = true
+		}
+	}
+}
+
+func (p *podVolumes) emptyDir(source string) string {
+	if name := p.emptyDirs[source]; name != "" {
+		return name
+	}
+	base := source
+	if base == "" {
+		base = fmt.Sprintf("%s-emptydir-%d", p.owner.name, len(p.list)+1)
+	}
+	name := p.allocate(base)
+	p.list = append(p.list, object{"name": name, "emptyDir": object{}})
+	if source != "" {
+		p.emptyDirs[source] = name
+	}
+	return name
+}
+
 func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 	var mounts []object
 	excluded := map[string]bool{}
@@ -290,14 +328,15 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 				return nil, err
 			}
 		case "volume", "":
-			if v.Source == "" {
-				b.warn(convert.WarningSkip, "%s: skipped anonymous volume at %s", u.key, target)
-				continue
-			}
 			if v.Volume != nil && v.Volume.Subpath != "" {
 				mount["subPath"] = slash(v.Volume.Subpath)
 			}
-			if template := p.templates[v.Source]; template != "" {
+			if v.Source == "" || u.emptyDirs[v.Source] {
+				mount["name"] = p.emptyDir(v.Source)
+				if v.Source == "" {
+					b.warn(convert.WarningNotice, "%s: mapped anonymous volume at %s to emptyDir", u.key, target)
+				}
+			} else if template := p.templates[v.Source]; template != "" {
 				mount["name"] = template
 			} else {
 				name, err := b.claim(p, v.Source, "volume:"+v.Source, b.volumes[v.Source])
