@@ -4,6 +4,7 @@ package tohelm
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,46 @@ func TestRoundTripGroupedSelectors(t *testing.T) {
 	require.Len(t, frontend.Ports, 2)
 	require.EqualValues(t, 8080, frontend.Ports[0].TargetPort.IntVal)
 	require.EqualValues(t, 9090, frontend.Ports[1].TargetPort.IntVal)
+}
+
+func TestStatefulSetPartialPodIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pods      []string
+		collision bool
+	}{
+		{"missing", []string{"blue/StatefulSet/db/0", ""}, false},
+		{"missing first", []string{"", "blue/StatefulSet/db/1"}, false},
+		{"opaque", []string{"replica-a", "replica-b"}, false},
+		{"shared opaque", []string{"legacy", "legacy"}, false},
+		{"mixed formats", []string{"blue/StatefulSet/db/0", "StatefulSet/db/1", "green/Deployment/db/2", "green/StatefulSet/other/3", "green/StatefulSet/db/99"}, false},
+		{"conflicting sources after missing", []string{"", "blue/StatefulSet/db/1", "green/StatefulSet/db/2"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &types.Project{Name: "demo", Services: types.Services{}}
+			for i, pod := range tc.pods {
+				ext := object{"statefulSet": object{"name": "db", "ordinal": i, "replicas": len(tc.pods), "serviceName": "peers"}}
+				if pod != "" {
+					ext["container"] = object{"pod": pod, "index": 0}
+				}
+				key := fmt.Sprintf("db-%d", i)
+				p.Services[key] = types.ServiceConfig{Image: "postgres", Extensions: types.Extensions{xkube.Key: ext}}
+			}
+			r, err := Convert(p, "")
+			if tc.collision {
+				require.Nil(t, r)
+				require.ErrorContains(t, err, "blue/StatefulSet/db")
+				require.ErrorContains(t, err, "green/StatefulSet/db")
+				return
+			}
+			require.NoError(t, err)
+			docs := render(t, r)
+			require.Len(t, docs, 1)
+			sts := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec
+			require.EqualValues(t, len(tc.pods), *sts.Replicas)
+			require.Len(t, sts.Template.Spec.Containers, 1)
+		})
+	}
 }
 
 func TestRoundTripStatefulSetNamespaceCollision(t *testing.T) {

@@ -191,8 +191,12 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 }
 
 func (b *builder) plan() error {
+	type podKey struct {
+		id, statefulSet string
+		ordinal         int
+	}
 	names := map[string]string{}
-	pods := map[string][]*unit{}
+	pods := map[podKey][]*unit{}
 	groups := map[string][]*unit{}
 	keys := slices.Sorted(maps.Keys(b.project.Services))
 	for _, key := range keys {
@@ -215,7 +219,11 @@ func (b *builder) plan() error {
 			b.warn(convert.WarningNotice, "renamed %s to %s, environment references to %s are unchanged", name, u.name, name)
 		}
 		if pod := ext.Container.Pod; pod != "" && !u.once() {
-			pods[pod] = append(pods[pod], u)
+			id := podKey{id: pod}
+			if s := ext.StatefulSet; s != nil {
+				id.statefulSet, id.ordinal = s.Name, s.Ordinal
+			}
+			pods[id] = append(pods[id], u)
 		}
 	}
 	for _, members := range pods {
@@ -240,12 +248,8 @@ func (b *builder) plan() error {
 			source = fmt.Sprintf("%s (%s)", key, pod)
 		}
 		if s := u.ext.StatefulSet; s != nil {
-			group := s.Name
-			if pod := u.ext.Container.Pod; pod != "" {
-				group = strings.TrimSuffix(pod, fmt.Sprintf("/%d", s.Ordinal))
-			}
-			groups[group] = append(groups[group], u)
-			if len(groups[group]) > 1 {
+			groups[s.Name] = append(groups[s.Name], u)
+			if len(groups[s.Name]) > 1 {
 				continue
 			}
 		}
@@ -255,7 +259,9 @@ func (b *builder) plan() error {
 		names[u.name] = source
 	}
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
-		b.mergeGroup(groups[name])
+		if err := b.mergeGroup(groups[name]); err != nil {
+			return err
+		}
 	}
 	for _, key := range keys {
 		u := b.units[key]
@@ -296,7 +302,20 @@ func (b *builder) plan() error {
 	return nil
 }
 
-func (b *builder) mergeGroup(group []*unit) {
+func (b *builder) mergeGroup(group []*unit) error {
+	var source *unit
+	var namespace string
+	for _, u := range group {
+		s := u.ext.StatefulSet
+		ns, rest, ok := strings.Cut(u.ext.Container.Pod, "/")
+		if !ok || ns == "" || rest != fmt.Sprintf("StatefulSet/%s/%d", s.Name, s.Ordinal) {
+			continue
+		}
+		if source != nil && namespace != ns {
+			return fmt.Errorf("services %s (%s) and %s (%s) both map to %s", source.key, source.ext.Container.Pod, u.key, u.ext.Container.Pod, u.name)
+		}
+		source, namespace = u, ns
+	}
 	slices.SortStableFunc(group, func(a, c *unit) int { return a.ext.StatefulSet.Ordinal - c.ext.StatefulSet.Ordinal })
 	first := group[0]
 	s := first.ext.StatefulSet
@@ -329,7 +348,7 @@ func (b *builder) mergeGroup(group []*unit) {
 		}
 	}
 	if s.Replicas == 0 && count == 1 && first.svc.GetScale() == 0 {
-		return
+		return nil
 	}
 	if count != s.Replicas {
 		b.warn(convert.WarningNotice, "StatefulSet %s: ignored replicas=%d, found %d distinct ordinals", s.Name, s.Replicas, count)
@@ -338,6 +357,7 @@ func (b *builder) mergeGroup(group []*unit) {
 		}
 	}
 	s.Replicas = count
+	return nil
 }
 
 func (b *builder) dependencies(root *unit) error {
