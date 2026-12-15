@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -315,13 +316,44 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestRenderDefaultKubeVersion(t *testing.T) {
-	want := chartutil.KubeVersion{Version: "v1.37.0", Major: "1", Minor: "37"}
-	if got := defaultKubeVersion(); got != want {
-		t.Fatalf("default Kubernetes version = %+v, want %+v", got, want)
+func TestKubeVersionFromBuildInfo(t *testing.T) {
+	clientGo := func(version string, replace *debug.Module) *debug.BuildInfo {
+		return &debug.BuildInfo{Deps: []*debug.Module{
+			{Path: "k8s.io/client-go", Version: version, Replace: replace},
+		}}
 	}
+	v137 := chartutil.KubeVersion{Version: "v1.37.0", Major: "1", Minor: "37"}
+	fallback := chartutil.DefaultCapabilities.KubeVersion
+	for _, tc := range []struct {
+		name string
+		info *debug.BuildInfo
+		ok   bool
+		want chartutil.KubeVersion
+	}{
+		{"plain", clientGo("v0.37.2", nil), true, v137},
+		{"unbased pseudo-version", clientGo("v0.0.0-20240101120000-abcdef123456", nil), true,
+			chartutil.KubeVersion{Version: "v1.0.0", Major: "1", Minor: "0"}},
+		{"pseudo-version after tag", clientGo("v0.37.1-0.20240101120000-abcdef123456", nil), true, v137},
+		{"local replacement", clientGo("v0.37.2", &debug.Module{Path: "../client-go"}), true, v137},
+		{"versioned replacement", clientGo("v0.37.2", &debug.Module{Path: "k8s.io/client-go", Version: "v0.30.1"}), true, v137},
+		{"missing client-go", &debug.BuildInfo{Deps: []*debug.Module{{Path: "k8s.io/api", Version: "v0.37.2"}}}, true, fallback},
+		{"invalid version", clientGo("invalid", nil), true, fallback},
+		{"unsupported major", clientGo("v1.37.2", nil), true, fallback},
+		{"nil info", nil, true, fallback},
+		{"unavailable info", clientGo("v0.37.2", nil), false, fallback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := kubeVersionFromBuildInfo(tc.info, tc.ok); got != tc.want {
+				t.Fatalf("Kubernetes version = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderDefaultKubeVersion(t *testing.T) {
+	want := kubeVersionFromBuildInfo(debug.ReadBuildInfo())
 	dir := newChartDir(t, map[string]string{
-		"Chart.yaml":               demoChartYAML + "kubeVersion: '>=1.23.0'\n",
+		"Chart.yaml":               demoChartYAML + fmt.Sprintf("kubeVersion: '=%s'\n", want.Version),
 		"templates/configmap.yaml": demoConfigMap,
 	})
 	ch, err := Load(dir, Source{Ref: dir})
@@ -331,7 +363,7 @@ func TestRenderDefaultKubeVersion(t *testing.T) {
 	if _, err := Render(ch, RenderOptions{ReleaseName: "rel"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "1.22.0"}); err == nil || !strings.Contains(err.Error(), "incompatible") {
+	if _, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "1.22.1"}); err == nil || !strings.Contains(err.Error(), "incompatible") {
 		t.Errorf("expected incompatible version, got %v", err)
 	}
 }

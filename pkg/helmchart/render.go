@@ -118,18 +118,18 @@ func Render(ch *chart.Chart, opts RenderOptions) (*Rendered, error) {
 	return rendered, nil
 }
 
-// Helm's CLI sets the Kubernetes version from client-go through linker flags.
 func defaultKubeVersion() chartutil.KubeVersion {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	return kubeVersionFromBuildInfo(debug.ReadBuildInfo())
+}
+
+// Helm's linker flags use the original client-go version even with a module replacement.
+func kubeVersionFromBuildInfo(info *debug.BuildInfo, ok bool) chartutil.KubeVersion {
+	if !ok || info == nil {
 		return chartutil.DefaultCapabilities.KubeVersion
 	}
 	for _, dep := range info.Deps {
 		if dep.Path != "k8s.io/client-go" {
 			continue
-		}
-		if dep.Replace != nil {
-			dep = dep.Replace
 		}
 		version, err := chartutil.ParseKubeVersion(dep.Version)
 		if err != nil || version.Major != "0" {
