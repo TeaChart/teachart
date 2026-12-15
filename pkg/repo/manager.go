@@ -65,7 +65,14 @@ func (m *Manager) open(name string) (*Client, error) {
 }
 
 func (m *Manager) Remove(name string) error {
-	c, err := m.open(name)
+	c, err := m.client(name)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(c.Path())
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+	}
 	if err != nil {
 		return err
 	}
@@ -103,15 +110,21 @@ func (m *Manager) List() ([]*Client, error) {
 	return repos, nil
 }
 
-func (m *Manager) cleanTemps(name string) error {
+func (m *Manager) prepareAdd(dest *Client) (bool, error) {
+	current, err := os.Lstat(dest.Path())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
 	entries, err := os.ReadDir(m.rootDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cutoff := time.Now().Add(-time.Hour)
+	var newest string
+	var newestTime time.Time
 	for _, entry := range entries {
-		base := strings.TrimPrefix(entry.Name(), ".old-")
-		suffix, ok := strings.CutPrefix(base, ".tmp-"+name+"-")
+		base, backup := strings.CutPrefix(entry.Name(), ".old-")
+		suffix, ok := strings.CutPrefix(base, ".tmp-"+dest.Name()+"-")
 		if !entry.IsDir() || !ok || strings.Contains(suffix, "-") {
 			continue
 		}
@@ -120,15 +133,37 @@ func (m *Manager) cleanTemps(name string) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
+		}
+		path := filepath.Join(m.rootDir, entry.Name())
+		if backup && current == nil {
+			// An interruption before the first rename can leave an empty backup wrapper.
+			_, err := os.Lstat(filepath.Join(path, "repo"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if newest == "" || info.ModTime().After(newestTime) {
+				newest, newestTime = path, info.ModTime()
+			}
+			continue
 		}
 		if info.ModTime().Before(cutoff) {
-			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
-				return err
+			if err := os.RemoveAll(path); err != nil {
+				return false, err
 			}
 		}
 	}
-	return nil
+	if newest == "" {
+		return current != nil, nil
+	}
+	if err := os.Rename(filepath.Join(newest, "repo"), dest.Path()); err != nil {
+		return false, err
+	}
+	_ = os.Remove(newest)
+	return true, nil
 }
 
 func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (version string, err error) {
@@ -139,16 +174,12 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 	if err := os.MkdirAll(m.rootDir, 0755); err != nil {
 		return "", err
 	}
-	if err := m.cleanTemps(name); err != nil {
+	exists, err := m.prepareAdd(dest)
+	if err != nil {
 		return "", err
 	}
-	_, err = os.Lstat(dest.Path())
-	exists := err == nil
 	if exists && !opts.Force {
 		return "", ErrRepoExists
-	}
-	if !exists && !errors.Is(err, os.ErrNotExist) {
-		return "", err
 	}
 	tmp, err := os.MkdirTemp(m.rootDir, ".tmp-"+name+"-*")
 	if err != nil {

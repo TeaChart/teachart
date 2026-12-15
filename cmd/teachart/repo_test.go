@@ -176,6 +176,65 @@ func TestRepoUpdateValidationAndBrokenRepo(t *testing.T) {
 	require.Equal(t, []string{"NAME", "URL", "VERSION", "working", f.url, "main"}, strings.Fields(f.success("list")))
 	require.NoError(t, f.checkout("working", "latest", ""))
 	require.Equal(t, "name: after", f.chart("working"))
+	require.Equal(t, "repo broken removed", f.success("remove", "broken"))
+	require.NoDirExists(t, broken)
+	require.Equal(t, "repo `working` updated, latest tag: v2", f.success("update"))
+	require.NoError(t, os.WriteFile(broken, []byte("keep"), 0644))
+	_, err = f.run("remove", "broken")
+	require.ErrorContains(t, err, "does not exist")
+	require.FileExists(t, broken)
+}
+
+func TestRepoUpdateMissingRemoteURL(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: before")
+	f.success("add", "broken", f.url)
+	f.success("add", "working", f.url)
+	config := filepath.Join(f.global.GetRepoRootDir(), "broken", ".git", "config")
+	f.git("config", "--file", config, "--unset-all", "remote.origin.url")
+	f.commit("name: after")
+	f.git("tag", "v2")
+	out, err := f.run("update")
+	require.EqualError(t, err, "failed to update repos: broken")
+	require.Contains(t, out, "repo `broken` update failed: remote \"origin\" has no URL")
+	require.Contains(t, out, "repo `working` updated, latest tag: v2")
+	require.NoError(t, f.checkout("working", "latest", ""))
+	require.Equal(t, "name: after", f.chart("working"))
+}
+
+func TestRepoRecoverBackup(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	root := f.global.GetRepoRootDir()
+	dest := filepath.Join(root, "demo")
+	f.commit("name: original")
+	f.success("add", "demo", f.url)
+	backup := func(suffix string, age time.Duration) string {
+		t.Helper()
+		path := filepath.Join(root, ".old-.tmp-demo-"+suffix)
+		require.NoError(t, os.Mkdir(path, 0755))
+		require.NoError(t, os.Rename(dest, filepath.Join(path, "repo")))
+		stamp := time.Now().Add(-age)
+		require.NoError(t, os.Chtimes(path, stamp, stamp))
+		return path
+	}
+	newest := backup("a", 2*time.Hour)
+	require.NoError(t, os.Mkdir(dest, 0755))
+	older := backup("z", 3*time.Hour)
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".old-.tmp-demo-empty"), 0755))
+	_, err := f.run("add", "demo", f.url)
+	require.EqualError(t, err, "repo `demo` already exists. use --force/-f to overwrite the repo.")
+	require.Equal(t, "name: original", f.chart("demo"))
+	require.NoDirExists(t, newest)
+	require.DirExists(t, filepath.Join(older, "repo"))
+
+	_, err = f.run("add", "demo", f.url+"/missing", "-f")
+	require.Error(t, err)
+	require.NoDirExists(t, older)
+	require.Equal(t, "name: original", f.chart("demo"))
+	backup("recent", time.Minute)
+	_, err = f.run("add", "demo", f.url+"/missing", "-f")
+	require.Error(t, err)
+	require.Equal(t, "name: original", f.chart("demo"))
 }
 
 func TestRepoNestedTags(t *testing.T) {

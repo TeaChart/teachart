@@ -5,6 +5,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 
 	"github.com/go-git/go-git/v5"
@@ -34,8 +35,12 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 }
 
 func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {
-	if err := c.LoadGitRepo(); err != nil {
+	remote, err := c.GetRemote()
+	if err != nil {
 		return err
+	}
+	if urls := remote.Config().URLs; len(urls) == 0 || urls[0] == "" {
+		return fmt.Errorf("remote %q has no URL", c.remoteName)
 	}
 	opts := &git.FetchOptions{
 		RemoteName: c.remoteName,
@@ -48,7 +53,7 @@ func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug boo
 	if debug {
 		opts.Progress = os.Stdout
 	}
-	err := c.gitRepo.FetchContext(ctx, opts)
+	err = remote.FetchContext(ctx, opts)
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return nil
 	}
