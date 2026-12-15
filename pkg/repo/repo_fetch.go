@@ -23,10 +23,6 @@ func (c *Client) remoteMain() plumbing.ReferenceName {
 }
 
 func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
-	return c.syncRefs(ctx, auth, 1)
-}
-
-func (c *Client) syncRefs(ctx context.Context, auth transport.AuthMethod, depth int) error {
 	refs, err := c.advertisedRefs(ctx, auth)
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return ErrNoVersion
@@ -46,9 +42,9 @@ func (c *Client) syncRefs(ctx context.Context, auth transport.AuthMethod, depth 
 	}
 	main := config.RefSpec("+refs/heads/main:" + c.remoteMain().String())
 	const tags config.RefSpec = "+refs/tags/*:refs/tags/*"
-	err = c.fetch(ctx, auth, false, depth, main, tags)
+	err = c.fetch(ctx, auth, false, 1, main, tags)
 	if errors.Is(err, git.NoMatchingRefSpecError{}) {
-		err = c.fetch(ctx, auth, false, depth, tags)
+		err = c.fetch(ctx, auth, false, 1, tags)
 		if err == nil {
 			_, err = c.GetLatestTag()
 		}

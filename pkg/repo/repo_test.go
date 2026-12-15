@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,6 +25,19 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepoSSHAuthError(t *testing.T) {
+	for _, msg := range []string{
+		"ssh: unable to authenticate, attempted methods [none publickey]",
+		"ssh: handshake failed: ssh: unable to authenticate",
+		"ssh: handshake failed: unable to authenticate",
+	} {
+		err := fmt.Errorf("fetch: %w", errors.New(msg))
+		require.True(t, isAuthError(err))
+		require.False(t, shouldFetchHistory(t.Context(), err))
+	}
+	require.False(t, isAuthError(errors.New("ssh: handshake failed: unexpected EOF")))
+}
 
 func TestRepoHistoryFallback(t *testing.T) {
 	require.False(t, shouldFetchHistory(t.Context(), nil))

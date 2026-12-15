@@ -357,15 +357,25 @@ func testRepoCommitFallback(t *testing.T, tipOnly bool) {
 	}
 	first := f.commit("name: first")
 	middle := f.commit("name: middle")
-	f.commit("name: tip")
+	tip := f.commit("name: tip")
+	f.git("tag", "v1")
 	f.success("add", "demo", f.url)
+	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
 	require.ErrorIs(t, f.checkout("demo", "", middle[:7]), repo.ErrInvalidCommit)
 	require.NoError(t, f.checkout("demo", "", middle))
+	require.Empty(t, f.git("-C", local, "for-each-ref", "refs/teachart/lookup"))
 	require.Equal(t, "name: middle", f.chart("demo"))
 	require.NoError(t, f.checkout("demo", "", first[:7]))
 	require.Equal(t, "name: first", f.chart("demo"))
+	f.commit("name: next")
+	f.git("tag", "v2")
 	missing := strings.Repeat("b", 40)
 	require.ErrorContains(t, f.checkout("demo", "", missing), "cannot find commit "+missing)
+	require.Empty(t, f.git("-C", local, "for-each-ref", "refs/teachart/lookup"))
+	require.Equal(t, "v1", f.git("-C", local, "tag", "--list"))
+	require.Equal(t, tip, f.git("-C", local, "rev-parse", "refs/remotes/origin/main"))
+	require.NoError(t, f.checkout("demo", "latest", ""))
+	require.Equal(t, "name: tip", f.chart("demo"))
 }
 
 func TestRepoVersions(t *testing.T) {
