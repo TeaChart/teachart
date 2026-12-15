@@ -109,8 +109,8 @@ func (r runtime) verifyWeb(t *testing.T, id string) {
 	}
 	if r.kind {
 		attemptTimeout := 20*time.Second + time.Duration(requests)*client.Timeout
-		portforward.Eventually(t, timeout, attemptTimeout, r.project, "pod/"+id, ports, func(ctx context.Context, urls map[string]string) error {
-			return r.checkWeb(ctx, urls[r.port], urls[management])
+		portforward.Eventually(t, timeout, attemptTimeout, r.project, "pod/"+id, ports, func(ctx context.Context, forward portforward.Forward) error {
+			return r.checkWeb(ctx, forward.URLs[r.port], forward.URLs[management])
 		})
 		return
 	}
@@ -169,21 +169,22 @@ func (r runtime) checkHA(t *testing.T, web []string) {
 		return nil
 	})
 	t.Log("Valkey cluster_state:ok")
-	assertSurvivor := func(ctx context.Context, base string) {
-		t.Helper()
-		if err := giteaPage(ctx, base); err != nil {
-			t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], err)
-		}
-	}
+	var pageErr error
 	if r.kind {
 		run(t, r.dir, "kubectl", r.kube("delete", "pod", web[0], "--timeout=2m")...)
-		portforward.Eventually(t, time.Minute, 20*time.Second+client.Timeout, r.project, "pod/"+web[1], []string{r.port}, func(ctx context.Context, urls map[string]string) error {
-			assertSurvivor(ctx, urls[r.port])
+		portforward.Eventually(t, time.Minute, 20*time.Second+client.Timeout, r.project, "pod/"+web[1], []string{r.port}, func(ctx context.Context, forward portforward.Forward) error {
+			pageErr = giteaPage(ctx, forward.URLs[r.port])
+			if connectionLostBeforeResponse(pageErr) && forward.Exited(ctx) {
+				return pageErr
+			}
 			return nil
 		})
 	} else {
 		run(t, r.dir, "docker", "stop", web[0])
-		assertSurvivor(t.Context(), r.dockerEndpoint(t, web[1], r.port))
+		pageErr = giteaPage(t.Context(), r.dockerEndpoint(t, web[1], r.port))
+	}
+	if pageErr != nil {
+		t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], pageErr)
 	}
 	t.Logf("%s still serves Gitea after stopping %s", web[1], web[0])
 }

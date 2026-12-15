@@ -15,8 +15,24 @@ import (
 
 const KubeContext = "kind-teachart"
 
+type Forward struct {
+	URLs   map[string]string
+	exited <-chan struct{}
+}
+
+// The socket can close just before kubectl exits. Cancellation of the attempt itself doesn't count as a lost forward.
+func (f Forward) Exited(ctx context.Context) bool {
+	select {
+	case <-f.exited:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+	}
+	return false
+}
+
 // The URLs are valid only during check. A refused connection can terminate kubectl even after the pod is Ready.
-func Eventually(t *testing.T, timeout, attemptTimeout time.Duration, ns, target string, ports []string, check func(context.Context, map[string]string) error) {
+func Eventually(t *testing.T, timeout, attemptTimeout time.Duration, ns, target string, ports []string, check func(context.Context, Forward) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -38,7 +54,7 @@ func Eventually(t *testing.T, timeout, attemptTimeout time.Duration, ns, target 
 	}
 }
 
-func attempt(ctx context.Context, timeout time.Duration, ns, target string, ports []string, check func(context.Context, map[string]string) error) error {
+func attempt(ctx context.Context, timeout time.Duration, ns, target string, ports []string, check func(context.Context, Forward) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	kubectl := func(args ...string) *exec.Cmd {
@@ -71,21 +87,35 @@ func attempt(ctx context.Context, timeout time.Duration, ns, target string, port
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	defer func() {
+	urls, err := readURLs(bufio.NewReader(stdout), target, ports)
+	if err != nil {
 		cancel()
 		_ = cmd.Wait()
+		return err
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
 	}()
-	reader := bufio.NewReader(stdout)
+	defer func() {
+		cancel()
+		<-exited
+	}()
+	return check(ctx, Forward{URLs: urls, exited: exited})
+}
+
+func readURLs(reader *bufio.Reader, target string, ports []string) (map[string]string, error) {
 	urls := make(map[string]string, len(ports))
 	for range ports {
 		line, err := reader.ReadString('\n')
 		if err != nil {
-			return fmt.Errorf("port-forward %s: %w", target, err)
+			return nil, fmt.Errorf("port-forward %s: %w", target, err)
 		}
 		var local int
 		var remote string
 		if _, err := fmt.Sscanf(line, "Forwarding from 127.0.0.1:%d -> %s", &local, &remote); err != nil {
-			return fmt.Errorf("unexpected port-forward output %q", line)
+			return nil, fmt.Errorf("unexpected port-forward output %q", line)
 		}
 		if len(ports) == 1 {
 			// kubectl reports the resolved pod port, which can differ from the requested Service port.
@@ -93,5 +123,5 @@ func attempt(ctx context.Context, timeout time.Duration, ns, target string, port
 		}
 		urls[remote] = fmt.Sprintf("http://127.0.0.1:%d", local)
 	}
-	return check(ctx, urls)
+	return urls, nil
 }

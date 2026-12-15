@@ -87,8 +87,8 @@ func install(t *testing.T, release string, input ...string) string {
 
 func eventuallyForward(t *testing.T, ns, service, port string, check func(context.Context, string) error) {
 	t.Helper()
-	portforward.Eventually(t, 3*time.Minute, 20*time.Second, ns, "svc/"+service, []string{port}, func(ctx context.Context, urls map[string]string) error {
-		return check(ctx, urls[port])
+	portforward.Eventually(t, 3*time.Minute, 20*time.Second, ns, "svc/"+service, []string{port}, func(ctx context.Context, forward portforward.Forward) error {
+		return check(ctx, forward.URLs[port])
 	})
 }
 

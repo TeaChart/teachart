@@ -5,11 +5,13 @@ package samples_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -36,10 +38,25 @@ func request(ctx context.Context, endpoint, user string, form url.Values) ([]byt
 	return doRequest(&client, req)
 }
 
+var errNoResponse = errors.New("no HTTP response")
+
+func connectionLostBeforeResponse(err error) bool {
+	return errors.Is(err, errNoResponse) && (errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+}
+
 func doRequest(c *http.Client, req *http.Request) ([]byte, error) {
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s failed", req.Method, req.URL.Path)
+		// Keep authentication query parameters out of failure logs.
+		if u, ok := err.(*url.Error); ok {
+			err = u.Err
+		}
+		if resp == nil {
+			return nil, fmt.Errorf("%s %s: %w: %w", req.Method, req.URL.Path, errNoResponse, err)
+		}
+		return nil, fmt.Errorf("%s %s failed: %w", req.Method, req.URL.Path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
