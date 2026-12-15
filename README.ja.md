@@ -380,7 +380,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `restart` なし、`always` または `unless-stopped` | Deployment。レプリカ数は `deploy.replicas` または `scale`（既定値 1）。PVC を使う場合は `Recreate` |
 | `restart: "no"` または `on-failure` | 一度だけ実行するサービス。直接または間接的に依存する常駐サービスの各 Pod に、依存順に initContainer とボリュームを追加。依存する常駐サービスがなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | イメージ、取得ポリシー（`Always`、`Never`、それ以外は `IfNotPresent`）、`command`、`args`、`workingDir` |
-| `environment`、`env_file` | 解決した値を `env` に設定 |
+| `environment`、`env_file` | 明示的な `env` 項目に書き込む際、Compose のリテラル値や Helm の上書き値に含まれる `$` を `$$` にエスケープし、Kubernetes が値をそのまま扱うようにする |
 | 数値の `user`（`uid:gid`）、`privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` の `runAsUser`、`runAsGroup`、特権モード、読み取り専用ルートファイルシステム、ケーパビリティ |
 | `ports`、`expose` | コンテナポートを使う同名の ClusterIP Service。ホストポートが 30000–32767 なら `nodePort` に設定して NodePort に変更。それ以外のホストポートは破棄 |
 | `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
@@ -419,8 +419,10 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
-| `services.<name>.x-kubernetes.container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は Pod の最初の通常コンテナに対応する Compose サービスを示す。Service が数値で指定した転送先ポートをどのコンテナも宣言していない場合、teachart はこのサービスに転送する |
-| 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` リストを保存。`env` は同名の項目も含めて宣言順を維持する。`envFrom` は継承した値を解決し、名前とリテラル値の組として保存。再変換時には `env` より先にこれらの値を復元する。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |
+| `services.<name>.x-kubernetes.container` | `pod` は元の Pod を識別する。Helm に戻す際、teachart は `pod` が同じ常駐 Compose サービスを複数のコンテナを持つ一つのワークロードにまとめ、0 から始まる `index` で元のコンテナ順を復元する |
+| 同じ `container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は最初の通常コンテナを示す。Service の転送先は復元された Pod になる。`pod` がない旧形式のプロジェクトでは、数値で指定した転送先ポートをどのコンテナも宣言していない場合、最初の通常コンテナに対応するサービスを使う |
+| 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` 項目を保存。`env` は同名の項目も含めて宣言順を維持する。`configMapKeyRef` と `secretKeyRef` は解決した値をリテラルとして保存。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |
+| 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret `<workload>-<container>-inherited-env` に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定 |
 | トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |

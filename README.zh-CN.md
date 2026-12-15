@@ -378,7 +378,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `restart` 省略、`always` 或 `unless-stopped` | Deployment，副本数取 `deploy.replicas` 或 `scale`（默认 1）。挂载 PVC 时使用 `Recreate` |
 | `restart: "no"` 或 `on-failure` | 一次性服务。每个直接或间接依赖它的常驻服务都会在 Pod 中按依赖顺序加入对应的 initContainer 和卷。没有常驻服务依赖时生成 Job，重启策略分别为 `Never` 或 `OnFailure` |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | 镜像、拉取策略（`Always`、`Never`，其余为 `IfNotPresent`）、`command`、`args`、`workingDir` |
-| `environment`、`env_file` | 解析后的值写入 `env` |
+| `environment`、`env_file` | 写入显式 `env` 条目时，teachart 将 Compose 字面值和 Helm 覆盖值中的 `$` 转义为 `$$`，使 Kubernetes 保留其原值 |
 | 数字形式的 `user`（`uid:gid`）、`privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` 中的 `runAsUser`、`runAsGroup`、特权模式、只读根文件系统和 Linux 权能 |
 | `ports`、`expose` | 同名 ClusterIP Service，使用容器端口。宿主机端口在 30000–32767 时写入 `nodePort` 并改用 NodePort。其他宿主机端口丢弃 |
 | `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
@@ -417,8 +417,10 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
-| `services.<name>.x-kubernetes.container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记 Pod 中第一个普通容器对应的 Compose 服务。当 Service 用数字指定目标端口且没有容器声明该端口时，teachart 将流量转发到这个服务 |
-| 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 列表，保留声明顺序和同名条目。`envFrom` 将解析后的继承值保存为字面量键值对。转回时，teachart 先还原这些值，再还原 `env`。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
+| `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
+| 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
+| 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
+| 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret `<workload>-<container>-inherited-env`，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
 | 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None` |
 | 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间 |
