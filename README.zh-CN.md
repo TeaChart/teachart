@@ -432,8 +432,11 @@ x-kubernetes:
 teachart 会按需截短前缀，使 Secret 全名不超过 63 个字符，并去掉前缀末尾的连字符。
 
 Helm 渲染该 Pod 继承环境变量所用的 Secret 清单，并将清单列表编码为 JSON。
-Pod 模板的 `checksum/inherited-env` 注解保存这段 JSON 的 SHA-256 校验和。
+对于 Deployment 和 StatefulSet，Pod 模板的 `checksum/inherited-env` 注解保存这段 JSON 的 SHA-256 校验和。
 在 Helm 升级时修改继承值会改变校验和，触发工作负载更新，使新 Pod 读取新值。
+
+独立 Job 的 Pod 模板不可修改，因此不添加此注解。修改继承值后，请删除并重新创建 Job，使其使用新值运行，
+也可以卸载后重新安装 Helm 发行版。
 
 ### 使用 kind 测试
 
@@ -505,6 +508,7 @@ make test-e2e-kind
 
 | 特性 | 处理方式 |
 |---|---|
+| 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy` |

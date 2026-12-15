@@ -434,9 +434,12 @@ The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byt
 To keep the Secret name within 63 characters, teachart shortens the prefix as needed, then trims any trailing hyphens.
 
 Helm renders the Secret manifests for the pod's inherited variables and encodes the list as JSON.
-The pod template's `checksum/inherited-env` annotation holds the SHA-256 checksum of that JSON.
+For Deployments and StatefulSets, the pod template's `checksum/inherited-env` annotation holds the SHA-256 checksum of that JSON.
 Changing an inherited value during a Helm upgrade changes the checksum,
 triggering a rollout so new pods pick up the value.
+
+Standalone Jobs omit this annotation because their pod templates are immutable. After changing an inherited value,
+delete and re-create the Job to run it with the new value, or uninstall and reinstall the Helm release.
 
 ### Testing with kind
 
@@ -509,6 +512,7 @@ for each affected image from the sample tables.
 
 | Feature | Result |
 |---|---|
+| Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
 | Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all` and `--kube-version` with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
 | Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy` |

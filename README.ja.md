@@ -434,8 +434,11 @@ x-kubernetes:
 Secret 名全体が 63 文字以内に収まるように必要に応じて接頭辞を短縮し、接頭辞の末尾のハイフンを取り除きます。
 
 継承した環境変数を格納する Secret のマニフェストをレンダリングし、そのリストを JSON に変換して SHA-256 チェックサムを計算します。
-この値を Pod テンプレートの `checksum/inherited-env` アノテーションに設定します。Helm のアップグレードで継承値を変更すると、
+Deployment と StatefulSet では、この値を Pod テンプレートの `checksum/inherited-env` アノテーションに設定します。Helm のアップグレードで継承値を変更すると、
 チェックサムが変わってロールアウトが始まり、新しい Pod に変更が反映されます。
+
+単独の Job では Pod テンプレートを変更できないため、このアノテーションを付けません。継承値を変更した後は、
+Job を削除して作成し直すか、Helm リリースをアンインストールしてから再インストールして、新しい値で実行してください。
 
 ### kind でテストする
 
@@ -508,6 +511,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 
 | 機能 | 処理 |
 |---|---|
+| 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all` と `--kube-version` は通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy` |
