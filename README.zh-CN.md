@@ -69,9 +69,9 @@ make build
 
 ``` bash
 # add teachart repository, NAME will be the folder name.
-# So disallowed charactors in folder name, can not be used here
+# So disallowed characters in folder name, can not be used here
 teachart repo add REPO_NAME https://github.com/xxx/xxx
-# if the repo folder already exists, you can add --force/-f flag to overwirte it.
+# if the repo folder already exists, you can add --force/-f flag to overwrite it.
 teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
