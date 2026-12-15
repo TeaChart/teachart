@@ -8,7 +8,6 @@ import (
 
 	"github.com/gosuri/uitable"
 	"github.com/spf13/cobra"
-	"github.com/yp05327/teachart/pkg/app"
 )
 
 type repoListOptions struct {
@@ -32,24 +31,28 @@ func NewRepoListCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command {
 }
 
 func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions) error {
-	reposMap, err := opts.manager.List()
+	repos, err := opts.manager.List()
 	if err != nil {
 		return err
 	}
 
-	if len(reposMap) == 0 {
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), "no repositories. use `repo add` to add repos")
+	if len(repos) == 0 {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), noRepositories)
 		return err
 	}
 
 	table := uitable.New()
-	table.AddRow("NAME", "URL")
-	for name, repo := range reposMap {
-		remote, err := repo.Remote(app.DefaultRemoteName)
+	table.AddRow("NAME", "URL", "VERSION")
+	for _, client := range repos {
+		remote, err := client.GetRemote()
 		if err != nil {
 			return err
 		}
-		table.AddRow(name, remote.Config().URLs[0])
+		version, err := client.CurrentVersion()
+		if err != nil {
+			return err
+		}
+		table.AddRow(client.Name(), remote.Config().URLs[0], version)
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), table.String())
 	return err

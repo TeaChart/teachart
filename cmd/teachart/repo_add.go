@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
@@ -40,6 +38,7 @@ func NewRepoAddCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command {
 	}
 
 	flags := cmd.Flags()
+	addAuthFlags(flags, opts.ChartOptions)
 	flags.BoolVarP(&opts.force, "force", "f", false, "overwrite the repo if it already exists.")
 
 	return cmd
@@ -47,10 +46,17 @@ func NewRepoAddCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command {
 
 func runRepoAdd(ctx context.Context, cmd *cobra.Command, manager *repo.Manager, opts *repoAddOptions) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "adding repo `%s` from %s\n", opts.Name, opts.URL)
-	err := manager.Add(ctx, opts.Name, opts.URL, opts.force)
-	if errors.Is(err, git.ErrRepositoryAlreadyExists) {
-		logrus.Errorf("repo `%s` already exists. use --force/-f to overwrite the repo.", opts.Name)
-		return nil
+	auth, err := opts.GetAuthMethod()
+	if err != nil {
+		return err
 	}
+	version, err := manager.Add(ctx, opts.Name, opts.URL, repo.AddOptions{Auth: auth, Force: opts.force})
+	if errors.Is(err, repo.ErrRepoExists) {
+		return fmt.Errorf("repo `%s` already exists. %s", opts.Name, "use --force/-f to overwrite the repo.")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "repo `%s` added, checked out %s\n", opts.Name, version)
 	return err
 }

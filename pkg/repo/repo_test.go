@@ -1,0 +1,64 @@
+// Copyright © 2026 TeaChart Authors
+
+package repo
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRepoAuth(t *testing.T) {
+	opts := AuthOptions{}
+	auth, err := opts.AuthMethod()
+	require.NoError(t, err)
+	require.Nil(t, auth)
+	opts.Username = "test"
+	auth, err = opts.AuthMethod()
+	require.NoError(t, err)
+	require.IsType(t, &http.BasicAuth{}, auth)
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	opts.PrivateKeyPath = filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(opts.PrivateKeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600))
+	auth, err = opts.AuthMethod()
+	require.NoError(t, err)
+	require.IsType(t, &ssh.PublicKeys{}, auth)
+}
+
+func TestRepoAmbiguousCommit(t *testing.T) {
+	c := NewClient(t.TempDir(), NewClientOptions{})
+	require.NoError(t, c.Init("file:///unused"))
+	w, err := c.gitRepo.Worktree()
+	require.NoError(t, err)
+	seen := make(map[string]bool)
+	for i := range 17 {
+		hash, err := w.Commit(strconv.Itoa(i), &git.CommitOptions{
+			Author:            &object.Signature{Name: "test", Email: "test@example.org", When: time.Unix(1, 0)},
+			AllowEmptyCommits: true,
+		})
+		require.NoError(t, err)
+		prefix := hash.String()[:1]
+		if seen[prefix] {
+			err := c.Checkout(t.Context(), nil, CheckOutOptions{Commit: prefix})
+			require.ErrorIs(t, err, ErrInvalidCommit)
+			return
+		}
+		seen[prefix] = true
+	}
+}

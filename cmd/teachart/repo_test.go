@@ -1,54 +1,234 @@
+// Copyright © 2026 TeaChart Authors
+
 package cmd
 
 import (
 	"bytes"
-	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/yp05327/teachart/pkg/app"
+	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
-func TestRepo(t *testing.T) {
-	ctx := context.Background()
+type repoFixture struct {
+	t      *testing.T
+	global *options.GlobalOptions
+	dir    string
+	url    string
+	day    int
+}
 
+func newRepoFixture(t *testing.T, branch string) *repoFixture {
+	t.Helper()
+	dir := t.TempDir()
+	path := "/" + strings.TrimPrefix(filepath.ToSlash(dir), "/")
+	f := &repoFixture{t: t, dir: dir, url: (&url.URL{Scheme: "file", Path: path}).String()}
+	root, err := os.MkdirTemp(options.NewGlobalOptions("").GetInstallDir(), "repo-test-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	f.global = options.NewGlobalOptions(filepath.Join(filepath.Base(root), "repos"))
+	f.git("init", "-b", branch)
+	f.git("config", "uploadpack.allowReachableSHA1InWant", "true")
+	return f
+}
+
+func (f *repoFixture) git(args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = f.dir
+	date := fmt.Sprintf("2026-01-%02dT00:00:00Z", f.day+1)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test", "GIT_COMMITTER_NAME=test", "GIT_AUTHOR_EMAIL=test@example.org",
+		"GIT_COMMITTER_EMAIL=test@example.org", "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+	out, err := cmd.CombinedOutput()
+	require.NoError(f.t, err, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func (f *repoFixture) commit(chart string) string {
+	f.t.Helper()
+	f.day++
+	if chart != "" {
+		require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, "Chart.yaml"), []byte(chart), 0644))
+		f.git("add", "Chart.yaml")
+	}
+	f.git("commit", "--allow-empty", "-m", "chart")
+	return f.git("rev-parse", "HEAD")
+}
+
+func (f *repoFixture) run(args ...string) (string, error) {
 	var out bytes.Buffer
-	c := NewRepoCmd(ctx, options.NewGlobalOptions(app.DefaultRepoDir))
-	c.SetOut(&out)
+	cmd := NewRepoCmd(f.t.Context(), f.global)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return strings.TrimSpace(out.String()), err
+}
 
-	tests := []struct {
-		args     string
-		expected string
-	}{
-		{
-			// list without repos exist
-			args:     "list",
-			expected: "no repositories. use `repo add` to add repos",
-		},
-		{
-			// add a repo
-			args:     "add test https://github.com/TeaChart/gitea",
-			expected: "adding repo `test` from https://github.com/TeaChart/gitea",
-		},
-		{
-			// list repo
-			args:     "list",
-			expected: "NAME\tURL                              \ntest\thttps://github.com/TeaChart/gitea",
-		}, {
-			// remove the repo
-			args:     "remove test",
-			expected: "repo test removed",
-		},
-	}
+func (f *repoFixture) success(args ...string) string {
+	f.t.Helper()
+	out, err := f.run(args...)
+	require.NoError(f.t, err, out)
+	return out
+}
 
-	for _, tt := range tests {
-		c.SetArgs(strings.Split(tt.args, " "))
-		assert.NoError(t, c.Execute())
-		length := len(out.String())
-		assert.Less(t, 0, length)
-		assert.Equal(t, tt.expected, out.String()[:length-1])
-		out.Reset()
+func (f *repoFixture) checkout(name, version, commit string) error {
+	chart := &options.ChartOptions{Version: version, Commit: commit}
+	_, err := checkoutGitChart(f.t.Context(), f.global, chart, name, "checkout failed")
+	return err
+}
+
+func (f *repoFixture) chart(name string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.global.GetRepoRootDir(), name, "Chart.yaml"))
+	require.NoError(f.t, err)
+	return string(data)
+}
+
+func TestRepoCommands(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	root := f.global.GetRepoRootDir()
+	require.Contains(t, f.success("--help"), "repo add|remove|list|update")
+	for _, subcommand := range []string{"add", "update"} {
+		help := f.success(subcommand, "--help")
+		for _, flag := range []string{"-u, --username", "--password", "--private-key"} {
+			require.Contains(t, help, flag)
+		}
+		for _, flag := range []string{"--repo", "--version", "--commit"} {
+			require.NotContains(t, help, flag)
+		}
 	}
+	require.Equal(t, noRepositories, f.success("list"))
+	require.Equal(t, noRepositories, f.success("update"))
+	for _, name := range []string{"", ".", "..", ".hidden", "a/b", `a\b`} {
+		_, err := f.run("add", name, f.url)
+		require.ErrorIs(t, err, repo.ErrInvalidName)
+		_, err = f.run("remove", name)
+		require.ErrorIs(t, err, repo.ErrInvalidName)
+		out, err := f.run("update", name)
+		require.Error(t, err)
+		require.Contains(t, out, "invalid repo name")
+	}
+	_, err := f.run("add", "bad", f.url, "-u", "user", "--password", "", "--private-key", filepath.Join(f.dir, "missing-key"))
+	require.ErrorContains(t, err, "missing-key")
+	require.NoDirExists(t, root)
+	require.ErrorContains(t, f.checkout("neveradded", "", ""), "repo `neveradded` does not exist. use `repo add`")
+	f.commit("name: first")
+	require.Equal(t, "adding repo `z` from "+f.url+"\nrepo `z` added, checked out main", f.success("add", "z", f.url))
+	_, err = f.run("add", "z", f.url)
+	require.EqualError(t, err, "repo `z` already exists. use --force/-f to overwrite the repo.")
+	f.commit("name: second")
+	f.success("add", "a", f.url)
+	require.Equal(t, "repo `a` updated, latest tag: none\nrepo `z` updated, latest tag: none", f.success("update"))
+	require.Equal(t, "name: first", f.chart("z"))
+	require.NoError(t, f.checkout("z", "latest", ""))
+	require.Equal(t, "name: second", f.chart("z"))
+	legacy := repo.NewClient(filepath.Join(root, "legacy"), repo.NewClientOptions{})
+	require.NoError(t, legacy.Init(f.url))
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".tmp-z-stale"), 0755))
+	require.Equal(t, []string{"NAME", "URL", "VERSION", "a", f.url, "main", "legacy", f.url, "-", "z", f.url, "main"}, strings.Fields(f.success("list")))
+	f.success("update", "legacy")
+	require.NoError(t, f.checkout("legacy", "latest", ""))
+	f.success("add", "z", f.url, "-f")
+	require.NoDirExists(t, filepath.Join(root, ".tmp-z-stale"))
+	require.Equal(t, "repo z removed", f.success("remove", "z"))
+	_, err = f.run("remove", "z")
+	require.EqualError(t, err, "repo `z` does not exist in "+root)
+}
+
+func TestRepoRollback(t *testing.T) {
+	f := newRepoFixture(t, "master")
+	f.commit("")
+	_, err := f.run("add", "bad", f.url)
+	require.ErrorIs(t, err, repo.ErrNoVersion)
+	f.git("tag", "v1")
+	f.commit("name: valid")
+	_, err = f.run("add", "bad", f.url)
+	require.ErrorIs(t, err, repo.ErrNotChart)
+	require.ErrorContains(t, err, "Chart.yaml")
+	f.git("tag", "v2")
+	f.success("add", "saved", f.url)
+	f.commit("name: [")
+	f.git("tag", "v3")
+	_, err = f.run("add", "saved", f.url, "-f")
+	require.ErrorIs(t, err, repo.ErrNotChart)
+	_, err = f.run("add", "saved", f.url+"/missing", "-f")
+	require.Error(t, err)
+	require.Equal(t, "name: valid", f.chart("saved"))
+	require.Equal(t, []string{"NAME", "URL", "VERSION", "saved", f.url, "v2"}, strings.Fields(f.success("list")))
+	entries, err := os.ReadDir(f.global.GetRepoRootDir())
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestRepoVersions(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: one")
+	f.git("tag", "v1")
+	id := f.commit("name: middle")
+	f.commit("name: two")
+	f.git("tag", "-a", "v2", "-m", "two")
+	f.commit("name: tip")
+	require.Contains(t, f.success("add", "demo", f.url), "checked out v2")
+	require.Equal(t, "name: two", f.chart("demo"))
+	require.ErrorContains(t, f.checkout("demo", "", id[:7]), "full")
+	require.NoError(t, f.checkout("demo", "missing", id))
+	require.Equal(t, "name: middle", f.chart("demo"))
+	require.Contains(t, f.success("list"), id[:7])
+	require.NoError(t, f.checkout("demo", "v1", ""))
+	require.Contains(t, f.success("list"), "v1")
+	require.NoError(t, f.checkout("demo", "", id[:7]))
+	require.ErrorContains(t, f.checkout("demo", "", strings.Repeat("a", 40)), "commit")
+	require.ErrorContains(t, f.checkout("demo", "v99.99.99", ""), "v99.99.99")
+	require.Equal(t, "name: middle", f.chart("demo"))
+	f.git("tag", "v3")
+	require.NoError(t, f.checkout("demo", "v3", ""))
+	require.Equal(t, "name: tip", f.chart("demo"))
+	f.commit("name: four")
+	f.git("tag", "v4")
+	f.git("tag", "-d", "v1")
+	out, err := f.run("update", "missing", "demo", "absent")
+	require.ErrorContains(t, err, "missing, absent")
+	require.Contains(t, out, "repo `demo` updated, latest tag: v4")
+	require.Contains(t, f.success("list"), "v3")
+	require.Equal(t, "name: tip", f.chart("demo"))
+	require.NoError(t, f.checkout("demo", "latest", ""))
+	require.Equal(t, "name: four", f.chart("demo"))
+	require.NoError(t, f.checkout("demo", "v1", ""))
+}
+
+func TestRepoTemplate(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	require.NoError(t, os.Mkdir(filepath.Join(f.dir, "templates"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "templates", "output.txt"), []byte("release {{ .TeaChart.Version }}"), 0644))
+	f.git("add", "templates")
+	id := f.commit("name: demo\nversion: 1.0.0\n")
+	f.commit("name: demo\nversion: 2.0.0\n")
+	f.git("tag", "release")
+	f.success("add", "localdemo", f.url)
+	render := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := NewTemplateCmd(t.Context(), f.global)
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"localdemo"}, args...))
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	require.Contains(t, render("--version", "latest", "--commit", id), "release 1.0.0")
+	require.Contains(t, render(), "release 2.0.0")
+	f.git("reset", "--hard", id)
+	f.git("tag", "-f", "release")
+	f.success("update", "localdemo")
+	require.Contains(t, f.chart("localdemo"), "2.0.0")
+	require.Contains(t, render(), "release 1.0.0")
 }

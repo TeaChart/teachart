@@ -9,33 +9,46 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 )
 
-type FetchOptions struct {
-	Ref   config.RefSpec
-	Debug bool
+func (c *Client) remoteMain() plumbing.ReferenceName {
+	return plumbing.NewRemoteReferenceName(c.remoteName, "main")
 }
 
-// Fetch fetch the repo from remote, you can assign a special tag in options
-func (c *Client) Fetch(ctx context.Context, authMethod transport.AuthMethod, opts FetchOptions) error {
+func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
+	main := config.RefSpec("+refs/heads/main:" + c.remoteMain().String())
+	const tags config.RefSpec = "+refs/tags/*:refs/tags/*"
+	err := c.fetch(ctx, auth, false, main, tags)
+	if errors.Is(err, git.NoMatchingRefSpecError{}) {
+		err = c.fetch(ctx, auth, false, tags)
+		if err == nil {
+			_, err = c.GetLatestTag()
+		}
+	}
+	if errors.Is(err, transport.ErrEmptyRemoteRepository) || errors.Is(err, git.ErrTagNotFound) {
+		return ErrNoVersion
+	}
+	return err
+}
+
+func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {
 	if err := c.LoadGitRepo(); err != nil {
 		return err
 	}
-
-	gitOpts := &git.FetchOptions{
+	opts := &git.FetchOptions{
 		RemoteName: c.remoteName,
-		Auth:       authMethod,
+		Auth:       auth,
 		Depth:      1,
+		Tags:       git.NoTags,
+		RefSpecs:   specs,
+		Force:      true,
 	}
-	if opts.Ref != "" {
-		gitOpts.RefSpecs = []config.RefSpec{opts.Ref}
+	if debug {
+		opts.Progress = os.Stdout
 	}
-	if opts.Debug {
-		gitOpts.Progress = os.Stdout
-	}
-	err := c.gitRepo.FetchContext(ctx, gitOpts)
-	// ignore already up-to-date err
+	err := c.gitRepo.FetchContext(ctx, opts)
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return nil
 	}

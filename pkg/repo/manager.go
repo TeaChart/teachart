@@ -6,114 +6,182 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	"github.com/sirupsen/logrus"
+)
+
+var (
+	ErrRepoExists    = errors.New("repo already exists")
+	ErrRepoNotFound  = errors.New("repo does not exist")
+	ErrNotChart      = errors.New("invalid chart")
+	ErrInvalidName   = errors.New("invalid repo name")
+	ErrNoVersion     = errors.New("main branch or tag not found")
+	ErrInvalidCommit = errors.New("invalid or ambiguous commit, use the full 40-character hash")
 )
 
 type Manager struct {
-	// git remote name
+	rootDir    string
 	remoteName string
-
-	// repos folder path
-	rootDir string
 }
 
-// NewManager returns a new manager
+type AddOptions struct {
+	Auth  transport.AuthMethod
+	Force bool
+}
+
 func NewManager(rootDir, remoteName string) *Manager {
-	return &Manager{
-		rootDir:    rootDir,
-		remoteName: remoteName,
+	return &Manager{rootDir: rootDir, remoteName: remoteName}
+}
+
+func (m *Manager) client(name string) (*Client, error) {
+	if !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidName, name)
 	}
+	return NewClient(filepath.Join(m.rootDir, name), NewClientOptions{RemoteName: m.remoteName}), nil
 }
 
-// Init verify the root dir path and create the folder if not exist
-func (m *Manager) Init() error {
-	return os.MkdirAll(m.rootDir, 0755)
-}
-
-func (m *Manager) getRepoPath(name string) string {
-	return filepath.Join(m.rootDir, name)
+func (m *Manager) open(name string) (*Client, error) {
+	c, err := m.client(name)
+	if err != nil {
+		return nil, err
+	}
+	err = c.LoadGitRepo()
+	if errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+	}
+	return c, err
 }
 
 func (m *Manager) Remove(name string) error {
-	err := os.RemoveAll(m.getRepoPath(name))
-	if os.IsNotExist(err) {
-		return fmt.Errorf("repo `%s` does not exist in %s", name, m.rootDir)
-	}
-	return err
-}
-
-func (m *Manager) List() (map[string]*git.Repository, error) {
-	repos := make(map[string]*git.Repository)
-
-	err := filepath.WalkDir(m.rootDir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// find repos directory with depth 1
-		if entry.IsDir() && strings.Count(strings.TrimPrefix(path, m.rootDir), string(os.PathSeparator)) == 1 {
-			name := entry.Name()
-
-			gitRepo, err := git.PlainOpen(path)
-			if err != nil {
-				logrus.Errorf("reading repo `%s`: %v", name, err)
-				return nil
-			}
-			logrus.Debugf("found repo directory: %s", name)
-
-			repos[name] = gitRepo
-		}
-		return nil
-	})
-	return repos, err
-}
-
-// Add download git repo to local
-func (m *Manager) Add(ctx context.Context, name, url string, force bool) error {
-	repoPath := m.getRepoPath(name)
-	repoClient := NewClient(repoPath, NewClientOptions{
-		RemoteName: m.remoteName,
-	})
-
-	// remove git repo if force
-	if force {
-		if err := os.RemoveAll(repoPath); err != nil {
-			return err
-		}
-	}
-
-	// load git repo
-	if err := repoClient.Init(ctx, url); err != nil {
-		if !errors.Is(err, git.ErrRepositoryAlreadyExists) {
-			// need rollback when init failed
-			logrus.Errorf("init repo failed: %v", err)
-			fmt.Print("try to rollback the changes: ")
-			if err := os.RemoveAll(repoPath); err != nil {
-				return err
-			}
-			fmt.Println("success.")
-			return nil
-		}
+	c, err := m.open(name)
+	if err != nil {
 		return err
 	}
+	return c.Remove()
+}
 
-	// TODO: verify teachart
+func (m *Manager) List() ([]*Client, error) {
+	entries, err := os.ReadDir(m.rootDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var repos []*Client
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		c, err := m.open(entry.Name())
+		if errors.Is(err, ErrRepoNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		repos = append(repos, c)
+	}
+	return repos, nil
+}
 
+func (m *Manager) cleanTemps(name string) error {
+	entries, err := os.ReadDir(m.rootDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), ".tmp-"+name+"-")
+		if entry.IsDir() && ok && !strings.Contains(suffix, "-") {
+			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
-func (m *Manager) Checkout(ctx context.Context, name string, authMethod transport.AuthMethod, opts CheckOutOptions) error {
-	repoPath := m.getRepoPath(name)
-	repoClient := NewClient(repoPath, NewClientOptions{
-		RemoteName: m.remoteName,
-	})
+func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (version string, err error) {
+	dest, err := m.client(name)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(m.rootDir, 0755); err != nil {
+		return "", err
+	}
+	if err := m.cleanTemps(name); err != nil {
+		return "", err
+	}
+	_, err = os.Lstat(dest.Path())
+	exists := err == nil
+	if exists && !opts.Force {
+		return "", ErrRepoExists
+	}
+	if !exists && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(m.rootDir, ".tmp-"+name+"-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(tmp))
+		}
+	}()
+	c := NewClient(tmp, NewClientOptions{RemoteName: m.remoteName})
+	if err := c.Init(url); err != nil {
+		return "", err
+	}
+	if err := c.Sync(ctx, opts.Auth); err != nil {
+		return "", err
+	}
+	if err := c.Checkout(ctx, opts.Auth, CheckOutOptions{}); err != nil {
+		return "", err
+	}
+	if err := c.ValidateChart(); err != nil {
+		return "", err
+	}
+	version, err = c.CurrentVersion()
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return version, os.Rename(tmp, dest.Path())
+	}
+	backup := filepath.Join(m.rootDir, ".old-"+filepath.Base(tmp))
+	if err := os.Rename(dest.Path(), backup); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dest.Path()); err != nil {
+		return "", errors.Join(err, os.Rename(backup, dest.Path()))
+	}
+	return version, os.RemoveAll(backup)
+}
 
-	return repoClient.Checkout(ctx, authMethod, opts)
+func (m *Manager) Update(ctx context.Context, name string, auth transport.AuthMethod) (string, error) {
+	c, err := m.open(name)
+	if err != nil {
+		return "", err
+	}
+	if err := c.Sync(ctx, auth); err != nil {
+		return "", err
+	}
+	tag, err := c.GetLatestTag()
+	if errors.Is(err, git.ErrTagNotFound) {
+		return "", nil
+	}
+	return tag, err
+}
+
+func (m *Manager) Checkout(ctx context.Context, name string, auth transport.AuthMethod, opts CheckOutOptions) error {
+	c, err := m.open(name)
+	if err != nil {
+		return err
+	}
+	return c.Checkout(ctx, auth, opts)
 }

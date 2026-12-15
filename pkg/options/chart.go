@@ -6,8 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	"github.com/go-git/go-git/v5/plumbing/transport/http"
-	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
 type ChartOptions struct {
@@ -39,22 +38,8 @@ func NewChartOptions(rootDir string) *ChartOptions {
 	}
 }
 
-// Get returns auth method
 func (c *ChartOptions) GetAuthMethod() (transport.AuthMethod, error) {
-	var auth transport.AuthMethod
-	var err error
-
-	if c.UserName != "" {
-		auth = &http.BasicAuth{
-			Username: c.UserName,
-			Password: c.Password,
-		}
-	}
-
-	if c.PrivateKey != "" {
-		auth, err = ssh.NewPublicKeysFromFile("git", c.PrivateKey, c.Password)
-	}
-	return auth, err
+	return repo.AuthOptions{Username: c.UserName, Password: c.Password, PrivateKeyPath: c.PrivateKey}.AuthMethod()
 }
 
 func (c *ChartOptions) GetChartDir() string {

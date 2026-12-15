@@ -4,13 +4,14 @@ package cmd
 
 import (
 	"context"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
 )
+
+const noRepositories = "no repositories. use `repo add` to add repos"
 
 type repoOptions struct {
 	*options.GlobalOptions
@@ -21,15 +22,15 @@ type repoOptions struct {
 func NewRepoCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
 	opts := &repoOptions{
 		GlobalOptions: globalOptions,
+		manager:       repo.NewManager(globalOptions.GetRepoRootDir(), app.DefaultRemoteName),
 	}
 
 	cmd := &cobra.Command{
-		Use:   "repo add|remove|list",
-		Short: "add, remove, list chart repos.",
+		Use:   "repo add|remove|list|update",
+		Short: "Add, remove, list or update chart repos.",
 		Args:  NoArgs,
-		PersistentPreRunE: func(c *cobra.Command, args []string) error {
-			opts.manager = repo.NewManager(filepath.Join(globalOptions.GetInstallDir(), app.DefaultRepoDir), app.DefaultRemoteName)
-			return opts.manager.Init()
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
 		},
 	}
 
@@ -37,6 +38,7 @@ func NewRepoCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		NewRepoAddCmd(ctx, opts),
 		NewRepoRemoveCmd(ctx, opts),
 		NewRepoListCmd(ctx, opts),
+		NewRepoUpdateCmd(ctx, opts),
 	)
 
 	return cmd

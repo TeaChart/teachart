@@ -27,10 +27,14 @@ func addChartFlags(f *pflag.FlagSet, c *options.ChartOptions) {
 	f.StringVarP(&c.Version, "version", "v", "latest", "specify a version for the chart version to use. default is `latest`")
 	f.StringVar(&c.Commit, "commit", "", "specify a commit to use. if this flag is set, --version/-v will be ignored")
 	f.StringVar(&c.URL, "repo", "", "chart repository url where to locate the requested chart")
+	addAuthFlags(f, c)
+	f.StringVar(&c.Dir, "dir", "", "specify a dir to teachart. will ignore the given chart name")
+}
+
+func addAuthFlags(f *pflag.FlagSet, c *options.ChartOptions) {
 	f.StringVarP(&c.UserName, "username", "u", "", "username for chart repo")
 	f.StringVar(&c.Password, "password", "", "password for chart repo or the privatekey passphrase")
 	f.StringVar(&c.PrivateKey, "private-key", "", "private key for chart repo")
-	f.StringVar(&c.Dir, "dir", "", "specify a dir to teachart. will ignore the given chart name")
 }
 
 func addCreateFlags(f *pflag.FlagSet, c *createOptions) {
