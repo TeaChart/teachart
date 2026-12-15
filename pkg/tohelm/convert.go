@@ -256,6 +256,9 @@ func (b *builder) mergeGroup(group []*unit, names map[string]string) error {
 			}
 		}
 	}
+	if s.Replicas == 0 && count == 1 && first.svc.GetScale() == 0 {
+		return nil
+	}
 	if count != s.Replicas {
 		b.warn(convert.WarningNotice, "StatefulSet %s: ignored replicas=%d, found %d distinct ordinals", s.Name, s.Replicas, count)
 		if previous+1 < s.Replicas {

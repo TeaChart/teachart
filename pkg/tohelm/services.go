@@ -63,6 +63,9 @@ func composePorts(u *unit) ([]xkube.Port, error) {
 }
 
 func (u *unit) containerPort(p xkube.Port) {
+	if u.ext.Container.Ports != nil {
+		return
+	}
 	protocol := p.Protocol
 	if protocol == "" {
 		protocol = "TCP"
@@ -73,6 +76,13 @@ func (u *unit) containerPort(p xkube.Port) {
 		n = int(target)
 	}
 	if named {
+		for _, sidecar := range u.sidecars {
+			for _, port := range sidecar.ext.Container.Ports {
+				if port.Name == name {
+					return
+				}
+			}
+		}
 		for _, exposed := range u.svc.Ports {
 			if exposed.Name == name || len(u.svc.Ports) == 1 {
 				n = int(exposed.Target)
@@ -106,6 +116,14 @@ func (u *unit) containerPort(p xkube.Port) {
 }
 
 func (b *builder) addServices() error {
+	manifestServices := map[string]bool{}
+	for _, m := range b.top.Manifests {
+		if m["kind"] == "Service" {
+			meta, _ := m["metadata"].(object)
+			name, _ := meta["name"].(string)
+			manifestServices[name] = true
+		}
+	}
 	for _, u := range b.workloads {
 		for _, sidecar := range u.sidecars {
 			ports, err := composePorts(sidecar)
@@ -123,7 +141,7 @@ func (b *builder) addServices() error {
 		for _, p := range ports {
 			u.containerPort(p)
 		}
-		if b.top.Services != nil {
+		if b.top.Services != nil || manifestServices[u.name] {
 			continue
 		}
 		if len(ports) == 0 {
@@ -140,6 +158,9 @@ func (b *builder) addServices() error {
 	}
 	assigned := map[string]bool{}
 	for i, s := range b.top.Services {
+		if manifestServices[s.Name] {
+			continue
+		}
 		var selected []*unit
 		for _, key := range s.Selector {
 			u := b.units[key]
@@ -209,8 +230,12 @@ metadata:
   name: %q
 spec:
   {{- $service := (index .Values.services %q).service }}
+  {{- $ports := deepCopy $service.ports }}
+  {{- if not (has $service.type (list "NodePort" "LoadBalancer")) }}
+    {{- range $ports }}{{ $_ := unset . "nodePort" }}{{ end }}
+  {{- end }}
   type: {{ $service.type }}
-  ports: {{- toYaml $service.ports | nindent 4 }}
+  ports: {{- toYaml $ports | nindent 4 }}
 `, s.Name, key)
 	if len(spec) > 0 {
 		out += indent(2, b.yaml(spec))

@@ -189,6 +189,30 @@ func TestConvertCompose(t *testing.T) {
 	assert.FileExists(t, filepath.Join(lastLine(out), "compose.yaml"))
 }
 
+func TestConvertStrictNestedFields(t *testing.T) {
+	const compose = `services:
+  app:
+    image: example/app
+    healthcheck: {test: [CMD, check], start_interval: 1s}
+    configs: [{source: cfg, uid: "1001", gid: "1002"}]
+    secrets: [{source: key, uid: "2001", gid: "2002"}]
+    ports: ["127.0.0.1:8080:80"]
+    volumes: [{type: volume, source: cache, target: /cache, volume: {nocopy: true}}]
+volumes: {cache: {}}
+configs: {cfg: {content: hello}}
+secrets: {key: {file: ./input.yaml}}
+`
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out")
+	file := filepath.Join(dir, "input.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(compose), 0600))
+	_, _, err := runTeachart(t, "convert", file, "-p", "demo", "-o", output, "--strict")
+	for _, field := range []string{"healthcheck.start_interval", "configs[0].uid", "configs[0].gid", "secrets[0].uid", "secrets[0].gid", "ports[0].host_ip", "volumes[0].volume.nocopy"} {
+		require.ErrorContains(t, err, "app: skipped "+field)
+	}
+	require.NoDirExists(t, output)
+}
+
 func TestConvertComposeErrors(t *testing.T) {
 	for msg, body := range map[string]string{
 		"not a Compose file":                      "kind: Pod",

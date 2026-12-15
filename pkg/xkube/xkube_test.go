@@ -31,6 +31,35 @@ func TestStrictService(t *testing.T) {
 	}
 }
 
+func TestEmbeddedObjects(t *testing.T) {
+	port := map[string]any{"port": 9000, "protocol": "SCTP"}
+	_, err := DecodeProject(map[string]any{Key: map[string]any{
+		"manifests": []any{map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"creationTimestamp": nil}}},
+		"services":  []any{map[string]any{"name": "app", "selector": []string{"app"}, "ports": []any{port}}},
+	}})
+	require.NoError(t, err)
+	w, err := DecodeService("app", map[string]any{Key: map[string]any{
+		"ports":         []any{port},
+		"container":     map[string]any{"ports": []any{map[string]any{"containerPort": 9000, "protocol": "SCTP"}}, "env": []any{map[string]any{"name": "KEY", "valueFrom": nil}}},
+		"livenessProbe": map[string]any{"tcpSocket": map[string]any{"port": 9000}, "terminationGracePeriodSeconds": nil},
+		"statefulSet": map[string]any{"name": "app", "serviceName": "app", "ordinal": 0, "replicas": 1,
+			"volumeClaimTemplates": []any{map[string]any{"metadata": map[string]any{"name": "data", "creationTimestamp": nil}, "spec": map[string]any{"storageClassName": nil}}}},
+	}})
+	require.NoError(t, err)
+	require.EqualValues(t, "SCTP", w.Container.Ports[0].Protocol)
+	for field, raw := range map[string]any{
+		"container.command[0]":        map[string]any{"container": map[string]any{"command": []any{nil}}},
+		"container.env[0]":            map[string]any{"container": map[string]any{"env": []any{nil}}},
+		"container.typo":              map[string]any{"container": map[string]any{"typo": 1}},
+		"container.ports[0].protocol": map[string]any{"container": map[string]any{"ports": []any{map[string]any{"containerPort": 80, "protocol": "HTTP"}}}},
+		"livenessProbe":               map[string]any{"livenessProbe": nil},
+		"statefulSet.volumes.data":    map[string]any{"statefulSet": map[string]any{"volumes": map[string]any{"data": nil}}},
+	} {
+		_, err = DecodeService("app", map[string]any{Key: raw})
+		require.ErrorContains(t, err, "services.app.x-kubernetes."+field)
+	}
+}
+
 func TestStrictProjectAndVolume(t *testing.T) {
 	for field, raw := range map[string]any{
 		"manifests": false,

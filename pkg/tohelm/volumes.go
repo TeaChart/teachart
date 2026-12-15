@@ -21,9 +21,40 @@ import (
 )
 
 type podVolumes struct {
-	owner  *unit
-	claims map[string]string
-	list   []object
+	owner     *unit
+	claims    map[string]string
+	reserved  map[string]bool
+	templates map[string]string
+	list      []object
+}
+
+func newPodVolumes(u *unit) *podVolumes {
+	p := &podVolumes{owner: u, claims: map[string]string{}, reserved: map[string]bool{}, templates: map[string]string{}}
+	if s := u.ext.StatefulSet; s != nil {
+		for _, claim := range s.VolumeClaimTemplates {
+			name := claim["metadata"].(object)["name"].(string)
+			p.reserved[name] = true
+			if source := s.Volumes[name]; source != "" {
+				p.templates[source] = name
+				continue
+			}
+			p.templates[fmt.Sprintf("%s-%s-%d", name, s.Name, s.Ordinal)] = name
+			if s.Replicas <= 1 {
+				p.templates[name] = name
+				p.templates[name+"-"+s.Name] = name
+			}
+		}
+	}
+	return p
+}
+
+func (p *podVolumes) allocate(base string) string {
+	name := dns(base)
+	for i := 2; p.reserved[name]; i++ {
+		name = dns(fmt.Sprintf("%s-%d", base, i))
+	}
+	p.reserved[name] = true
+	return name
 }
 
 func slash(s string) string { return strings.ReplaceAll(s, `\`, "/") }
@@ -52,7 +83,8 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 	if other, ok := b.claims[name]; ok && other != source {
 		return "", fmt.Errorf("multiple volumes map to PVC %s", name)
 	}
-	p.claims[source] = name
+	volumeName := p.allocate(name)
+	p.claims[source] = volumeName
 	if _, ok := b.claims[name]; !ok {
 		b.claims[name] = source
 		if len(v.AccessModes) == 0 {
@@ -61,7 +93,11 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 		if v.Size == "" {
 			v.Size = "1Gi"
 		}
-		b.persistence[key] = object{"size": v.Size, "storageClass": v.StorageClassName}
+		storageClass := ""
+		if v.StorageClassName != nil {
+			storageClass = *v.StorageClassName
+		}
+		b.persistence[key] = object{"size": v.Size, "storageClass": storageClass}
 		b.Files[p.owner.file()] += fmt.Sprintf(`---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -69,16 +105,16 @@ metadata:
   name: %q
 spec:
 %s  {{- $volume := index .Values.persistence %q }}
-  {{- with $volume.storageClass }}
-  storageClassName: {{ . | quote }}
+  {{- if or $volume.storageClass %t }}
+  storageClassName: {{ $volume.storageClass | quote }}
   {{- end }}
   resources:
     requests:
       storage: {{ $volume.size | quote }}
-`, name, indent(2, b.yaml(object{"accessModes": v.AccessModes})), key)
+`, name, indent(2, b.yaml(object{"accessModes": v.AccessModes})), key, v.StorageClassName != nil)
 	}
-	p.list = append(p.list, object{"name": name, "persistentVolumeClaim": object{"claimName": name}})
-	return name, nil
+	p.list = append(p.list, object{"name": volumeName, "persistentVolumeClaim": object{"claimName": name}})
+	return volumeName, nil
 }
 
 const maxFile = 1 << 20
@@ -107,7 +143,7 @@ func fileMode(name string, mode *types.FileMode) int {
 }
 
 func (p *podVolumes) nextName() string {
-	return dns(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
+	return p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
 }
 
 func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, dir, secret bool, mode *types.FileMode) error {
@@ -147,7 +183,11 @@ func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, di
 	b.Files[p.owner.file()] += "---\n" + b.yaml(obj)
 	mount["name"] = name
 	mount["readOnly"] = true
-	p.list = append(p.list, object{"name": name, field: object{ref: name, "items": items}})
+	projection := object{ref: name, "items": items}
+	if mode != nil {
+		projection["defaultMode"] = int(*mode)
+	}
+	p.list = append(p.list, object{"name": name, field: projection})
 	return nil
 }
 
@@ -204,6 +244,20 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 	return err
 }
 
+func fileTarget(source, target string, secret bool) string {
+	if target == "" {
+		target = source
+	}
+	target = slash(target)
+	if path.IsAbs(target) {
+		return target
+	}
+	if secret {
+		return path.Join("/run/secrets", target)
+	}
+	return "/" + target
+}
+
 func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 	var mounts []object
 	excluded := map[string]bool{}
@@ -241,18 +295,9 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			if v.Volume != nil && v.Volume.Subpath != "" {
 				mount["subPath"] = slash(v.Volume.Subpath)
 			}
-			if s := p.owner.ext.StatefulSet; s != nil {
-				for _, claim := range s.VolumeClaimTemplates {
-					meta := claim["metadata"].(object)
-					name := meta["name"].(string)
-					if v.Source == fmt.Sprintf("%s-%s-%d", name, s.Name, s.Ordinal) ||
-						s.Replicas == 1 && (v.Source == name || v.Source == name+"-"+s.Name) {
-						mount["name"] = name
-						break
-					}
-				}
-			}
-			if mount["name"] == nil {
+			if template := p.templates[v.Source]; template != "" {
+				mount["name"] = template
+			} else {
 				name, err := b.claim(p, v.Source, "volume:"+v.Source, b.volumes[v.Source])
 				if err != nil {
 					return nil, err
@@ -266,17 +311,7 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 		mounts = append(mounts, mount)
 	}
 	addFile := func(ref types.FileReferenceConfig, cfg types.FileObjectConfig, secret bool) error {
-		target := slash(ref.Target)
-		if target == "" {
-			target = ref.Source
-		}
-		if !path.IsAbs(target) {
-			if secret {
-				target = path.Join("/run/secrets", target)
-			} else {
-				target = "/" + target
-			}
-		}
+		target := fileTarget(ref.Source, ref.Target, secret)
 		if skip(target) {
 			return nil
 		}

@@ -1,0 +1,202 @@
+// Copyright © 2024 TeaChart Authors
+
+package tohelm
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/stretchr/testify/require"
+	"github.com/yp05327/teachart/pkg/convert"
+	"github.com/yp05327/teachart/pkg/xkube"
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+)
+
+func produce(t *testing.T, manifest string) *types.Project {
+	t.Helper()
+	r, err := convert.Convert([]convert.Input{{Name: "ha.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns"})
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, r.Write(dir))
+	opts, err := cli.NewProjectOptions([]string{filepath.Join(dir, "compose.yaml")})
+	require.NoError(t, err)
+	p, err := opts.LoadProject(t.Context())
+	require.NoError(t, err)
+	return p
+}
+
+func haProject(t *testing.T) *types.Project {
+	t.Helper()
+	data, err := os.ReadFile("testdata/ha.yaml")
+	require.NoError(t, err)
+	return produce(t, string(data))
+}
+
+func TestRoundTripIdentity(t *testing.T) {
+	p := haProject(t)
+	svc := p.Services["db-0"]
+	require.Equal(t, "db-0.svc", *svc.Environment["ADDRESS"])
+	require.Equal(t, "compose-ns", *svc.Environment["NS"])
+	ip := *svc.Environment["IP"]
+	require.NotEmpty(t, ip)
+	region := "west"
+	svc.Environment["REGION"] = &region
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.NotContains(t, r.Files["values.yaml"], ip)
+	docs := render(t, r, "services.db-0.env.PLAIN=changed", "services.db-0.env.USER=override", "services.db-0.env.EXTRA=added")
+	for _, literal := range []string{ip, "compose-ns", "db-0.svc"} {
+		require.NotContains(t, docs["StatefulSet/db"], literal)
+	}
+	sts := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec
+	require.EqualValues(t, 3, *sts.Replicas)
+	c := sts.Template.Spec.Containers[0]
+	require.Equal(t, []string{"start", "$(MY_POD_NAME)"}, c.Command)
+	require.Equal(t, []string{"--host=$(ADDRESS)", "--ip=$(IP)"}, c.Args)
+	names := []string{}
+	for _, e := range c.Env {
+		names = append(names, e.Name)
+	}
+	require.Equal(t, []string{"MY_POD_NAME", "NS", "IP", "ADDRESS", "REGION", "USER", "CPU", "PLAIN", "MEMORY", "EXTRA"}, names)
+	require.Equal(t, 1, strings.Count(docs["StatefulSet/db"], "divisor:"))
+	for i, field := range []string{"metadata.name", "metadata.namespace", "status.podIP"} {
+		require.Equal(t, field, c.Env[i].ValueFrom.FieldRef.FieldPath)
+	}
+	require.Equal(t, "$(MY_POD_NAME).svc", c.Env[3].Value)
+	require.Equal(t, core.EnvVar{Name: "REGION", Value: "west"}, c.Env[4])
+	require.Equal(t, core.EnvVar{Name: "USER", Value: "override"}, c.Env[5])
+	require.Equal(t, "limits.cpu", c.Env[6].ValueFrom.ResourceFieldRef.Resource)
+	require.Equal(t, "1m", c.Env[6].ValueFrom.ResourceFieldRef.Divisor.String())
+	require.Equal(t, "changed", c.Env[7].Value)
+	require.Len(t, c.Ports, 2)
+	ports := map[string]int32{}
+	for _, port := range c.Ports {
+		ports[port.Name] = port.ContainerPort
+	}
+	service := decode[core.Service](t, docs, "Service/peers")
+	require.EqualValues(t, 5433, service.Spec.Ports[0].Port)
+	require.EqualValues(t, 5432, ports[service.Spec.Ports[0].TargetPort.StrVal])
+	require.EqualValues(t, 5432, ports[c.ReadinessProbe.TCPSocket.Port.StrVal])
+	require.EqualValues(t, 9090, ports[c.LivenessProbe.HTTPGet.Port.StrVal])
+}
+
+func TestRoundTripUnmatchedService(t *testing.T) {
+	p := haProject(t)
+	ext := p.Extensions[xkube.Key].(map[string]any)
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			services := ext["services"].([]any)
+			ext["services"] = append(services, object{"name": "orphan", "selector": []string{}, "ports": []object{{"port": 80}}})
+		}
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		docs := render(t, r)
+		orphan := decode[core.Service](t, docs, "Service/orphan")
+		require.Equal(t, "original", orphan.Annotations["keep"])
+		require.Equal(t, "missing", orphan.Spec.Selector["app"])
+	}
+}
+
+func TestRoundTripFileModes(t *testing.T) {
+	r, err := Convert(haProject(t), "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	pod := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec.Template.Spec
+	modes := map[string]int32{}
+	for _, v := range pod.Volumes {
+		if cfg := v.ConfigMap; cfg != nil {
+			require.NotNil(t, cfg.DefaultMode)
+			require.Equal(t, *cfg.DefaultMode, *cfg.Items[0].Mode)
+			modes["config"] = *cfg.DefaultMode
+			require.Equal(t, "east", decode[core.ConfigMap](t, docs, "ConfigMap/"+cfg.Name).Data[cfg.Items[0].Key])
+		}
+		if sec := v.Secret; sec != nil {
+			require.NotNil(t, sec.DefaultMode)
+			require.Equal(t, *sec.DefaultMode, *sec.Items[0].Mode)
+			modes["secret"] = *sec.DefaultMode
+			require.Equal(t, "example", string(decode[core.Secret](t, docs, "Secret/"+sec.SecretName).Data[sec.Items[0].Key]))
+		}
+	}
+	require.Equal(t, map[string]int32{"config": 0011, "secret": 0}, modes)
+}
+
+func TestServiceTypeOverrides(t *testing.T) {
+	r := fixture(t, "compose.yaml")
+	for _, kind := range []string{"ClusterIP", "LoadBalancer", "NodePort"} {
+		docs := render(t, r, "services.web.service.type="+kind)
+		s := decode[core.Service](t, docs, "Service/web")
+		require.EqualValues(t, kind, s.Spec.Type)
+		if kind == "ClusterIP" {
+			require.NotContains(t, docs["Service/web"], "nodePort:")
+		} else {
+			require.EqualValues(t, 30080, s.Spec.Ports[0].NodePort)
+		}
+	}
+}
+
+func TestClaimNamesAndStorageClass(t *testing.T) {
+	var svc types.ServiceConfig
+	svc.Image = "example/app"
+	svc.Volumes = []types.ServiceVolumeConfig{
+		{Type: "volume", Source: "custom-name", Target: "/template"},
+		{Type: "volume", Source: "data", Target: "/external"},
+		{Type: "volume", Source: "app-file-4", Target: "/cache"},
+		{Type: "volume", Source: "fast", Target: "/fast"},
+	}
+	svc.Extensions = types.Extensions{xkube.Key: object{
+		"files": object{"/extra": "extra"},
+		"statefulSet": object{"name": "app", "serviceName": "app", "ordinal": 0, "replicas": 1,
+			"volumes":              object{"data": "custom-name"},
+			"volumeClaimTemplates": []object{{"metadata": object{"name": "data"}, "spec": object{"accessModes": []string{"ReadWriteOnce"}}}},
+		},
+	}}
+	p := &types.Project{Name: "demo", Services: types.Services{"app": svc}, Volumes: types.Volumes{
+		"custom-name": {}, "data": {},
+		"app-file-4": {Extensions: types.Extensions{xkube.Key: object{"storageClassName": ""}}},
+		"fast":       {Extensions: types.Extensions{xkube.Key: object{"storageClassName": "ssd"}}},
+	}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	require.NotContains(t, docs, "PersistentVolumeClaim/custom-name")
+	require.Nil(t, decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/data").Spec.StorageClassName)
+	empty := decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/app-file-4").Spec.StorageClassName
+	require.NotNil(t, empty)
+	require.Empty(t, *empty)
+	require.Equal(t, "ssd", *decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/fast").Spec.StorageClassName)
+	pod := decode[apps.StatefulSet](t, docs, "StatefulSet/app").Spec.Template.Spec
+	volumes := map[string]core.Volume{"data": {}}
+	for _, v := range pod.Volumes {
+		require.NotContains(t, volumes, v.Name)
+		volumes[v.Name] = v
+	}
+	mounts := map[string]string{}
+	for _, m := range pod.Containers[0].VolumeMounts {
+		mounts[m.MountPath] = m.Name
+	}
+	require.Equal(t, "data", mounts["/template"])
+	require.Equal(t, "data", volumes[mounts["/external"]].PersistentVolumeClaim.ClaimName)
+	require.Equal(t, "app-file-4", volumes[mounts["/cache"]].PersistentVolumeClaim.ClaimName)
+	require.NotNil(t, volumes[mounts["/extra"]].ConfigMap)
+}
+
+func TestRoundTripZeroScale(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: idle}
+spec:
+  serviceName: idle
+  replicas: 0
+  template:
+    spec:
+      containers: [{name: app, image: example/app}]
+`)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Zero(t, *decode[apps.StatefulSet](t, render(t, r), "StatefulSet/idle").Spec.Replicas)
+}

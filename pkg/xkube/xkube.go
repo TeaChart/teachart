@@ -37,7 +37,16 @@ type Port struct {
 	Protocol   string `json:"protocol,omitempty"`
 }
 
+type Container struct {
+	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
+	Env     []map[string]any       `json:"env,omitempty"`
+	Command []string               `json:"command,omitempty"`
+	Args    []string               `json:"args,omitempty"`
+	Ports   []corev1.ContainerPort `json:"ports,omitempty"`
+}
+
 type Workload struct {
+	Container          Container         `json:"container,omitempty"`
 	ServiceAccountName string            `json:"serviceAccountName,omitempty"`
 	Environment        map[string]string `json:"environment,omitempty"`
 	ExcludeVolumes     []string          `json:"excludeVolumes,omitempty"`
@@ -50,18 +59,19 @@ type Workload struct {
 }
 
 type StatefulSet struct {
-	Name                 string           `json:"name"`
-	Ordinal              int              `json:"ordinal"`
-	ServiceName          string           `json:"serviceName"`
-	Replicas             int              `json:"replicas"`
-	PodManagementPolicy  string           `json:"podManagementPolicy,omitempty"`
-	VolumeClaimTemplates []map[string]any `json:"volumeClaimTemplates,omitempty"`
+	Name                 string            `json:"name"`
+	Ordinal              int               `json:"ordinal"`
+	ServiceName          string            `json:"serviceName"`
+	Replicas             int               `json:"replicas"`
+	PodManagementPolicy  string            `json:"podManagementPolicy,omitempty"`
+	VolumeClaimTemplates []map[string]any  `json:"volumeClaimTemplates,omitempty"`
+	Volumes              map[string]string `json:"volumes,omitempty"`
 }
 
 type Volume struct {
 	AccessModes      []string `json:"accessModes,omitempty"`
 	Size             string   `json:"size,omitempty"`
-	StorageClassName string   `json:"storageClassName,omitempty"`
+	StorageClassName *string  `json:"storageClassName,omitempty"`
 }
 
 func typePath(path string, raw any, field string) string {
@@ -82,22 +92,32 @@ func typePath(path string, raw any, field string) string {
 	return path
 }
 
-func rejectNull(path string, raw any) error {
+func rejectNull(path, schema string, raw any) error {
 	switch v := raw.(type) {
 	case nil:
 		return fmt.Errorf("%s: unexpected null", path)
 	case map[string]any:
 		for k, item := range v {
-			if path == Key && k == "manifests" && item != nil {
-				continue
+			child := schema + "." + k
+			switch child {
+			case ".livenessProbe", ".readinessProbe", ".startupProbe":
+				if item != nil {
+					continue
+				}
 			}
-			if err := rejectNull(path+"."+k, item); err != nil {
+			if err := rejectNull(path+"."+k, child, item); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for i, item := range v {
-			if err := rejectNull(fmt.Sprintf("%s[%d]", path, i), item); err != nil {
+			switch schema {
+			case ".manifests", ".statefulSet.volumeClaimTemplates", ".container.env", ".container.ports":
+				if item != nil {
+					continue
+				}
+			}
+			if err := rejectNull(fmt.Sprintf("%s[%d]", path, i), schema+"[]", item); err != nil {
 				return err
 			}
 		}
@@ -137,7 +157,7 @@ func decode(path string, ext map[string]any, dst any) error {
 	if err := kjson.UnmarshalCaseSensitivePreserveInts(data, &obj); err != nil || obj == nil {
 		return fmt.Errorf("%s: expected object", path)
 	}
-	if err := rejectNull(path, obj); err != nil {
+	if err := rejectNull(path, "", obj); err != nil {
 		return err
 	}
 	if _, ok := dst.(*Workload); ok {
@@ -169,8 +189,8 @@ func validatePorts(path string, ports []Port) error {
 		if p.Port < 1 || p.Port > 65535 {
 			return fmt.Errorf("%s.port: expected port number", field)
 		}
-		if p.Protocol != "" && p.Protocol != "TCP" && p.Protocol != "UDP" {
-			return fmt.Errorf("%s.protocol: expected TCP or UDP", field)
+		if !validProtocol(p.Protocol) {
+			return fmt.Errorf("%s.protocol: expected TCP, UDP or SCTP", field)
 		}
 		switch v := p.TargetPort.(type) {
 		case nil:
@@ -188,6 +208,8 @@ func validatePorts(path string, ports []Port) error {
 	}
 	return nil
 }
+
+func validProtocol(p string) bool { return p == "" || p == "TCP" || p == "UDP" || p == "SCTP" }
 
 func DecodeProject(ext map[string]any) (Project, error) {
 	var p Project
@@ -229,6 +251,24 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 	path := "services." + name + "." + Key
 	if err := decode(path, ext, &w); err != nil {
 		return w, err
+	}
+	for i, raw := range w.Container.Env {
+		field := fmt.Sprintf("%s.container.env[%d]", path, i)
+		var e corev1.EnvVar
+		if err := strict(field, raw, &e); err != nil {
+			return w, err
+		}
+		if e.Name == "" {
+			return w, fmt.Errorf("%s.name: required", field)
+		}
+	}
+	for i, p := range w.Container.Ports {
+		if p.ContainerPort < 1 || p.ContainerPort > 65535 {
+			return w, fmt.Errorf("%s.container.ports[%d].containerPort: expected port number", path, i)
+		}
+		if !validProtocol(string(p.Protocol)) {
+			return w, fmt.Errorf("%s.container.ports[%d].protocol: expected TCP, UDP or SCTP", path, i)
+		}
 	}
 	if s := w.StatefulSet; s != nil {
 		if s.Name == "" || s.ServiceName == "" || s.Ordinal < 0 || s.Replicas < 0 {

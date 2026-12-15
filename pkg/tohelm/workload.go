@@ -46,8 +46,8 @@ func (b *builder) checkFields(u *unit, prefix string, fields object) {
 		field := prefix + key
 		switch field {
 		case "image", "pull_policy", "restart", "scale", "entrypoint", "command", "environment", "env_file",
-			"working_dir", "user", "privileged", "cap_add", "cap_drop", "ports", "expose", "healthcheck",
-			"volumes", "configs", "secrets", "depends_on", "read_only", "deploy.replicas",
+			"working_dir", "user", "privileged", "cap_add", "cap_drop", "expose", "read_only", "deploy.replicas",
+			"healthcheck.test", "healthcheck.timeout", "healthcheck.interval", "healthcheck.retries", "healthcheck.start_period", "healthcheck.disable",
 			"deploy.resources.limits.cpus", "deploy.resources.limits.memory",
 			"deploy.resources.reservations.cpus", "deploy.resources.reservations.memory":
 			continue
@@ -55,13 +55,67 @@ func (b *builder) checkFields(u *unit, prefix string, fields object) {
 			if conf, ok := u.svc.Networks["default"]; ok && len(u.svc.Networks) == 1 && conf == nil {
 				continue
 			}
-		case "deploy", "deploy.resources", "deploy.resources.limits", "deploy.resources.reservations":
+		case "healthcheck", "deploy", "deploy.resources", "deploy.resources.limits", "deploy.resources.reservations":
 			nested, _ := fields[key].(object)
 			b.checkFields(u, field+".", nested)
+			continue
+		case "configs", "secrets", "ports", "volumes":
+			list, _ := fields[key].([]any)
+			for i, item := range list {
+				entry, _ := item.(object)
+				if field != "ports" {
+					target, _ := entry["target"].(string)
+					if field != "volumes" {
+						source, _ := entry["source"].(string)
+						target = fileTarget(source, target, field == "secrets")
+					}
+					if slices.ContainsFunc(u.ext.ExcludeVolumes, func(v string) bool { return slash(v) == slash(target) }) {
+						continue
+					}
+				}
+				b.checkReference(u, field, fmt.Sprintf("%s[%d]", field, i), entry)
+			}
+			continue
+		case "depends_on":
+			for _, name := range slices.Sorted(maps.Keys(u.svc.DependsOn)) {
+				dep := u.svc.DependsOn[name]
+				if dep.Restart {
+					b.warn(convert.WarningSkip, "%s: skipped depends_on.%s.restart", u.key, name)
+				}
+				if !dep.Required {
+					b.warn(convert.WarningSkip, "%s: skipped depends_on.%s.required", u.key, name)
+				}
+			}
 			continue
 		}
 		b.warn(convert.WarningSkip, "%s: skipped %s", u.key, field)
 	}
+}
+
+func (b *builder) checkReference(u *unit, kind, path string, entry object) {
+	for _, key := range slices.Sorted(maps.Keys(entry)) {
+		switch kind + "." + key {
+		case "configs.source", "configs.target", "configs.mode", "secrets.source", "secrets.target", "secrets.mode",
+			"ports.target", "ports.published", "ports.name", "ports.protocol",
+			"volumes.type", "volumes.source", "volumes.target", "volumes.read_only", "volume.subpath":
+			continue
+		case "ports.mode":
+			if entry[key] == "ingress" {
+				continue
+			}
+		case "volumes.bind", "volumes.volume":
+			nested, _ := entry[key].(object)
+			b.checkReference(u, key, path+"."+key, nested)
+			continue
+		}
+		b.warn(convert.WarningSkip, "%s: skipped %s.%s", u.key, path, key)
+	}
+}
+
+func dynamicEnv(e object) bool {
+	value, _ := e["value"].(string)
+	from, _ := e["valueFrom"].(object)
+	return strings.Contains(value, "$(") || from["fieldRef"] != nil || from["resourceFieldRef"] != nil
 }
 
 func serviceValues(u *unit) object {
@@ -84,6 +138,14 @@ func serviceValues(u *unit) object {
 		}
 	}
 	maps.Copy(env, u.ext.Environment)
+	for _, e := range u.ext.Container.Env {
+		name := e["name"].(string)
+		if dynamicEnv(e) {
+			delete(env, name)
+		} else if _, ok := env[name]; !ok && e["valueFrom"] == nil {
+			env[name], _ = e["value"].(string)
+		}
+	}
 	replicas := svc.GetScale()
 	if s := u.ext.StatefulSet; s != nil {
 		replicas = s.Replicas
@@ -180,13 +242,43 @@ func (b *builder) probes(u *unit, c object) {
 	}
 }
 
+// Kubernetes expands references in declaration order. Keep additional values
+// after the original entries so overrides don't reorder their dependencies.
+func (b *builder) environment(u *unit) string {
+	var entries, keys strings.Builder
+	for _, e := range u.ext.Container.Env {
+		name := e["name"].(string)
+		fmt.Fprintf(&keys, " %q", name)
+		if dynamicEnv(e) {
+			entries.WriteString(indent(2, b.yaml([]object{e})))
+			continue
+		}
+		fmt.Fprintf(&entries, `  {{- if hasKey $v.env %q }}
+  - name: {{ %q | quote }}
+    value: {{ index $v.env %q | quote }}
+  {{- end }}
+`, name, name, name)
+	}
+	return fmt.Sprintf(`{{- if or $v.env %t }}
+env:
+%s  {{- range $name, $value := omit $v.env%s }}
+  - name: {{ $name | quote }}
+    value: {{ $value | quote }}
+  {{- end }}
+{{- end }}`, entries.Len() > 0, entries.String(), keys.String())
+}
+
 func (b *builder) container(u *unit) {
 	c := object{"name": u.name}
 	s := u.svc
-	if len(s.Entrypoint) > 0 {
+	if u.ext.Container.Command != nil {
+		c["command"] = u.ext.Container.Command
+	} else if len(s.Entrypoint) > 0 {
 		c["command"] = []string(s.Entrypoint)
 	}
-	if len(s.Command) > 0 {
+	if u.ext.Container.Args != nil {
+		c["args"] = u.ext.Container.Args
+	} else if len(s.Command) > 0 {
 		c["args"] = []string(s.Command)
 	}
 	if s.WorkingDir != "" {
@@ -195,7 +287,9 @@ func (b *builder) container(u *unit) {
 	if sec := b.security(u); len(sec) > 0 {
 		c["securityContext"] = sec
 	}
-	if len(u.ports) > 0 {
+	if u.ext.Container.Ports != nil {
+		c["ports"] = u.ext.Container.Ports
+	} else if len(u.ports) > 0 {
 		c["ports"] = u.ports
 	}
 	if u.used == 0 {
@@ -208,19 +302,13 @@ func (b *builder) container(u *unit) {
 %simage: {{ $image | quote }}
 imagePullPolicy: {{ $v.image.pullPolicy }}
 resources: {{- toYaml $v.resources | nindent 2 }}
-{{- with $v.env }}
-env:
-  {{- range $name, $value := . }}
-  - name: {{ $name | quote }}
-    value: {{ $value | quote }}
-  {{- end }}
+%s
 {{- end }}
-{{- end }}
-`, u.name, u.key, b.yaml(c))
+`, u.name, u.key, b.yaml(c), b.environment(u))
 }
 
 func (b *builder) workload(u *unit) error {
-	pod := &podVolumes{owner: u, claims: map[string]string{}}
+	pod := newPodVolumes(u)
 	var containers strings.Builder
 	for i, c := range slices.Concat(u.init, []*unit{u}, u.sidecars) {
 		if c == u {
