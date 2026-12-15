@@ -46,8 +46,8 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 			return err
 		}
 		hash = ref.Hash()
-		if name.IsBranch() {
-			checkout.Branch = name
+		if name == c.remoteMain() {
+			checkout.Branch = plumbing.NewBranchReferenceName("main")
 		} else {
 			commit, err := c.tagCommit(hash)
 			if err != nil {
@@ -64,6 +64,8 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	}
 	if checkout.Branch == "" {
 		checkout.Hash = hash
+	} else if err := c.gitRepo.Storer.SetReference(plumbing.NewHashReference(checkout.Branch, hash)); err != nil {
+		return err
 	}
 	return worktree.Checkout(checkout)
 }
@@ -117,12 +119,9 @@ func (c *Client) defaultVersion() (plumbing.ReferenceName, error) {
 	if !errors.Is(err, git.ErrTagNotFound) {
 		return plumbing.NewTagReferenceName(tag), err
 	}
-	main, err := c.gitRepo.Reference(c.remoteMain(), true)
-	if err != nil {
-		return "", err
-	}
-	branch := plumbing.NewBranchReferenceName("main")
-	return branch, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(branch, main.Hash()))
+	main := c.remoteMain()
+	_, err = c.gitRepo.Reference(main, true)
+	return main, err
 }
 
 var commitPattern = regexp.MustCompile(`^[a-fA-F0-9]{1,40}$`)

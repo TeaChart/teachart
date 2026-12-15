@@ -139,13 +139,9 @@ func (c *Client) fetchCommit(ctx context.Context, auth transport.AuthMethod, deb
 	if !shouldFetchHistory(ctx, err) {
 		return err
 	}
-	const main = "+refs/heads/main:refs/teachart/lookup/heads/main"
+	const heads = "+refs/heads/*:refs/teachart/lookup/heads/*"
 	const tags = "+refs/tags/*:refs/teachart/lookup/tags/*"
-	err = fetchRefs(ctx, lookup, auth, debug, 0, main, tags)
-	if errors.Is(err, git.NoMatchingRefSpecError{}) {
-		err = fetchRefs(ctx, lookup, auth, debug, 0, tags)
-	}
-	return err
+	return fetchRefs(ctx, lookup, auth, debug, 0, heads, tags)
 }
 
 func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {

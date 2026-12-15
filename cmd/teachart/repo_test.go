@@ -378,6 +378,21 @@ func testRepoCommitFallback(t *testing.T, tipOnly bool) {
 	require.Equal(t, "name: tip", f.chart("demo"))
 }
 
+func TestRepoCommitInOtherBranch(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.git("config", "--unset", "uploadpack.allowReachableSHA1InWant")
+	f.commit("name: base")
+	f.success("add", "demo", f.url)
+	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	refs := f.git("-C", local, "for-each-ref")
+	f.git("checkout", "-b", "feature/demo")
+	id := f.commit("name: historical")
+	f.commit("name: tip")
+	require.NoError(t, f.checkout("demo", "", id))
+	require.Equal(t, "name: historical", f.chart("demo"))
+	require.Equal(t, refs, f.git("-C", local, "for-each-ref"))
+}
+
 func TestRepoCommitInTagHistory(t *testing.T) {
 	for _, branch := range []string{"main", "master"} {
 		t.Run(branch, func(t *testing.T) {
@@ -406,7 +421,7 @@ func TestRepoCommitMissingTree(t *testing.T) {
 	for _, mode := range []string{"commit", "tag", "latest", "main"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRepoFixture(t, "main")
-			f.commit("name: initial")
+			initial := f.commit("name: initial")
 			f.success("add", "demo", f.url)
 			id := f.commit("name: recovered")
 			local := filepath.Join(f.global.GetRepoRootDir(), "demo")
@@ -422,6 +437,11 @@ func TestRepoCommitMissingTree(t *testing.T) {
 				commit = id[:7]
 			case "main":
 				f.git("-C", local, "update-ref", "refs/remotes/origin/main", id)
+				f.git("-C", local, "remote", "set-url", "origin", f.url+"/missing")
+				require.ErrorContains(t, f.checkout("demo", version, commit), "cannot find commit "+id)
+				require.Equal(t, initial, f.git("-C", local, "rev-parse", "HEAD"))
+				require.Equal(t, "name: initial", f.chart("demo"))
+				f.git("-C", local, "remote", "set-url", "origin", f.url)
 			case "tag", "latest":
 				f.git("tag", "v1")
 				f.git("-C", local, "update-ref", "refs/tags/v1", id)
