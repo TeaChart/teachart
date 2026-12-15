@@ -513,8 +513,8 @@ volumes:
 				workloadManifest("apps/v1", "StatefulSet", "b", "serviceName: b\nvolumeClaimTemplates:\n- metadata: {name: data}", "containers:\n- {name: c, image: i, volumeMounts: [{name: data, mountPath: /d}]}")),
 			want: `
 volumes:
-  data: {}
-  data-b: {}
+  data: {x-kubernetes: {}}
+  data-b: {x-kubernetes: {}}
 `,
 		},
 	})

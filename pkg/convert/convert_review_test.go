@@ -53,13 +53,17 @@ services:
 	})
 }
 
-func TestConvertPublishedPortOfReplicatedServiceConflicts(t *testing.T) {
+func TestConvertPublishedPortOfReplicatedService(t *testing.T) {
 	manifest := joinDocs(
 		workloadManifest("apps/v1", "Deployment", "web", "replicas: 3", "containers:\n- {name: web, image: nginx, ports: [{containerPort: 80}]}"),
 		serviceManifest("web", "selector: {app: web}\ntype: NodePort\nports: [{port: 80, nodePort: 30080}]"),
 	)
 	result := convertManifest(t, manifest)
-	assert.Contains(t, warningStrings(result.Warnings), "conflict: host port 30080/tcp of service web cannot be bound by its 3 replicas")
+	assert.Equal(t, []string{"notice: service web uses random host ports for its replicas. Run docker compose port --index <n> web 80 to find the host port"}, warningStrings(result.Warnings))
+	ports := result.Project.Services["web"].Ports
+	require.Len(t, ports, 1)
+	assert.Empty(t, ports[0].Published)
+	assert.Equal(t, uint32(80), ports[0].Target)
 }
 
 func TestConvertExecProbeUsesKubernetesDefaults(t *testing.T) {

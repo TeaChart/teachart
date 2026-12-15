@@ -139,7 +139,11 @@ func escapeDollars(node *yaml.Node) {
 	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
 		node.Value = strings.ReplaceAll(node.Value, "$", "$$")
 	}
-	for _, child := range node.Content {
+	for i, child := range node.Content {
+		// Compose interpolates values only. CRD schemas can contain literal keys such as $ref.
+		if node.Kind == yaml.MappingNode && i%2 == 0 {
+			continue
+		}
 		escapeDollars(child)
 	}
 }

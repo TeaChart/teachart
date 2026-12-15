@@ -4,12 +4,14 @@ package convert
 
 import (
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/distribution/reference"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -23,13 +25,81 @@ const (
 	defaultProbeFailureThreshold = 3
 )
 
-func (c *converter) convertWorkloads() error {
-	for _, w := range c.workloads {
-		if err := c.convertWorkload(w); err != nil {
-			return err
+const podSubnet = "10.213.0.0/16"
+
+func needsPodIP(pod corev1.PodSpec) bool {
+	for _, ctr := range pod.Containers {
+		for _, env := range ctr.Env {
+			if src := env.ValueFrom; src != nil && src.FieldRef != nil && src.FieldRef.FieldPath == "status.podIP" {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+func (c *converter) convertWorkloads() error {
+	workloads := c.workloads
+	c.workloads = nil
+	for _, w := range workloads {
+		count := 1
+		if w.replicas != nil && *w.replicas > 1 && (w.stateful != nil || needsPodIP(w.pod)) {
+			count = int(*w.replicas)
+		}
+		if w.stateful != nil && count > 10 {
+			c.warn(WarningNotice, "StatefulSet %s will start all %d replicas in Compose, which may use substantial CPU and memory", w.name, count)
+		}
+		var previous *workload
+		for i := range count {
+			pod := *w
+			if count > 1 {
+				pod.split = true
+				pod.ordinal = i
+				pod.name = fmt.Sprintf("%s-%d", w.name, i)
+				pod.replicas = new(int32(1))
+			}
+			if err := c.convertWorkload(&pod); err != nil {
+				return err
+			}
+			if previous != nil && w.stateful != nil && w.stateful.Spec.PodManagementPolicy != appsv1.ParallelPodManagement {
+				c.orderPods(&pod, previous)
+			}
+			c.workloads = append(c.workloads, &pod)
+			previous = &pod
+		}
+	}
+	return c.assignPodIPs()
+}
+
+func (c *converter) assignPodIPs() error {
+	// Allocate from the high end to leave room for Docker's dynamic addresses.
+	ip := netip.MustParseAddr("10.213.255.254")
+	gateway := netip.MustParsePrefix(podSubnet).Addr().Next()
+	for _, name := range sortedKeys(c.podIPs) {
+		if ip.Compare(gateway) <= 0 {
+			return fmt.Errorf("no free pod IP addresses in %s", podSubnet)
+		}
+		*c.podIPs[name] = ip.String()
+		serviceNetwork(c.services[name]).Ipv4Address = *c.podIPs[name]
+		ip = ip.Prev()
+	}
 	return nil
+}
+
+func (c *converter) orderPods(pod, previous *workload) {
+	for _, name := range pod.allServices {
+		svc := c.services[name]
+		if svc.DependsOn == nil {
+			svc.DependsOn = types.DependsOnConfig{}
+		}
+		for _, dependency := range previous.mainServices {
+			condition := "service_started"
+			if c.services[dependency].HealthCheck != nil {
+				condition = "service_healthy"
+			}
+			svc.DependsOn[dependency] = types.ServiceDependency{Condition: condition, Required: true}
+		}
+	}
 }
 
 type serviceName struct {
@@ -73,13 +143,18 @@ func (c *converter) convertWorkload(w *workload) error {
 		c.warn(WarningNotice, "%s %s has the same name as another workload; its service is named %s", w.kind, w.name, renamed)
 	}
 
-	if w.kind == "StatefulSet" && w.replicas != nil && *w.replicas > 1 {
-		c.warn(WarningNotice, "StatefulSet %s has %d replicas; only 1 replica is started", w.name, *w.replicas)
-		one := int32(1)
-		w.replicas = &one
-	}
-
 	mounts := countVolumeMounts(w.pod)
+	if w.stateful != nil {
+		w.claimVolumes = map[string]string{}
+		for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
+			if !w.split && mounts[claim.Name] == 0 {
+				continue
+			}
+			name := c.claimTemplateVolume(w, claim.Name)
+			w.claimVolumes[claim.Name] = name
+			c.volumes[name] = claimVolume(claim.Spec)
+		}
+	}
 	var initServices []string
 	for _, n := range names {
 		svc, err := c.buildService(w, n, mounts)
@@ -94,6 +169,12 @@ func (c *converter) convertWorkload(w *workload) error {
 			}
 			initServices = append(initServices, n.name)
 		default:
+			if w.split && w.stateful != nil {
+				svc.Hostname = w.name
+				if headless := w.stateful.Spec.ServiceName; headless != "" {
+					addAliases(svc, w.name+"."+headless, w.namespace)
+				}
+			}
 			svc.Restart = restartPolicy(w)
 			for _, init := range initServices {
 				c.addDependency(svc, init)
@@ -146,7 +227,8 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 	if len(ctr.Args) > 0 {
 		svc.Command = types.ShellCommand(ctr.Args)
 	}
-	svc.Environment = c.environment(n.name, ctr)
+	svc.Extensions = w.serviceExtensions(n)
+	svc.Environment = c.environment(w, n.name, ctr)
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
 	c.applyLivenessProbe(svc, ctr)
@@ -228,6 +310,8 @@ func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Cont
 			kind = "httpGet"
 		case probe.TCPSocket != nil:
 			kind = "tcpSocket"
+		case probe.GRPC != nil:
+			kind = "grpc"
 		}
 		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: only exec probes are converted", kind, svc.Name)
 		return
@@ -255,7 +339,7 @@ func durationPtr(seconds int32) *types.Duration {
 	return &d
 }
 
-func (c *converter) environment(service string, ctr corev1.Container) types.MappingWithEquals {
+func (c *converter) environment(w *workload, service string, ctr corev1.Container) types.MappingWithEquals {
 	env := types.MappingWithEquals{}
 	set := func(key, value string) {
 		v := value
@@ -317,8 +401,26 @@ func (c *converter) environment(service string, ctr corev1.Container) types.Mapp
 				continue
 			}
 			set(variable.Name, string(value))
+		case source.FieldRef != nil:
+			switch field := source.FieldRef.FieldPath; field {
+			case "metadata.name":
+				name := service
+				if w.stateful != nil {
+					name = fmt.Sprintf("%s-%d", w.stateful.Name, w.ordinal)
+				}
+				set(variable.Name, name)
+			case "metadata.namespace":
+				set(variable.Name, w.namespace)
+			case "status.podIP":
+				if c.podIPs[service] == nil {
+					c.podIPs[service] = new(string)
+				}
+				env[variable.Name] = c.podIPs[service]
+			default:
+				c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef %s is not supported", variable.Name, service, field)
+			}
 		default:
-			c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef and resourceFieldRef are not supported", variable.Name, service)
+			c.warn(WarningSkip, "skipped environment variable %s of service %s: resourceFieldRef is not supported", variable.Name, service)
 		}
 	}
 

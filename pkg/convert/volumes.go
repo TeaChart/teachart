@@ -39,12 +39,12 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 	}
 
 	for _, mount := range ctr.VolumeMounts {
+		if name, found := w.claimVolumes[mount.Name]; found {
+			c.mountNamedVolume(svc, name, mount)
+			continue
+		}
 		volume, ok := podVolumes[mount.Name]
 		if !ok {
-			if claim, found := w.claimTemplate(mount.Name); found {
-				c.mountNamedVolume(svc, c.claimTemplateVolume(w, claim.Name), mount)
-				continue
-			}
 			c.warn(WarningSkip, "skipped volume mount %s of service %s: volume is not defined", mount.Name, svc.Name)
 			continue
 		}
@@ -81,20 +81,9 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 	return nil
 }
 
-func (w *workload) claimTemplate(name string) (corev1.PersistentVolumeClaim, bool) {
-	for _, claim := range w.claimTemplates {
-		if claim.Name == name {
-			return claim, true
-		}
-	}
-	return corev1.PersistentVolumeClaim{}, false
-}
-
-// claimTemplateVolume names the volume after the claim template, falling back
-// to "<template>-<workload>" when another workload already uses that name.
 func (c *converter) claimTemplateVolume(w *workload, template string) string {
 	name := template
-	if owner, taken := c.volumeOwners[name]; taken && owner != w.name {
+	if owner, taken := c.volumeOwners[name]; w.split || (taken && owner != w.name) {
 		name = template + "-" + w.name
 	}
 	c.volumeOwners[name] = w.name
@@ -102,7 +91,9 @@ func (c *converter) claimTemplateVolume(w *workload, template string) string {
 }
 
 func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mount corev1.VolumeMount) {
-	c.volumes[volume] = types.VolumeConfig{}
+	if _, exists := c.volumes[volume]; !exists {
+		c.volumes[volume] = types.VolumeConfig{}
+	}
 	svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
 		Type:     types.VolumeTypeVolume,
 		Source:   volume,
@@ -118,6 +109,9 @@ func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, claim s
 		return
 	}
 	c.mountNamedVolume(svc, claim, mount)
+	if spec, ok := c.claims[claim]; ok {
+		c.volumes[claim] = claimVolume(spec)
+	}
 }
 
 // emptyDir volumes shared by several containers of a pod become named volumes,

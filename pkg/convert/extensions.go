@@ -1,0 +1,155 @@
+package convert
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	corev1 "k8s.io/api/core/v1"
+)
+
+const kubeKey = "x-kubernetes"
+
+func (c *converter) projectExtensions() types.Extensions {
+	ext := map[string]any{}
+	if len(c.manifests) > 0 {
+		slices.SortStableFunc(c.manifests, func(a, b object) int {
+			return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.meta.Namespace, b.meta.Namespace), cmp.Compare(a.meta.Name, b.meta.Name))
+		})
+		var manifests []any
+		for _, obj := range c.manifests {
+			manifests = append(manifests, obj.raw)
+		}
+		ext["manifests"] = manifests
+	}
+	if len(c.k8sService) > 0 {
+		slices.SortStableFunc(c.k8sService, func(a, b serviceInput) int {
+			return cmp.Or(cmp.Compare(a.service.Name, b.service.Name), cmp.Compare(a.service.Namespace, b.service.Namespace))
+		})
+		var services []any
+		for _, svc := range c.k8sService {
+			services = append(services, serviceMetadata(svc.service, svc.matched))
+		}
+		ext["services"] = services
+	}
+	if len(ext) == 0 {
+		return nil
+	}
+	return types.Extensions{kubeKey: ext}
+}
+
+func serviceMetadata(svc corev1.Service, matched []*workload) map[string]any {
+	names := []string{}
+	for _, w := range matched {
+		names = append(names, w.mainServices...)
+	}
+	slices.Sort(names)
+	ports := []any{}
+	ordered := slices.Clone(svc.Spec.Ports)
+	slices.SortStableFunc(ordered, func(a, b corev1.ServicePort) int {
+		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Name, b.Name))
+	})
+	for _, p := range ordered {
+		port := map[string]any{"port": int(p.Port)}
+		if p.Name != "" {
+			port["name"] = p.Name
+		}
+		if p.TargetPort.StrVal != "" {
+			port["targetPort"] = p.TargetPort.StrVal
+		} else if p.TargetPort.IntVal != 0 {
+			port["targetPort"] = int(p.TargetPort.IntVal)
+		}
+		if p.NodePort != 0 {
+			port["nodePort"] = int(p.NodePort)
+		}
+		if p.Protocol != "" {
+			port["protocol"] = string(p.Protocol)
+		}
+		ports = append(ports, port)
+	}
+	m := map[string]any{"name": svc.Name, "selector": names, "ports": ports}
+	if svc.Spec.Type != "" {
+		m["type"] = string(svc.Spec.Type)
+	}
+	if svc.Spec.ClusterIP == headlessClusterIP {
+		m["headless"] = true
+	}
+	return m
+}
+
+func (w *workload) serviceExtensions(n serviceName) types.Extensions {
+	ext := map[string]any{}
+	if w.pod.ServiceAccountName != "" {
+		ext["serviceAccountName"] = w.pod.ServiceAccountName
+	}
+	if w.stateful != nil && !n.init {
+		ext["statefulSet"] = w.statefulMetadata()
+	}
+	spec := w.rawSpec
+	if w.kind != "Pod" {
+		template, _ := spec["template"].(map[string]any)
+		spec, _ = template["spec"].(map[string]any)
+	}
+	key := "containers"
+	if n.init {
+		key = "initContainers"
+	}
+	containers, _ := spec[key].([]any)
+	for _, item := range containers {
+		ctr, _ := item.(map[string]any)
+		if ctr["name"] != n.container.Name {
+			continue
+		}
+		for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
+			probe, _ := ctr[key].(map[string]any)
+			if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
+				ext[key] = probe
+			}
+		}
+	}
+	if len(ext) == 0 {
+		return nil
+	}
+	return types.Extensions{kubeKey: ext}
+}
+
+func (w *workload) statefulMetadata() map[string]any {
+	spec := w.stateful.Spec
+	replicas := 1
+	if spec.Replicas != nil {
+		replicas = int(*spec.Replicas)
+	}
+	m := map[string]any{"name": w.stateful.Name, "serviceName": spec.ServiceName, "ordinal": w.ordinal, "replicas": replicas}
+	if spec.PodManagementPolicy != "" {
+		m["podManagementPolicy"] = string(spec.PodManagementPolicy)
+	}
+	raw, _ := w.rawSpec["volumeClaimTemplates"].([]any)
+	var claims []any
+	for _, item := range raw {
+		claim, _ := item.(map[string]any)
+		pvc := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": claim["metadata"], "spec": claim["spec"]}
+		claims = append(claims, pvc)
+	}
+	if len(claims) > 0 {
+		m["volumeClaimTemplates"] = claims
+	}
+	return m
+}
+
+func claimVolume(spec corev1.PersistentVolumeClaimSpec) types.VolumeConfig {
+	ext := map[string]any{}
+	if len(spec.AccessModes) > 0 {
+		var modes []string
+		for _, mode := range spec.AccessModes {
+			modes = append(modes, string(mode))
+		}
+		ext["accessModes"] = modes
+	}
+	if size, ok := spec.Resources.Requests[corev1.ResourceStorage]; ok {
+		ext["size"] = size.String()
+	}
+	if spec.StorageClassName != nil {
+		ext["storageClassName"] = *spec.StorageClassName
+	}
+	return types.VolumeConfig{Extensions: types.Extensions{kubeKey: ext}}
+}
