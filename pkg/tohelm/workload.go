@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -259,7 +260,10 @@ func (b *builder) probes(u *unit, c object) {
 }
 
 func (b *builder) inheritedEnv(workload, u *unit, last map[string]int) string {
-	name := dns(workload.name + "-" + u.name + "-inherited-env")
+	pair := sha256.Sum256([]byte(workload.name + "\x00" + u.name))
+	suffix := fmt.Sprintf("-inherited-env-%x", pair[:6])
+	prefix := workload.name + "-" + u.name
+	name := strings.TrimRight(prefix[:min(len(prefix), 63-len(suffix))], "-") + suffix
 	var secret strings.Builder
 	fmt.Fprintf(&secret, "---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\nstringData:\n", name)
 	for _, v := range u.ext.Container.EnvFrom {
@@ -269,7 +273,10 @@ func (b *builder) inheritedEnv(workload, u *unit, last map[string]int) string {
 			fmt.Fprintf(&secret, "  %q: {{ index .Values.services %q \"env\" %q | quote }}\n", v.Name, u.key, v.Name)
 		}
 	}
-	b.Files["templates/"+name+".secret.yaml"] = secret.String()
+	u.inheritedFile = name + ".secret.yaml"
+	file := "templates/" + u.inheritedFile
+	b.registerResource("Secret", name, file)
+	b.addFile(file, secret.String())
 	return name
 }
 
@@ -352,7 +359,7 @@ resources: {{- toYaml $v.resources | nindent 2 }}
 
 func (b *builder) workload(u *unit) error {
 	pod := newPodVolumes(u)
-	var containers strings.Builder
+	var containers, inherited strings.Builder
 	for i, c := range slices.Concat(u.init, []*unit{u}, u.sidecars) {
 		if c == u {
 			containers.WriteString("      containers:\n")
@@ -361,6 +368,9 @@ func (b *builder) workload(u *unit) error {
 		}
 		if c.used <= 1 || b.Files[c.file()] == "" {
 			b.container(u, c)
+		}
+		if c.inheritedFile != "" {
+			fmt.Fprintf(&inherited, ` (include (print $.Template.BasePath "/%s") .)`, c.inheritedFile)
 		}
 		mounts, err := b.mounts(pod, c)
 		if err != nil {
@@ -420,11 +430,15 @@ spec:
 	if len(u.labels) > 0 {
 		out.WriteString(indent(8, b.yaml(u.labels)))
 	}
+	if inherited.Len() > 0 {
+		fmt.Fprintf(&out, "      annotations:\n        checksum/inherited-env: {{ list%s | toJson | sha256sum | quote }}\n", inherited.String())
+	}
 	out.WriteString("    spec:\n")
 	if len(podSpec) > 0 {
 		out.WriteString(indent(6, b.yaml(podSpec)))
 	}
 	out.WriteString(containers.String())
+	b.registerResource(kind, u.name, u.file())
 	b.Files[u.file()] += out.String()
 	return nil
 }

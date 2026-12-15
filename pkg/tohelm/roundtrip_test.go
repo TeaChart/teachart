@@ -121,7 +121,7 @@ func TestRoundTripInheritedLiterals(t *testing.T) {
 		require.Empty(t, containers[0].Env)
 		require.Len(t, containers[0].EnvFrom, 1)
 		name := containers[0].EnvFrom[0].SecretRef.Name
-		require.Equal(t, "literals-inherited-literals-inherited-inherited-env", name)
+		require.Regexp(t, `-inherited-env-[a-f0-9]{12}$`, name)
 		secret := decode[core.Secret](t, docs, "Secret/"+name)
 		require.Equal(t, map[string]string{"TEXT": text, "COST": "$$5", "HOST": "local"}, secret.StringData)
 		require.Equal(t, []core.EnvVar{
@@ -144,6 +144,57 @@ func TestRoundTripInheritedLiterals(t *testing.T) {
 		}
 		previous = current
 	}
+}
+
+func TestInheritedRollout(t *testing.T) {
+	r := fixture(t, "inherited-rollout.yaml")
+	docs := render(t, r)
+	pod := func(docs map[string]string, name string) core.PodTemplateSpec {
+		t.Helper()
+		return decode[apps.Deployment](t, docs, "Deployment/"+name).Spec.Template
+	}
+	first, second := pod(docs, "app-app"), pod(docs, "app-app-app")
+	require.Len(t, first.Spec.Containers, 2)
+	require.Len(t, first.Spec.InitContainers, 1)
+	require.Len(t, second.Spec.InitContainers, 1)
+	require.Equal(t, first.Spec.InitContainers, second.Spec.InitContainers)
+	seen := map[string]bool{}
+	for _, c := range []core.Container{first.Spec.Containers[0], first.Spec.Containers[1], second.Spec.Containers[0], first.Spec.InitContainers[0]} {
+		require.Len(t, c.EnvFrom, 1)
+		name := c.EnvFrom[0].SecretRef.Name
+		require.NotContains(t, seen, name)
+		seen[name] = true
+		require.LessOrEqual(t, len(name), 63)
+		require.Regexp(t, `^[a-z][a-z0-9-]*[a-z0-9]$`, name)
+		require.Equal(t, c.Image, decode[core.Secret](t, docs, "Secret/"+name).StringData["SETTING"])
+	}
+	const key = "checksum/inherited-env"
+	require.NotContains(t, pod(docs, "separate").Annotations, key)
+	for _, service := range []string{"app-app", "app-app-app-app", "app-app-app", "prepare", "separate"} {
+		changed := render(t, r, "services."+service+".env.SETTING=changed")
+		for _, name := range []string{"app-app", "app-app-app"} {
+			before, after := pod(docs, name), pod(changed, name)
+			require.Regexp(t, `^[a-f0-9]{64}$`, before.Annotations[key])
+			require.Equal(t, before.Spec, after.Spec)
+			consumes := service == name || service == "prepare" || service == "app-app-app-app" && name == "app-app"
+			require.Equal(t, consumes, before.Annotations[key] != after.Annotations[key], "%s changing %s", name, service)
+		}
+	}
+}
+
+func TestDuplicateChartEntries(t *testing.T) {
+	b := builder{Result: Result{Files: map[string]string{}}}
+	b.addFile("templates/example.yaml", "first")
+	b.addFile("templates/example.yaml", "second")
+	require.ErrorContains(t, b.err, "duplicate generated template templates/example.yaml")
+	require.Equal(t, "first", b.Files["templates/example.yaml"])
+	p := &types.Project{Name: "demo", Services: types.Services{"api": {Image: "app"}}}
+	p.Extensions = types.Extensions{xkube.Key: object{"manifests": []object{
+		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": object{"name": "api"}},
+	}}}
+	r, err := Convert(p, "")
+	require.Nil(t, r)
+	require.ErrorContains(t, err, "duplicate generated resource Deployment/api")
 }
 
 func TestComposeLiteralDollars(t *testing.T) {

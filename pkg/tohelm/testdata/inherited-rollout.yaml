@@ -1,0 +1,32 @@
+services:
+  prepare:
+    image: busybox
+    restart: "no"
+    x-kubernetes:
+      container:
+        envFrom: [{name: SETTING, value: busybox}]
+  app-app:
+    image: primary
+    depends_on: [prepare]
+    x-kubernetes:
+      container:
+        pod: Deployment/api
+        index: 0
+        envFrom: [{name: SETTING, value: primary}]
+  app-app-app-app:
+    image: sidecar
+    x-kubernetes:
+      container:
+        pod: Deployment/api
+        index: 1
+        envFrom: [{name: SETTING, value: sidecar}]
+  app-app-app:
+    image: other
+    depends_on: [prepare]
+    x-kubernetes:
+      container:
+        pod: Pod/api
+        index: 0
+        envFrom: [{name: SETTING, value: other}]
+  separate:
+    image: unrelated

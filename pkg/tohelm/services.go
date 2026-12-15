@@ -302,7 +302,9 @@ func (b *builder) addServices() error {
 		if b.services[key] == nil {
 			b.services[key] = object{}
 		}
-		b.service(key, s, selector, fmt.Sprintf("templates/service.%d.yaml", i))
+		file := fmt.Sprintf("templates/service.%d.yaml", i)
+		b.addFile(file, "")
+		b.service(key, s, selector, file)
 	}
 	return nil
 }
@@ -345,6 +347,7 @@ spec:
 	if len(spec) > 0 {
 		out += indent(2, b.yaml(spec))
 	}
+	b.registerResource("Service", s.Name, file)
 	b.Files[file] += out
 	fmt.Fprintf(&b.notes, "Service %s\n", s.Name)
 	if len(s.Ports) > 0 {
