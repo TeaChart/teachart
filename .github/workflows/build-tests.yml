@@ -21,3 +21,39 @@ jobs:
       - run: make build
       - run: make test
         timeout-minutes: 30
+
+  e2e-kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      TEACHART_GITEA_CHART_DIR: ${{ github.workspace }}/gitea-chart
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: TeaChart/gitea
+          ref: main
+          path: gitea-chart
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+      - run: |
+          make kind-tools
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - run: make kind-up
+      - name: Install converted charts and check sample round trips
+        shell: bash
+        run: |
+          make test-e2e-kind | tee "$RUNNER_TEMP/kind.log"
+          make test-samples-roundtrip | tee "$RUNNER_TEMP/samples.log"
+          if grep -F -- '--- SKIP:' "$RUNNER_TEMP/kind.log" "$RUNNER_TEMP/samples.log"; then
+            echo '::error::Expected all kind and round-trip tests to run'
+            exit 1
+          fi
+      - if: failure()
+        run: |
+          kubectl --context kind-teachart get nodes,storageclasses,pv -o wide || true
+          kubectl --context kind-teachart get pods,svc,pvc,jobs -A -o wide || true
+          kubectl --context kind-teachart get events -A --sort-by=.metadata.creationTimestamp || true

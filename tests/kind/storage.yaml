@@ -1,0 +1,10 @@
+# All consumers share the same host filesystem only on a single-node cluster.
+nodePathMap: []
+sharedFileSystemPath: /opt/teachart-rwx
+storageClass:
+  name: teachart-rwx
+  provisionerName: teachart.io/local-path
+  volumeBindingMode: Immediate
+helperImage:
+  repository: docker.io/library/alpine
+  tag: "3.25.0"
