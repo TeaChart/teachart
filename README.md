@@ -326,7 +326,7 @@ teachart install --dir ./demo
 We recommend opening this repository in the [Dev Container](.devcontainer/devcontainer.json).
 It provides Go 1.27 and Docker-in-Docker and runs `make deps` after creation.
 For a manual setup, install the latest Go 1.27 patch release, Docker, GNU make and Git.
-[go.mod](go.mod) requires Go 1.27.0, but `make checks` runs `govulncheck`, which fails on patch releases with known standard library vulnerabilities.
+[go.mod](go.mod) requires Go 1.27.0, but `make checks` runs `govulncheck`, which can fail on patch releases with known standard library vulnerabilities.
 Use a shell with `date`, `grep` and `cut`, then run `make deps` in the repository root.
 
 #### Build and test
