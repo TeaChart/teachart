@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"runtime/debug"
 	"strings"
 
 	"helm.sh/helm/v3/pkg/chart"
@@ -65,6 +66,8 @@ func Render(ch *chart.Chart, opts RenderOptions) (*Rendered, error) {
 			return nil, fmt.Errorf("invalid kube version %q: %w", opts.KubeVersion, err)
 		}
 		capabilities.KubeVersion = *kubeVersion
+	} else {
+		capabilities.KubeVersion = defaultKubeVersion()
 	}
 	if ch.Metadata.KubeVersion != "" && !chartutil.IsCompatibleRange(ch.Metadata.KubeVersion, capabilities.KubeVersion.String()) {
 		return nil, fmt.Errorf("chart requires kubeVersion: %s which is incompatible with Kubernetes %s",
@@ -113,6 +116,28 @@ func Render(ch *chart.Chart, opts RenderOptions) (*Rendered, error) {
 		rendered.Manifests = append(rendered.Manifests, Manifest{Name: hook.Path, Content: hook.Manifest})
 	}
 	return rendered, nil
+}
+
+// Helm's CLI sets the Kubernetes version from client-go through linker flags.
+func defaultKubeVersion() chartutil.KubeVersion {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return chartutil.DefaultCapabilities.KubeVersion
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != "k8s.io/client-go" {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		version, err := chartutil.ParseKubeVersion(dep.Version)
+		if err != nil || version.Major != "0" {
+			break
+		}
+		return chartutil.KubeVersion{Version: "v1." + version.Minor + ".0", Major: "1", Minor: version.Minor}
+	}
+	return chartutil.DefaultCapabilities.KubeVersion
 }
 
 func extractNotes(ch *chart.Chart, files map[string]string) string {

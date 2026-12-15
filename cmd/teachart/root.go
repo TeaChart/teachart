@@ -54,7 +54,7 @@ func NewRootCmd(ctx context.Context, globalOptions *options.GlobalOptions) (*cob
 	flags.BoolVar(&globalOptions.Debug, "debug", false, "Set log-level to debug, this disables --quiet/-q.")
 	flags.StringVar(&globalOptions.LogLevel, "log-level", "info", "Set log level, default is \"info\". Will be ignored when --debug or --quiet/-q is set.")
 	flags.StringVar(&globalOptions.ProjectDir, "project-directory", "", "project directory for the docker compose.")
-	flags.StringVarP(&globalOptions.ProjectName, "project-name", "p", "", "path to the docker compose executable file.")
+	flags.StringVarP(&globalOptions.ProjectName, "project-name", "p", "", "Docker Compose project name (also the Helm release name)")
 	flags.StringVar(&globalOptions.TempDirName, "temp-dir-name", app.DefaultTempDirName, "temp path for the generated docker compose files.")
 	flags.BoolP("help", "h", false, "help for teachart")
 

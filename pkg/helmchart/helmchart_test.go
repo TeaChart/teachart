@@ -282,7 +282,7 @@ func TestRender(t *testing.T) {
 		"name: rel",
 		"namespace: prod",
 		"chart: demo",
-		"kube: " + chartutil.DefaultCapabilities.KubeVersion.Version,
+		"kube: " + defaultKubeVersion().Version,
 		"found: \"true\"",
 	} {
 		if !strings.Contains(out, want) {
@@ -312,6 +312,27 @@ func TestRender(t *testing.T) {
 
 	if _, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "not-a-version"}); err == nil {
 		t.Error("expected an error for an invalid kube version")
+	}
+}
+
+func TestRenderDefaultKubeVersion(t *testing.T) {
+	want := chartutil.KubeVersion{Version: "v1.37.0", Major: "1", Minor: "37"}
+	if got := defaultKubeVersion(); got != want {
+		t.Fatalf("default Kubernetes version = %+v, want %+v", got, want)
+	}
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml":               demoChartYAML + "kubeVersion: '>=1.23.0'\n",
+		"templates/configmap.yaml": demoConfigMap,
+	})
+	ch, err := Load(dir, Source{Ref: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(ch, RenderOptions{ReleaseName: "rel"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(ch, RenderOptions{ReleaseName: "rel", KubeVersion: "1.22.0"}); err == nil || !strings.Contains(err.Error(), "incompatible") {
+		t.Errorf("expected incompatible version, got %v", err)
 	}
 }
 

@@ -5,6 +5,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -75,7 +77,8 @@ func runTemplate(cmd *cobra.Command, chart *resolvedChart, opts templateOptions)
 			return err
 		}
 	}
-	for fileName, content := range files {
+	for _, fileName := range slices.Sorted(maps.Keys(files)) {
+		content := files[fileName]
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n%s\n", fileName, strings.Repeat("-", len(fileName)), content); err != nil {
 			return err
 		}
