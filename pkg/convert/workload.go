@@ -112,6 +112,7 @@ type serviceName struct {
 	name      string
 	container corev1.Container
 	init      bool
+	primary   bool
 }
 
 func serviceNames(w *workload, base string) []serviceName {
@@ -119,12 +120,12 @@ func serviceNames(w *workload, base string) []serviceName {
 	for _, ctr := range w.pod.InitContainers {
 		names = append(names, serviceName{name: base + "-init-" + ctr.Name, container: ctr, init: true})
 	}
-	for _, ctr := range w.pod.Containers {
+	for i, ctr := range w.pod.Containers {
 		name := base
 		if len(w.pod.Containers) > 1 {
 			name = base + "-" + ctr.Name
 		}
-		names = append(names, serviceName{name: name, container: ctr})
+		names = append(names, serviceName{name: name, container: ctr, primary: i == 0})
 	}
 	return names
 }

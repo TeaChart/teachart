@@ -58,6 +58,7 @@ args: [start]
 ports: []
 env: [{name: BIN, value: setup}]`,
 			"-db": `command: [run]
+primary: true
 args: ['--node=$(NODE)']
 env:
 - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
@@ -115,6 +116,7 @@ stringData: {ZONE: primary}`
 		assert.Equal(t, "live", *svc.Environment["STAGE"])
 		ext := svc.Extensions[kubeKey].(map[string]any)
 		assert.Equal(t, parseYAML(t, `ports: []
+primary: true
 envFrom:
 - {name: HOST, value: example}
 - {name: PRICE, value: '$$5 $$(HOST)'}
@@ -154,6 +156,25 @@ status: {}`
 	require.NoError(t, err)
 	assert.Equal(t, want, parseYAML(t, string(data))[kubeKey])
 	assert.Equal(t, want, reloadCompose(t, r).Extensions[kubeKey])
+}
+
+func TestPrimaryContainerForUndeclaredNumericTarget(t *testing.T) {
+	web := deployment("web", `initContainers:
+- {name: prep, image: busybox}
+containers:
+- {name: server, image: nginx}
+- {name: agent, image: busybox}`)
+	svc := serviceManifest("web", "selector: {app: web}\nports: [{port: 80, targetPort: 8080}]")
+	project := reloadCompose(t, convertManifest(t, joinDocs(web, svc)))
+	for _, name := range []string{"web-init-prep", "web-server", "web-agent"} {
+		ext := project.Services[name].Extensions[kubeKey].(map[string]any)
+		container := ext["container"].(map[string]any)
+		if name == "web-server" {
+			assert.Equal(t, true, container["primary"])
+		} else {
+			assert.NotContains(t, container, "primary")
+		}
+	}
 }
 
 func TestDeploymentReplicaIdentity(t *testing.T) {

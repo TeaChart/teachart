@@ -61,6 +61,7 @@ services:
 		service := doc["services"].(map[string]any)[name].(map[string]any)
 		assert.Equal(t, parseYAML(t, fmt.Sprintf(`serviceAccountName: cache
 container:
+  primary: true
   ports: [{name: client, containerPort: 6379}]
   env:
   - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}

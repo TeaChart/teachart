@@ -172,7 +172,11 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar) t
 			break
 		}
 	}
-	ext["container"] = containerMetadata(n.container, raw, inherited)
+	container := containerMetadata(n.container, raw, inherited)
+	if n.primary {
+		container["primary"] = true
+	}
+	ext["container"] = container
 	for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
 		probe, _ := raw[key].(map[string]any)
 		if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
