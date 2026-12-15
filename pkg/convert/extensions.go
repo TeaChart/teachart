@@ -2,6 +2,8 @@ package convert
 
 import (
 	"cmp"
+	"fmt"
+	"regexp"
 	"slices"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -9,6 +11,39 @@ import (
 )
 
 const kubeKey = "x-kubernetes"
+
+func cleanRaw(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			if item == nil {
+				continue
+			}
+			out[k] = cleanRaw(item)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			if item != nil {
+				out = append(out, cleanRaw(item))
+			}
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func cleanManifest(raw map[string]any) map[string]any {
+	obj := cleanRaw(raw).(map[string]any)
+	// Nested status maps can enable CRD subresources even when empty.
+	if status, ok := obj["status"].(map[string]any); ok && len(status) == 0 {
+		delete(obj, "status")
+	}
+	return obj
+}
 
 func (c *converter) projectExtensions() types.Extensions {
 	ext := map[string]any{}
@@ -18,7 +53,7 @@ func (c *converter) projectExtensions() types.Extensions {
 		})
 		var manifests []any
 		for _, obj := range c.manifests {
-			manifests = append(manifests, obj.raw)
+			manifests = append(manifests, cleanManifest(obj.raw))
 		}
 		ext["manifests"] = manifests
 	}
@@ -28,9 +63,14 @@ func (c *converter) projectExtensions() types.Extensions {
 		})
 		var services []any
 		for _, svc := range c.k8sService {
+			if len(svc.matched) == 0 {
+				continue
+			}
 			services = append(services, serviceMetadata(svc.service, svc.matched))
 		}
-		ext["services"] = services
+		if len(services) > 0 {
+			ext["services"] = services
+		}
 	}
 	if len(ext) == 0 {
 		return nil
@@ -77,6 +117,46 @@ func serviceMetadata(svc corev1.Service, matched []*workload) map[string]any {
 	return m
 }
 
+var variableReference = regexp.MustCompile(`\$\([^)]+\)`)
+
+func preserveExpressions(ctr corev1.Container) bool {
+	for _, env := range ctr.Env {
+		if src := env.ValueFrom; src != nil && (src.FieldRef != nil || src.ResourceFieldRef != nil) {
+			return true
+		}
+		if variableReference.MatchString(env.Value) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(ctr.Command, variableReference.MatchString) || slices.ContainsFunc(ctr.Args, variableReference.MatchString)
+}
+
+func containerMetadata(ctr corev1.Container, raw map[string]any) map[string]any {
+	m := map[string]any{}
+	if preserveExpressions(ctr) {
+		for _, key := range []string{"env", "command", "args"} {
+			if list, ok := raw[key].([]any); ok {
+				m[key] = cleanRaw(list)
+			}
+		}
+	}
+	if len(ctr.Ports) > 0 {
+		ports := make([]any, 0, len(ctr.Ports))
+		for _, p := range ctr.Ports {
+			port := map[string]any{"containerPort": int(p.ContainerPort)}
+			if p.Name != "" {
+				port["name"] = p.Name
+			}
+			if p.Protocol != "" {
+				port["protocol"] = string(p.Protocol)
+			}
+			ports = append(ports, port)
+		}
+		m["ports"] = ports
+	}
+	return m
+}
+
 func (w *workload) serviceExtensions(n serviceName) types.Extensions {
 	ext := map[string]any{}
 	if w.pod.ServiceAccountName != "" {
@@ -100,10 +180,13 @@ func (w *workload) serviceExtensions(n serviceName) types.Extensions {
 		if ctr["name"] != n.container.Name {
 			continue
 		}
+		if container := containerMetadata(n.container, ctr); len(container) > 0 {
+			ext["container"] = container
+		}
 		for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
 			probe, _ := ctr[key].(map[string]any)
 			if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
-				ext[key] = probe
+				ext[key] = cleanRaw(probe)
 			}
 		}
 	}
@@ -128,10 +211,19 @@ func (w *workload) statefulMetadata() map[string]any {
 	for _, item := range raw {
 		claim, _ := item.(map[string]any)
 		pvc := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": claim["metadata"], "spec": claim["spec"]}
-		claims = append(claims, pvc)
+		claims = append(claims, cleanRaw(pvc))
 	}
 	if len(claims) > 0 {
 		m["volumeClaimTemplates"] = claims
+	}
+	volumes := map[string]string{}
+	for claim, name := range w.claimVolumes {
+		if name != fmt.Sprintf("%s-%s-%d", claim, w.stateful.Name, w.ordinal) {
+			volumes[claim] = name
+		}
+	}
+	if len(volumes) > 0 {
+		m["volumes"] = volumes
 	}
 	return m
 }

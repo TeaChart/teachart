@@ -83,10 +83,18 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 func (c *converter) claimTemplateVolume(w *workload, template string) string {
 	name := template
-	if owner, taken := c.volumeOwners[name]; w.split || (taken && owner != w.name) {
+	if w.split || c.reservedVolumes[name] {
 		name = template + "-" + w.name
 	}
-	c.volumeOwners[name] = w.name
+	return c.reserveVolume(name)
+}
+
+func (c *converter) reserveVolume(base string) string {
+	name := base
+	for i := 1; c.reservedVolumes[name]; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	c.reservedVolumes[name] = true
 	return name
 }
 
@@ -123,11 +131,14 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 	}
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	switch {
-	case memory && shared:
-		name := w.name + "-" + volume.Name
-		if !c.memoryDropped[name] {
-			c.memoryDropped[name] = true
-			c.warn(WarningNotice, "emptyDir %s of %s %s is shared by several containers; medium Memory is dropped because tmpfs cannot be shared", volume.Name, w.kind, w.name)
+	case shared:
+		name, ok := w.sharedVolumes[volume.Name]
+		if !ok {
+			name = c.reserveVolume(w.name + "-" + volume.Name)
+			w.sharedVolumes[volume.Name] = name
+			if memory {
+				c.warn(WarningNotice, "emptyDir %s of %s %s is shared by several containers; medium Memory is dropped because tmpfs cannot be shared", volume.Name, w.kind, w.name)
+			}
 		}
 		c.mountNamedVolume(svc, name, mount)
 	case memory:
@@ -140,8 +151,6 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 			Target: mount.MountPath,
 			Tmpfs:  tmpfs,
 		})
-	case shared:
-		c.mountNamedVolume(svc, w.name+"-"+volume.Name, mount)
 	default:
 		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
 			Type:     types.VolumeTypeVolume,
@@ -153,16 +162,19 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 }
 
 type fileEntry struct {
-	relPath string
-	key     string
-	mode    os.FileMode
+	relPath   string
+	key       string
+	mode      os.FileMode
+	mountMode *types.FileMode
 }
 
-func fileMode(defaultMode *int32, fallback os.FileMode) os.FileMode {
-	if defaultMode == nil {
-		return fallback
+func newFileEntry(key, path string, mode *int32, fallback os.FileMode) fileEntry {
+	entry := fileEntry{relPath: path, key: key, mode: fallback}
+	if mode != nil {
+		entry.mode = os.FileMode(*mode).Perm()
+		entry.mountMode = new(types.FileMode(entry.mode))
 	}
-	return os.FileMode(*defaultMode).Perm()
+	return entry
 }
 
 func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
@@ -188,7 +200,7 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 		if err := c.registerConfig(name, fileRef); err != nil {
 			return err
 		}
-		svc.Configs = append(svc.Configs, types.ServiceConfigObjConfig{Source: name, Target: mountTarget(mount, entry)})
+		svc.Configs = append(svc.Configs, types.ServiceConfigObjConfig{Source: name, Target: mountTarget(mount, entry), Mode: entry.mountMode})
 	}
 	c.warnMissingSubPath(svc, mount, entries)
 	return nil
@@ -212,7 +224,7 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 			return fmt.Errorf("secret name %q is generated for two different files", name)
 		}
 		c.secretsC[name] = types.SecretConfig{File: fileRef}
-		svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: name, Target: mountTarget(mount, entry)})
+		svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: name, Target: mountTarget(mount, entry), Mode: entry.mountMode})
 	}
 	c.warnMissingSubPath(svc, mount, entries)
 	return nil
@@ -226,11 +238,10 @@ func fileDir(dir string, mode, defaultMode os.FileMode) string {
 }
 
 func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, content map[string][]byte, items []corev1.KeyToPath, defaultMode *int32, fallback os.FileMode, optional *bool) []fileEntry {
-	base := fileMode(defaultMode, fallback)
 	if len(items) == 0 {
 		var entries []fileEntry
 		for key := range content {
-			entries = append(entries, fileEntry{relPath: key, key: key, mode: base})
+			entries = append(entries, newFileEntry(key, key, defaultMode, fallback))
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].key < entries[j].key })
 		return entries
@@ -243,11 +254,11 @@ func (c *converter) fileEntries(svc *types.ServiceConfig, kind, name string, con
 			}
 			continue
 		}
-		mode := base
+		mode := defaultMode
 		if item.Mode != nil {
-			mode = fileMode(item.Mode, base)
+			mode = item.Mode
 		}
-		entries = append(entries, fileEntry{relPath: item.Path, key: item.Key, mode: mode})
+		entries = append(entries, newFileEntry(item.Key, item.Path, mode, fallback))
 	}
 	return entries
 }
@@ -286,6 +297,10 @@ func (c *converter) warnMissingVolumeSource(svc *types.ServiceConfig, kind, name
 }
 
 func (c *converter) registerFile(dir, key string, content []byte, mode os.FileMode) string {
+	mode |= 0o400
+	if mode&0o111 != 0 {
+		mode |= 0o100
+	}
 	relative := path.Join(filesDirName, dir, key)
 	c.files[relative] = File{Path: relative, Content: content, Mode: mode}
 	return "./" + relative

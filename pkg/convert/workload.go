@@ -29,10 +29,13 @@ const (
 
 const podSubnet = "10.213.0.0/16"
 
-func needsPodIP(ctr corev1.Container) bool {
+func needsIdentity(ctr corev1.Container) bool {
 	for _, env := range ctr.Env {
-		if src := env.ValueFrom; src != nil && src.FieldRef != nil && src.FieldRef.FieldPath == "status.podIP" {
-			return true
+		if src := env.ValueFrom; src != nil && src.FieldRef != nil {
+			switch src.FieldRef.FieldPath {
+			case "metadata.name", "status.podIP":
+				return true
+			}
 		}
 	}
 	return false
@@ -43,7 +46,8 @@ func (c *converter) convertWorkloads() error {
 	c.workloads = nil
 	for _, w := range workloads {
 		count := 1
-		if w.replicas != nil && *w.replicas > 1 && (w.stateful != nil || slices.ContainsFunc(w.pod.Containers, needsPodIP)) {
+		identity := w.stateful != nil || slices.ContainsFunc(w.pod.Containers, needsIdentity) || slices.ContainsFunc(w.pod.InitContainers, needsIdentity)
+		if w.replicas != nil && *w.replicas > 1 && identity {
 			count = int(*w.replicas)
 		}
 		if w.stateful != nil && count > 10 {
@@ -80,7 +84,9 @@ func (c *converter) assignPodIPs() error {
 			return fmt.Errorf("no free pod IP addresses in %s", podSubnet)
 		}
 		serviceNetwork(c.services[name]).Ipv4Address = ip.String()
-		c.onPodIP[name](ip.String())
+		for _, resolve := range c.onPodIP[name] {
+			resolve(ip.String())
+		}
 		ip = ip.Prev()
 	}
 	return nil
@@ -133,9 +139,11 @@ func (c *converter) taken(names []serviceName) bool {
 }
 
 func (c *converter) convertWorkload(w *workload) error {
+	w.podName = w.name
 	names := serviceNames(w, w.name)
 	if c.taken(names) {
 		renamed := w.name + "-" + strings.ToLower(w.kind)
+		w.podName = renamed
 		names = serviceNames(w, renamed)
 		if c.taken(names) {
 			return fmt.Errorf("%s %q: service name %q is already used by another workload", w.kind, w.name, renamed)
@@ -143,6 +151,16 @@ func (c *converter) convertWorkload(w *workload) error {
 		c.warn(WarningNotice, "%s %s has the same name as another workload; its service is named %s", w.kind, w.name, renamed)
 	}
 
+	if w.stateful != nil {
+		w.podName = fmt.Sprintf("%s-%d", w.stateful.Name, w.ordinal)
+	}
+	// Compose cannot bind one address to multiple services. The first regular container owns the pod IP.
+	if len(w.pod.Containers) > 0 {
+		w.ipService = names[len(w.pod.InitContainers)].name
+	} else if len(names) > 0 {
+		w.ipService = names[0].name
+	}
+	w.sharedVolumes = map[string]string{}
 	mounts := countVolumeMounts(w.pod)
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}
@@ -227,9 +245,11 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
 		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
-	if needsPodIP(ctr) {
+	if slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
+		return env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP"
+	}) {
 		// Dependent values need the final address, assigned in sorted service order.
-		c.onPodIP[svc.Name] = resolve
+		c.onPodIP[w.ipService] = append(c.onPodIP[w.ipService], resolve)
 	} else {
 		resolve("")
 	}
@@ -430,11 +450,7 @@ func (c *converter) environment(w *workload, service string, ctr corev1.Containe
 		case source.FieldRef != nil:
 			switch field := source.FieldRef.FieldPath; field {
 			case "metadata.name":
-				name := service
-				if w.stateful != nil {
-					name = fmt.Sprintf("%s-%d", w.stateful.Name, w.ordinal)
-				}
-				set(variable.Name, name)
+				set(variable.Name, w.podName)
 			case "metadata.namespace":
 				set(variable.Name, w.namespace)
 			case "status.podIP":

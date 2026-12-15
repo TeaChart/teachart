@@ -60,6 +60,12 @@ services:
 		assert.Equal(t, parseYAML(t, `x-kubernetes: {accessModes: [ReadWriteOnce], size: 2Gi, storageClassName: fast}`), volume)
 		service := doc["services"].(map[string]any)[name].(map[string]any)
 		assert.Equal(t, parseYAML(t, fmt.Sprintf(`serviceAccountName: cache
+container:
+  ports: [{name: client, containerPort: 6379}]
+  env:
+  - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+  - {name: NS, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+  - {name: IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
 livenessProbe: {httpGet: {path: /health, port: 8080}, timeoutSeconds: 3}
 readinessProbe: {tcpSocket: {port: client}}
 startupProbe: {grpc: {port: 9090}}
@@ -95,6 +101,7 @@ spec:
   group: example.com
   versions:
   - name: v1
+    subresources: {status: {}}
     schema:
       openAPIV3Schema: {$ref: '#/definitions/widget'}`
 	const first = `apiVersion: v1
@@ -120,8 +127,7 @@ volumes:
 	doc := parseYAML(t, string(data))
 	assert.Equal(t, parseYAML(t, `shared: {x-kubernetes: {accessModes: [ReadWriteMany], size: 4Gi, storageClassName: ""}}`), doc["volumes"])
 	ext := doc[kubeKey].(map[string]any)
-	assert.Equal(t, parseYAML(t, `services:
-- {name: other, selector: [], ports: [{port: 80}]}`)["services"], ext["services"])
+	assert.NotContains(t, ext, "services")
 	manifests := ext["manifests"].([]any)
 	require.Len(t, manifests, 5)
 	for i, original := range []string{crd, unmatched, external, first, second} {
@@ -176,7 +182,7 @@ func TestStatefulReplicaBoundary(t *testing.T) {
 	db := single.Project.Services["db"]
 	assert.Empty(t, db.Hostname)
 	assert.Equal(t, "db-0", *db.Environment["POD"])
-	assert.Equal(t, map[string]any{"statefulSet": map[string]any{"name": "db", "serviceName": "peers", "ordinal": 0, "replicas": 1}}, db.Extensions[kubeKey])
+	assert.Equal(t, map[string]any{"name": "db", "serviceName": "peers", "ordinal": 0, "replicas": 1}, db.Extensions[kubeKey].(map[string]any)["statefulSet"])
 	ten := convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", "serviceName: peers\nreplicas: 10", pod))
 	assert.Len(t, ten.Project.Services, 10)
 	assert.Empty(t, ten.Warnings)
@@ -187,20 +193,21 @@ func TestDownwardFieldsAndPublishAll(t *testing.T) {
 - name: web
   image: nginx
   env:
-  - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
   - {name: NS, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
   - {name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
   - {name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}`
 	runConvertCases(t, []convertCase{{name: "scaled Deployment", manifest: joinDocs(workloadManifest("apps/v1", "Deployment", "web", "replicas: 2", pod), serviceManifest("web", "selector: {app: web}\nports: [{port: 3000}]")), opts: Options{PublishAll: true, Namespace: "apps"}, want: `services:
   web:
     deploy: {replicas: 2}
-    environment: {POD: web, NS: apps}
+    environment: {NS: apps}
     ports: [{mode: ingress, target: 3000, protocol: tcp}]`, wantWarnings: []string{
 		"skip: skipped environment variable NODE of service web: fieldRef spec.nodeName is not supported",
 		"skip: skipped environment variable CPU of service web: resourceFieldRef is not supported",
 		"notice: service web uses random host ports for its replicas. Run docker compose port --index <n> web 3000 to find the host port",
 	}}})
-	r := convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "replicas: 2", pod+"\n  - {name: IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}"))
+	r := convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "replicas: 2", pod+`
+  - {name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+  - {name: IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}`))
 	require.Len(t, r.Project.Services, 2)
 	for name, svc := range r.Project.Services {
 		assert.Equal(t, name, *svc.Environment["POD"])

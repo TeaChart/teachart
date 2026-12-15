@@ -203,9 +203,14 @@ func (c *converter) reportPortConflicts() {
 	owners := map[published][]string{}
 	entries := map[published]int{}
 	for _, name := range sortedKeys(c.services) {
-		for _, port := range c.services[name].Ports {
+		svc := c.services[name]
+		for _, port := range svc.Ports {
 			if port.Published == "" {
-				c.warn(WarningNotice, "service %s uses random host ports for its replicas. Run docker compose port --index <n> %s %d to find the host port", name, name, port.Target)
+				if svc.Deploy != nil && svc.Deploy.Replicas != nil && *svc.Deploy.Replicas == 1 {
+					c.warn(WarningNotice, "replica %s uses a random host port. Run docker compose port --index 1 %s %d to find the host port", name, name, port.Target)
+				} else {
+					c.warn(WarningNotice, "service %s uses random host ports for its replicas. Run docker compose port --index <n> %s %d to find the host port", name, name, port.Target)
+				}
 				continue
 			}
 			key := published{host: port.Published, protocol: port.Protocol}

@@ -31,19 +31,22 @@ type skipGroup struct {
 }
 
 type workload struct {
-	claimVolumes map[string]string
-	kind         string
-	name         string
-	namespace    string
-	ordinal      int
-	stateful     *appsv1.StatefulSet
-	rawSpec      map[string]any
-	split        bool
-	podLabels    map[string]string
-	replicas     *int32
-	pod          corev1.PodSpec
-	isJob        bool
-	preInstall   bool
+	claimVolumes  map[string]string
+	sharedVolumes map[string]string
+	podName       string
+	ipService     string
+	kind          string
+	name          string
+	namespace     string
+	ordinal       int
+	stateful      *appsv1.StatefulSet
+	rawSpec       map[string]any
+	split         bool
+	podLabels     map[string]string
+	replicas      *int32
+	pod           corev1.PodSpec
+	isJob         bool
+	preInstall    bool
 
 	mainServices []string
 	allServices  []string
@@ -62,17 +65,16 @@ type converter struct {
 	k8sService []serviceInput
 	manifests  []object
 	claims     map[string]corev1.PersistentVolumeClaimSpec
-	onPodIP    map[string]func(string)
+	onPodIP    map[string][]func(string)
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
 
-	services      map[string]*types.ServiceConfig
-	volumes       types.Volumes
-	configs       types.Configs
-	secretsC      types.Secrets
-	files         map[string]File
-	volumeOwners  map[string]string
-	memoryDropped map[string]bool
+	services        map[string]*types.ServiceConfig
+	volumes         types.Volumes
+	configs         types.Configs
+	secretsC        types.Secrets
+	files           map[string]File
+	reservedVolumes map[string]bool
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
@@ -80,19 +82,18 @@ type converter struct {
 
 func newConverter(opts Options) *converter {
 	return &converter{
-		opts:          opts,
-		claims:        map[string]corev1.PersistentVolumeClaimSpec{},
-		onPodIP:       map[string]func(string){},
-		configMaps:    map[string]corev1.ConfigMap{},
-		secrets:       map[string]corev1.Secret{},
-		services:      map[string]*types.ServiceConfig{},
-		volumes:       types.Volumes{},
-		configs:       types.Configs{},
-		secretsC:      types.Secrets{},
-		files:         map[string]File{},
-		volumeOwners:  map[string]string{},
-		memoryDropped: map[string]bool{},
-		skipped:       map[skipGroup][]string{},
+		opts:            opts,
+		claims:          map[string]corev1.PersistentVolumeClaimSpec{},
+		onPodIP:         map[string][]func(string){},
+		configMaps:      map[string]corev1.ConfigMap{},
+		secrets:         map[string]corev1.Secret{},
+		services:        map[string]*types.ServiceConfig{},
+		volumes:         types.Volumes{},
+		configs:         types.Configs{},
+		secretsC:        types.Secrets{},
+		files:           map[string]File{},
+		reservedVolumes: map[string]bool{},
+		skipped:         map[skipGroup][]string{},
 	}
 }
 
@@ -203,6 +204,7 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		c.claims[pvc.Name] = pvc.Spec
+		c.reservedVolumes[pvc.Name] = true
 	case "Deployment":
 		var d appsv1.Deployment
 		if err := obj.decode(&d); err != nil {
@@ -246,6 +248,11 @@ func (c *converter) collect(obj object) error {
 		c.manifests = append(c.manifests, obj)
 	}
 	if w != nil {
+		for _, volume := range w.pod.Volumes {
+			if pvc := volume.PersistentVolumeClaim; pvc != nil {
+				c.reservedVolumes[pvc.ClaimName] = true
+			}
+		}
 		w.kind, w.name = obj.kind, obj.meta.Name
 		w.namespace = obj.meta.Namespace
 		if w.namespace == "" {
