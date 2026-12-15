@@ -112,20 +112,20 @@ type serviceName struct {
 	name      string
 	container corev1.Container
 	init      bool
-	primary   bool
+	index     int
 }
 
 func serviceNames(w *workload, base string) []serviceName {
 	var names []serviceName
-	for _, ctr := range w.pod.InitContainers {
-		names = append(names, serviceName{name: base + "-init-" + ctr.Name, container: ctr, init: true})
+	for i, ctr := range w.pod.InitContainers {
+		names = append(names, serviceName{name: base + "-init-" + ctr.Name, container: ctr, init: true, index: i})
 	}
 	for i, ctr := range w.pod.Containers {
 		name := base
 		if len(w.pod.Containers) > 1 {
 			name = base + "-" + ctr.Name
 		}
-		names = append(names, serviceName{name: name, container: ctr, primary: i == 0})
+		names = append(names, serviceName{name: name, container: ctr, index: i})
 	}
 	return names
 }
@@ -241,9 +241,10 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		WorkingDir: ctr.WorkingDir,
 	}
 	inherited := c.resolveEnvFrom(svc.Name, ctr.EnvFrom)
-	svc.Extensions = w.serviceExtensions(n, inherited)
 	resolve := func(ip string) {
-		svc.Environment = c.environment(w, svc.Name, ctr.Env, inherited, ip)
+		env, literals := c.environment(w, svc.Name, ctr.Env, inherited, ip)
+		svc.Environment = env
+		svc.Extensions = w.serviceExtensions(n, inherited, literals)
 		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
 		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
@@ -426,13 +427,15 @@ func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSourc
 	return inherited
 }
 
-func (c *converter) environment(w *workload, service string, explicit, inherited []corev1.EnvVar, ip string) types.MappingWithEquals {
+func (c *converter) environment(w *workload, service string, explicit, inherited []corev1.EnvVar, ip string) (types.MappingWithEquals, map[int]string) {
 	env := types.MappingWithEquals{}
+	// A later env entry can overwrite a key reference with the same name.
+	literals := map[int]string{}
 	set := func(key, value string) { env[key] = &value }
 	for _, variable := range inherited {
 		set(variable.Name, variable.Value)
 	}
-	for _, variable := range explicit {
+	for i, variable := range explicit {
 		source := variable.ValueFrom
 		switch {
 		case source == nil:
@@ -449,6 +452,7 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 				c.warnMissingKey(service, variable.Name, "ConfigMap", ref.Name, ref.Key, ref.Optional)
 				continue
 			}
+			literals[i] = value
 			set(variable.Name, value)
 		case source.SecretKeyRef != nil:
 			ref := source.SecretKeyRef
@@ -462,7 +466,8 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 				c.warnMissingKey(service, variable.Name, "Secret", ref.Name, ref.Key, ref.Optional)
 				continue
 			}
-			set(variable.Name, string(value))
+			literals[i] = string(value)
+			set(variable.Name, literals[i])
 		case source.FieldRef != nil:
 			switch field := source.FieldRef.FieldPath; field {
 			case "metadata.name":
@@ -480,9 +485,9 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 	}
 
 	if len(env) == 0 {
-		return nil
+		return nil, literals
 	}
-	return env
+	return env, literals
 }
 
 func (c *converter) warnMissingReference(service, kind, name string, optional *bool) {

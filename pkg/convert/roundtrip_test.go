@@ -57,7 +57,9 @@ containers:
 args: [start]
 ports: []
 env: [{name: BIN, value: setup}]`,
-			"-db": `command: [run]
+			"-db": `pod: ` + name + `
+index: 0
+command: [run]
 primary: true
 args: ['--node=$(NODE)']
 env:
@@ -65,9 +67,13 @@ env:
 - {name: NODE, value: '$(POD).peers'}
 - {name: STATIC, value: constant}
 ports: [{name: db, containerPort: 5432, protocol: TCP}]`,
-			"-metrics": `ports: []
+			"-metrics": `pod: ` + name + `
+index: 1
+ports: []
 env: [{name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}]`,
-			"-proxy": `ports: [{name: signal, containerPort: 9000, protocol: SCTP}]`,
+			"-proxy": `pod: ` + name + `
+index: 2
+ports: [{name: signal, containerPort: 9000, protocol: SCTP}]`,
 		} {
 			ext := project.Services[name+suffix].Extensions[kubeKey].(map[string]any)
 			assert.Equal(t, parseYAML(t, want), ext["container"], name+suffix)
@@ -116,6 +122,8 @@ stringData: {ZONE: primary}`
 		assert.Equal(t, "live", *svc.Environment["STAGE"])
 		ext := svc.Extensions[kubeKey].(map[string]any)
 		assert.Equal(t, parseYAML(t, `ports: []
+pod: `+name+`
+index: 0
 primary: true
 envFrom:
 - {name: HOST, value: example}
@@ -132,6 +140,75 @@ env:
 - {name: COPY, value: '$(TEXT) $(PRICE) $$(HOST)'}
 - {name: REGION, value: '$(REGION)-final'}`), ext["container"])
 	}
+}
+
+func TestEnvFromWithoutExpressions(t *testing.T) {
+	const settings = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+data: {REGION: east, TEXT: '$(REGION) $$'}`
+	const pod = `initContainers:
+- name: prep
+  image: busybox
+  envFrom: &sources [{configMapRef: {name: settings}}]
+containers:
+- name: web
+  image: nginx
+  envFrom: *sources
+- name: agent
+  image: busybox
+  envFrom: *sources
+  env: [{name: REGION, value: west}]`
+	project := reloadCompose(t, convertManifest(t, joinDocs(settings, deployment("app", pod))))
+	for i, name := range []string{"app-web", "app-agent", "app-init-prep"} {
+		ext := project.Services[name].Extensions[kubeKey].(map[string]any)
+		container := ext["container"].(map[string]any)
+		assert.NotContains(t, container, "env")
+		assert.Equal(t, []any{map[string]any{"name": "REGION", "value": "east"}, map[string]any{"name": "TEXT", "value": "$(REGION) $$"}}, container["envFrom"])
+		if name == "app-init-prep" {
+			assert.NotContains(t, container, "pod")
+			assert.NotContains(t, container, "index")
+		} else {
+			assert.Equal(t, "app", container["pod"])
+			assert.Equal(t, i, container["index"])
+		}
+	}
+}
+
+func TestContainerEnvResolvesKeyReferencesInOrder(t *testing.T) {
+	const config = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+data: {text: '$(HOST) $$'}`
+	const secret = `apiVersion: v1
+kind: Secret
+metadata: {name: extra}
+stringData: {text: '$A $$(HOST)'}`
+	const pod = `containers:
+- name: app
+  image: busybox
+  env:
+  - {name: HOST, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+  - {name: TEXT, valueFrom: {configMapKeyRef: {name: settings, key: text}}}
+  - {name: COPY, value: '$(TEXT)'}
+  - {name: TEXT, valueFrom: {secretKeyRef: {name: extra, key: text}}}
+  - {name: SKIP, valueFrom: {secretKeyRef: {name: missing, key: text, optional: true}}}
+  - {name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}`
+	project := reloadCompose(t, convertManifest(t, joinDocs(config, secret, deployment("web", pod))))
+	svc := project.Services["web"]
+	assert.Equal(t, "$(HOST) $$", *svc.Environment["COPY"])
+	assert.Equal(t, "$A $$(HOST)", *svc.Environment["TEXT"])
+	ext := svc.Extensions[kubeKey].(map[string]any)
+	assert.Equal(t, parseYAML(t, `pod: web
+index: 0
+primary: true
+ports: []
+env:
+- {name: HOST, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+- {name: TEXT, value: '$$(HOST) $$$$'}
+- {name: COPY, value: '$(TEXT)'}
+- {name: TEXT, value: '$$A $$$$(HOST)'}
+- {name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}`), ext["container"])
 }
 
 func TestManifestPreservesNulls(t *testing.T) {

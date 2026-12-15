@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	corev1 "k8s.io/api/core/v1"
@@ -115,7 +116,7 @@ func preserveExpressions(ctr corev1.Container) bool {
 	return slices.ContainsFunc(ctr.Command, variableReference.MatchString) || slices.ContainsFunc(ctr.Args, variableReference.MatchString)
 }
 
-func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []corev1.EnvVar) map[string]any {
+func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []corev1.EnvVar, literals map[int]string) map[string]any {
 	ports := make([]any, 0, len(ctr.Ports))
 	for _, p := range ctr.Ports {
 		port := map[string]any{"containerPort": int(p.ContainerPort)}
@@ -128,14 +129,6 @@ func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []cor
 		ports = append(ports, port)
 	}
 	m := map[string]any{"ports": ports}
-	if !preserveExpressions(ctr) {
-		return m
-	}
-	for _, key := range []string{"env", "command", "args"} {
-		if list, ok := raw[key].([]any); ok {
-			m[key] = list
-		}
-	}
 	if len(ctr.EnvFrom) > 0 {
 		envFrom := make([]any, 0, len(inherited))
 		for _, v := range inherited {
@@ -143,10 +136,34 @@ func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []cor
 		}
 		m["envFrom"] = envFrom
 	}
+	if !preserveExpressions(ctr) {
+		return m
+	}
+	for _, key := range []string{"command", "args"} {
+		if list, ok := raw[key].([]any); ok {
+			m[key] = list
+		}
+	}
+	if original, ok := raw["env"].([]any); ok {
+		env := make([]any, 0, len(original))
+		for i, item := range original {
+			v := ctr.Env[i]
+			if src := v.ValueFrom; src != nil && (src.ConfigMapKeyRef != nil || src.SecretKeyRef != nil) {
+				value, resolved := literals[i]
+				if !resolved {
+					continue
+				}
+				// Kubernetes expands dollars in plain env values after the round trip.
+				item = map[string]any{"name": v.Name, "value": strings.ReplaceAll(value, "$", "$$")}
+			}
+			env = append(env, item)
+		}
+		m["env"] = env
+	}
 	return m
 }
 
-func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar) types.Extensions {
+func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, literals map[int]string) types.Extensions {
 	ext := map[string]any{}
 	if w.pod.ServiceAccountName != "" {
 		ext["serviceAccountName"] = w.pod.ServiceAccountName
@@ -165,16 +182,16 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar) t
 	}
 	containers, _ := spec[key].([]any)
 	var raw map[string]any
-	for _, item := range containers {
-		ctr, _ := item.(map[string]any)
-		if name, _ := ctr["name"].(string); name == n.container.Name {
-			raw = ctr
-			break
-		}
+	if n.index < len(containers) {
+		raw, _ = containers[n.index].(map[string]any)
 	}
-	container := containerMetadata(n.container, raw, inherited)
-	if n.primary {
-		container["primary"] = true
+	container := containerMetadata(n.container, raw, inherited, literals)
+	if !n.init {
+		container["pod"] = w.name
+		container["index"] = n.index
+		if n.index == 0 {
+			container["primary"] = true
+		}
 	}
 	ext["container"] = container
 	for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {

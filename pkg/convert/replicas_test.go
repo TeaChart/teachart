@@ -61,6 +61,8 @@ services:
 		service := doc["services"].(map[string]any)[name].(map[string]any)
 		assert.Equal(t, parseYAML(t, fmt.Sprintf(`serviceAccountName: cache
 container:
+  pod: cache-%[1]d
+  index: 0
   primary: true
   ports: [{name: client, containerPort: 6379}]
   env:
@@ -74,7 +76,7 @@ statefulSet:
   name: cache
   serviceName: peers
   replicas: 3
-  ordinal: %d
+  ordinal: %[1]d
   podManagementPolicy: OrderedReady
   volumeClaimTemplates:
   - apiVersion: v1
