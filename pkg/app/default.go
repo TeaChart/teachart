@@ -13,6 +13,7 @@ const (
 	DefaultValuesFileName       string = "values.yaml"
 	DefaultValuesSchemaFileName string = "values.schema.json"
 	DefaultNotesFileName        string = "NOTES.txt"
+	DefaultComposeFileName      string = "compose.yaml"
 
 	// docker compose
 	DefaultTempDirName string = ".teachart"
@@ -27,6 +28,12 @@ appVersion: "0.0.1"
 const DefaultValuesFile string = `# Default values for %s.
 # This is a yaml file
 # You can use these values in your templates by {{ .Values.XXX }}.
+image: nginx:alpine
+`
+
+const DefaultComposeFile string = `services:
+  web:
+    image: {{ .Values.image | quote }}
 `
 
 const DefaultNotesFile string = `# Notes for %s.
