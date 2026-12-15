@@ -315,12 +315,18 @@ teachart lint ./mychart -p demo
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
 
-For pods with `emptyDir` mounts, teachart adds a one-shot Compose service if the pod sets `fsGroup` or any
-regular or init container has a nonzero `runAsUser` (including one inherited from the pod).
+For `emptyDir` volumes that need non-root access, teachart adds a one-shot Compose service. Any regular or init
+container with a nonzero `runAsUser` or `runAsNonRoot: true` qualifies. Container settings override pod defaults.
+An explicit UID of 0 takes precedence, and `fsGroup` alone does not trigger the helper.
 The helper `<service>-volume-permissions` uses the first regular container's service name, with a numeric suffix
-if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` on the `emptyDir` mounts
+if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` once per volume at `/teachart-volumes/<n>`
 to emulate Kubernetes permissions. All containers in the pod wait for it to succeed.
 The helper carries `x-kubernetes.composeOnly: true`.
+
+An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
+When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
+Containers cannot share these mounts. teachart warns when sharing is lost or non-root write permissions on
+anonymous volumes cannot be adjusted. Replicas split into separate services can each use their own helper.
 
 #### Replicas and environment variables
 
@@ -394,7 +400,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `healthcheck` (`CMD` or `CMD-SHELL`) | Exec liveness and readiness probes, using `/bin/sh -c` for shell commands. Interval, timeout, start period and retries set period, timeout, initial delay and failure threshold |
 | `deploy.resources.limits` / `reservations` | CPU and memory `resources.limits` / `requests` |
 | Anonymous volume | A separate `emptyDir` for each mount, with a notice |
-| Named volume shared with the generated permissions helper | Restored as an `emptyDir` shared within the pod. Keep the `depends_on` entry pointing to the helper so teachart can identify the volume |
+| Named volume with `x-kubernetes.emptyDir: true` | Restored as an `emptyDir` shared within the pod. Compose-only services and their dependencies do not determine storage type |
 | Ordinary named volume | PVC with the Compose volume key normalized to a DNS label (`db_data` becomes `db-data`). The default access mode is `ReadWriteOnce`. Conversion fails if two keys produce the same PVC name |
 | Bind mount of a project file or a TeaChart render file or directory | Read-only ConfigMap at the same target, one key per file |
 | Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
@@ -439,6 +445,7 @@ x-kubernetes:
 | Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
+| Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
@@ -516,7 +523,7 @@ for each affected image from the sample tables.
 | Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
 | `subPath` on a PVC volume or `emptyDir`, or no matching ConfigMap/Secret key | Skip the mount |
-| Shared `emptyDir` with `medium: Memory` | Notice. Use a named volume because services cannot share tmpfs |
+| Shared `emptyDir` with `medium: Memory` | Notice. Use a named volume because services cannot share tmpfs. Services scaled by Compose get private tmpfs mounts |
 | Windows | Keep `hostPath` as supplied. Docker Desktop determines whether it works. Secret mode `0600` is not enforced |
 
 #### Compose → Helm

@@ -100,7 +100,7 @@ volumes:
 `)
 	result := convertManifest(t, shared)
 	assert.Contains(t, result.Project.Volumes, "web-cache")
-	assert.Equal(t, 1, countWarnings(result, WarningNotice, "emptyDir cache of Deployment web is shared by several containers; medium Memory is dropped because tmpfs cannot be shared"))
+	assert.Equal(t, 1, countWarnings(result, WarningNotice, "emptyDir cache of Deployment web uses a named volume instead of medium Memory because Compose services cannot share tmpfs"))
 	for _, name := range []string{"web-a", "web-b"} {
 		require.Len(t, result.Project.Services[name].Volumes, 1)
 		assert.Equal(t, "volume", result.Project.Services[name].Volumes[0].Type)

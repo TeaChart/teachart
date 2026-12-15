@@ -64,7 +64,6 @@ type unit struct {
 	labels        map[string]string
 	ports         []object
 	inheritedFile string
-	emptyDirs     map[string]bool
 }
 
 func (u *unit) once() bool {
@@ -270,7 +269,7 @@ func (b *builder) plan() error {
 	names := map[string]string{}
 	pods := map[string][]*unit{}
 	groups := map[string][]*unit{}
-	composeOnly := types.Services{}
+	composeOnly := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
 		svc := b.project.Services[key]
 		ext, err := xkube.DecodeService(key, svc.Extensions)
@@ -278,7 +277,7 @@ func (b *builder) plan() error {
 			return err
 		}
 		if ext.ComposeOnly {
-			composeOnly[key] = svc
+			composeOnly[key] = true
 			continue
 		}
 		if svc.Image == "" {
@@ -297,8 +296,7 @@ func (b *builder) plan() error {
 		if len(composeOnly) > 0 {
 			u.svc.DependsOn = maps.Clone(u.svc.DependsOn)
 			for name := range u.svc.DependsOn {
-				if helper, ok := composeOnly[name]; ok {
-					u.restoreEmptyDirs(name, helper)
+				if composeOnly[name] {
 					delete(u.svc.DependsOn, name)
 				}
 			}

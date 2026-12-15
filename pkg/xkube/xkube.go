@@ -79,6 +79,7 @@ type StatefulSet struct {
 }
 
 type Volume struct {
+	EmptyDir         bool     `json:"emptyDir,omitempty"`
 	AccessModes      []string `json:"accessModes,omitempty"`
 	Size             string   `json:"size,omitempty"`
 	StorageClassName *string  `json:"storageClassName,omitempty"`

@@ -75,7 +75,7 @@ func (c *converter) convertWorkloads() error {
 		}
 	}
 	for _, w := range c.workloads {
-		if len(w.permissionMounts) > 0 {
+		if w.nonRoot && len(w.sharedVolumes) > 0 {
 			c.addVolumePermissions(w)
 		}
 	}
@@ -169,9 +169,7 @@ func (c *converter) convertWorkload(w *workload) error {
 		w.primaryService = names[0].name
 	}
 	w.sharedVolumes = map[string]string{}
-	if needsVolumePermissions(w.pod) {
-		w.permissionMounts = map[string]string{}
-	}
+	w.nonRoot = needsVolumePermissions(w.pod)
 	mounts := countVolumeMounts(w.pod)
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}

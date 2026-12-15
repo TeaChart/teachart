@@ -206,17 +206,21 @@ func TestAnonymousVolumes(t *testing.T) {
 }
 
 func TestComposeOnlyDependencyKeepsNamedPVC(t *testing.T) {
-	volume := types.ServiceVolumeConfig{Type: "volume", Source: "data", Target: "/data"}
+	volume := types.ServiceVolumeConfig{Type: "volume", Source: "data", Target: "/data", Volume: &types.ServiceVolumeVolume{NoCopy: true}}
 	p := &types.Project{Name: "demo", Volumes: types.Volumes{"data": {}}, Services: types.Services{
-		"app":                    {Image: "app", Volumes: []types.ServiceVolumeConfig{volume}, DependsOn: types.DependsOnConfig{"app-volume-permissions": {Required: true}}},
-		"app-volume-permissions": {Image: "busybox", Volumes: []types.ServiceVolumeConfig{volume}, Extensions: types.Extensions{"x-kubernetes": map[string]any{"composeOnly": true}}},
+		"db": {Image: "db", Volumes: []types.ServiceVolumeConfig{volume}, DependsOn: types.DependsOnConfig{"db-volume-permissions": {Required: true}}},
+		"db-volume-permissions": {
+			Image: "alpine:3.25.0", User: "root", Restart: "no",
+			Command: types.ShellCommand{"chmod", "0777", "/data"}, Volumes: []types.ServiceVolumeConfig{volume},
+			Extensions: types.Extensions{"x-kubernetes": map[string]any{"composeOnly": true}},
+		},
 	}}
 	r, err := Convert(p, "")
 	require.NoError(t, err)
 	docs := render(t, r)
 	require.Len(t, docs, 2)
 	require.Contains(t, docs, "PersistentVolumeClaim/data")
-	pod := decode[apps.Deployment](t, docs, "Deployment/app").Spec.Template.Spec
+	pod := decode[apps.Deployment](t, docs, "Deployment/db").Spec.Template.Spec
 	require.Equal(t, "data", pod.Volumes[0].PersistentVolumeClaim.ClaimName)
 }
 

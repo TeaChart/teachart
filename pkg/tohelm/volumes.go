@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -262,26 +261,6 @@ func fileTarget(source, target string, secret bool) string {
 	return "/" + target
 }
 
-var permissionsHelper = regexp.MustCompile(`-volume-permissions(-[0-9]+)?$`)
-
-// Compose requires named volumes to share an emptyDir with the permissions helper.
-func (u *unit) restoreEmptyDirs(name string, helper types.ServiceConfig) {
-	if !permissionsHelper.MatchString(name) || helper.User != "root" || helper.Restart != "no" {
-		return
-	}
-	if len(helper.Command) < 3 || helper.Command[0] != "chmod" || helper.Command[1] != "0777" {
-		return
-	}
-	if u.emptyDirs == nil {
-		u.emptyDirs = map[string]bool{}
-	}
-	for _, v := range helper.Volumes {
-		if v.Type == types.VolumeTypeVolume && v.Source != "" && v.Volume != nil && v.Volume.NoCopy && slices.Contains(helper.Command[2:], v.Target) {
-			u.emptyDirs[v.Source] = true
-		}
-	}
-}
-
 func (p *podVolumes) emptyDir(source string) string {
 	if name := p.emptyDirs[source]; name != "" {
 		return name
@@ -331,7 +310,7 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			if v.Volume != nil && v.Volume.Subpath != "" {
 				mount["subPath"] = slash(v.Volume.Subpath)
 			}
-			if v.Source == "" || u.emptyDirs[v.Source] {
+			if v.Source == "" || b.volumes[v.Source].EmptyDir {
 				mount["name"] = p.emptyDir(v.Source)
 				if v.Source == "" {
 					b.warn(convert.WarningNotice, "%s: mapped anonymous volume at %s to emptyDir", u.key, target)

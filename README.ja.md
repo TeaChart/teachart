@@ -315,11 +315,17 @@ teachart lint ./mychart -p demo
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
 
-`emptyDir` をマウントする Pod に `fsGroup` が設定されている場合、または通常コンテナか初期化コンテナのいずれかで
-`runAsUser` が 0 以外の場合（Pod から継承した値を含む）、teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。
+`emptyDir` をマウントする Pod の通常コンテナか初期化コンテナのいずれかで `runAsUser` が 0 以外、または `runAsNonRoot` が `true` の場合、
+teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。コンテナの設定は Pod の既定値を上書きします。
+明示的に指定した UID 0 が優先され、`fsGroup` だけではヘルパーは追加されません。
 `<service>` には最初の通常コンテナのサービス名を使い、名前が重複する場合は末尾に番号を付けます。
-このヘルパーは `alpine:3.25.0` 上で root として `emptyDir` のマウント先に `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
+このヘルパーは `alpine:3.25.0` 上で root として各ボリュームの `/teachart-volumes/<n>` に一度ずつ `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
 Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
+
+共有しない `medium: Memory` ボリュームには元のサイズ制限とモード `01777` を設定した tmpfs を使い、ヘルパーは使いません。
+Compose が同じサービスを複数のレプリカに拡張する場合、各レプリカは個別の匿名ボリュームまたは tmpfs を使います。
+コンテナ間で共有できない場合や、非 root ユーザー向けに匿名ボリュームの書き込み権限を調整できない場合は通知します。
+別々のサービスに分割したレプリカにはそれぞれヘルパーを使えます。
 
 #### レプリカと環境変数
 
@@ -393,7 +399,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
 | `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
 | 匿名ボリューム | マウントごとに個別の `emptyDir` を作成して通知 |
-| 自動生成された権限設定用ヘルパーと共有する名前付きボリューム | Pod 内で共有する `emptyDir` として復元。teachart が対象のボリュームを識別できるように、ヘルパーを依存先とする `depends_on` 項目を残す |
+| `x-kubernetes.emptyDir: true` が付いた名前付きボリューム | Pod 内で共有する `emptyDir` として復元。Compose 専用のサービスとその依存関係はストレージの種類に影響しない |
 | 通常の名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗 |
 | プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
@@ -438,6 +444,7 @@ x-kubernetes:
 | トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
+| 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
 ハッシュには、ワークロード名、NUL バイト一つ、コンテナ名を順に連結して計算した SHA-256 の先頭 12 桁の 16 進数を使います。
@@ -514,7 +521,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
 | 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
 | PVC ボリュームや `emptyDir` の `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
-| `medium: Memory` の共有 `emptyDir` | サービス間で tmpfs を共有できないため、通知して名前付きボリュームに変更 |
+| `medium: Memory` の共有 `emptyDir` | サービス間で tmpfs を共有できないため、通知して名前付きボリュームに変更。Compose で拡張するサービスには個別の tmpfs を使用 |
 | Windows | `hostPath` をそのまま出力。動作は Docker Desktop に依存。Secret のモード `0600` は強制されない |
 
 #### Compose → Helm

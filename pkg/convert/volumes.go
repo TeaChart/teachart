@@ -22,18 +22,24 @@ const (
 
 func needsVolumePermissions(pod corev1.PodSpec) bool {
 	var podUID *int64
+	var podNonRoot *bool
 	if ctx := pod.SecurityContext; ctx != nil {
-		if ctx.FSGroup != nil {
-			return true
-		}
-		podUID = ctx.RunAsUser
+		podUID, podNonRoot = ctx.RunAsUser, ctx.RunAsNonRoot
 	}
 	nonRoot := func(ctr corev1.Container) bool {
-		uid := podUID
-		if ctx := ctr.SecurityContext; ctx != nil && ctx.RunAsUser != nil {
-			uid = ctx.RunAsUser
+		uid, required := podUID, podNonRoot
+		if ctx := ctr.SecurityContext; ctx != nil {
+			if ctx.RunAsUser != nil {
+				uid = ctx.RunAsUser
+			}
+			if ctx.RunAsNonRoot != nil {
+				required = ctx.RunAsNonRoot
+			}
 		}
-		return uid != nil && *uid != 0
+		if uid != nil {
+			return *uid != 0
+		}
+		return required != nil && *required
 	}
 	return slices.ContainsFunc(pod.InitContainers, nonRoot) || slices.ContainsFunc(pod.Containers, nonRoot)
 }
@@ -52,11 +58,12 @@ func (c *converter) addVolumePermissions(w *workload) {
 		Command:    types.ShellCommand{"chmod", "0777"},
 		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
 	}
-	for _, target := range sortedKeys(w.permissionMounts) {
+	for i, source := range slices.Compact(slices.Sorted(maps.Values(w.sharedVolumes))) {
+		target := fmt.Sprintf("/teachart-volumes/%d", i)
 		helper.Command = append(helper.Command, target)
 		helper.Volumes = append(helper.Volumes, types.ServiceVolumeConfig{
 			Type:   types.VolumeTypeVolume,
-			Source: w.permissionMounts[target],
+			Source: source,
 			Target: target,
 			// The helper image must not populate the application's empty directory.
 			Volume: &types.ServiceVolumeVolume{NoCopy: true},
@@ -71,14 +78,15 @@ func (c *converter) addVolumePermissions(w *workload) {
 
 func countVolumeMounts(pod corev1.PodSpec) map[string]int {
 	counts := map[string]int{}
-	for _, ctr := range pod.InitContainers {
-		for _, mount := range ctr.VolumeMounts {
-			counts[mount.Name]++
-		}
-	}
-	for _, ctr := range pod.Containers {
-		for _, mount := range ctr.VolumeMounts {
-			counts[mount.Name]++
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for _, ctr := range containers {
+			seen := map[string]bool{}
+			for _, mount := range ctr.VolumeMounts {
+				if !seen[mount.Name] {
+					counts[mount.Name]++
+					seen[mount.Name] = true
+				}
+			}
 		}
 	}
 	return counts
@@ -208,36 +216,19 @@ func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, namespa
 	}
 }
 
-// emptyDir volumes shared by several containers of a pod become named volumes,
-// because anonymous volumes cannot be shared between services.
 func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, shared bool) {
 	if mount.SubPath != "" {
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on an emptyDir is not supported", mount.Name, svc.Name)
 		return
 	}
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
+	scaled := w.replicas != nil && *w.replicas > 1
+	if scaled && shared {
+		c.warn(WarningNotice, "emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", volume.Name, w.kind, w.name, svc.Name)
+	}
 	switch {
-	case shared || w.permissionMounts != nil:
-		name, ok := w.sharedVolumes[volume.Name]
-		if !ok {
-			owner := w.podID + "/emptyDir/" + volume.Name
-			name = c.reserveVolume(w.name+"-"+volume.Name, owner)
-			w.sharedVolumes[volume.Name] = name
-			if memory {
-				c.warn(WarningNotice, "emptyDir %s of %s %s is shared by several containers; medium Memory is dropped because tmpfs cannot be shared", volume.Name, w.kind, w.name)
-			}
-		}
-		c.mountNamedVolume(svc, name, mount)
-		if w.permissionMounts != nil {
-			target := mount.MountPath
-			// Different containers can mount distinct volumes at the same path.
-			for i := 1; w.permissionMounts[target] != "" && w.permissionMounts[target] != name; i++ {
-				target = fmt.Sprintf("/teachart-volume-%d", i)
-			}
-			w.permissionMounts[target] = name
-		}
-	case memory:
-		tmpfs := &types.ServiceVolumeTmpfs{}
+	case memory && (!shared || scaled):
+		tmpfs := &types.ServiceVolumeTmpfs{Mode: 0o1777}
 		if limit := volume.EmptyDir.SizeLimit; limit != nil {
 			tmpfs.Size = types.UnitBytes(limit.Value())
 		}
@@ -246,7 +237,22 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 			Target: mount.MountPath,
 			Tmpfs:  tmpfs,
 		})
+	case !scaled && (shared || w.nonRoot):
+		name, ok := w.sharedVolumes[volume.Name]
+		if !ok {
+			owner := w.podID + "/emptyDir/" + volume.Name
+			name = c.reserveVolume(w.name+"-"+volume.Name, owner)
+			w.sharedVolumes[volume.Name] = name
+			c.volumes[name] = types.VolumeConfig{Extensions: types.Extensions{kubeKey: map[string]any{"emptyDir": true}}}
+			if memory {
+				c.warn(WarningNotice, "emptyDir %s of %s %s uses a named volume instead of medium Memory because Compose services cannot share tmpfs", volume.Name, w.kind, w.name)
+			}
+		}
+		c.mountNamedVolume(svc, name, mount)
 	default:
+		if scaled && w.nonRoot {
+			c.warn(WarningNotice, "emptyDir %s of replicated %s %s: Compose does not adjust non-root write permissions on per-replica anonymous volumes", volume.Name, w.kind, w.name)
+		}
 		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
 			Type:     types.VolumeTypeVolume,
 			Target:   mount.MountPath,

@@ -315,10 +315,15 @@ teachart lint ./mychart -p demo
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
 
-对于挂载了 `emptyDir` 的 Pod，如果设置了 `fsGroup`，或任一普通容器或初始化容器的 `runAsUser` 非零（包括从 Pod 继承的值），
+对于挂载了 `emptyDir` 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
 teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
-该服务使用 `alpine:3.25.0` 镜像，以 root 身份对 `emptyDir` 挂载点执行 `chmod 0777`，模拟 Kubernetes 的目录权限。
+容器设置覆盖 Pod 默认值。显式指定 UID 为 0 时以该值为准，仅设置 `fsGroup` 不会触发该服务。
+该服务使用 `alpine:3.25.0` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个卷执行一次 `chmod 0777`，模拟 Kubernetes 的目录权限。
 Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
+
+未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
+由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。
+拆分为独立服务的副本可以各自使用权限设置服务。
 
 #### 副本和环境变量
 
@@ -390,7 +395,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
 | `deploy.resources.limits` / `reservations` | CPU 和内存的 `resources.limits` / `requests` |
 | 匿名卷 | 每个挂载点生成一个独立的 `emptyDir`，并显示提示 |
-| 与自动生成的权限设置服务共享的命名卷 | 还原为 Pod 内共享的 `emptyDir`。请保留指向权限设置服务的 `depends_on` 条目，以便 teachart 识别这些卷 |
+| 带有 `x-kubernetes.emptyDir: true` 的命名卷 | 还原为 Pod 内共享的 `emptyDir`。仅用于 Compose 的服务及其依赖关系不影响存储类型 |
 | 普通命名卷 | 将 Compose 卷的键名规范化为 DNS 标签后用作 PVC 名（`db_data` 变为 `db-data`）。默认访问模式为 `ReadWriteOnce`。两个键名规范化后得到相同的 PVC 名时，转换失败 |
 | 绑定挂载项目内文件或 TeaChart 渲染目录中的文件、目录 | 只读 ConfigMap，挂载到原目标路径，每个文件一个键 |
 | 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
@@ -435,6 +440,7 @@ x-kubernetes:
 | 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
+| 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
@@ -510,7 +516,7 @@ make test-e2e-kind
 | 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
 | PVC 卷或 `emptyDir` 使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
-| 共享的 `emptyDir` 使用 `medium: Memory` | 提示并改用命名卷，因为服务之间无法共享 tmpfs |
+| 共享的 `emptyDir` 使用 `medium: Memory` | 提示并改用命名卷，因为服务之间无法共享 tmpfs。由 Compose 扩展的服务使用独立的 tmpfs 挂载 |
 | Windows | 原样保留 `hostPath`，能否使用取决于 Docker Desktop。不强制执行 Secret 的 `0600` 权限 |
 
 #### Compose → Helm

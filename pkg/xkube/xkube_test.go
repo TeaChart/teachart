@@ -29,6 +29,18 @@ func TestInheritedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "envFrom[1].name")
 }
 
+func TestVolumeEmptyDir(t *testing.T) {
+	for _, value := range []bool{false, true} {
+		v, err := DecodeVolume("work", map[string]any{Key: map[string]any{"emptyDir": value}})
+		require.NoError(t, err)
+		require.Equal(t, value, v.EmptyDir)
+	}
+	for _, value := range []any{"true", 1, nil} {
+		_, err := DecodeVolume("work", map[string]any{Key: map[string]any{"emptyDir": value}})
+		require.ErrorContains(t, err, "volumes.work.x-kubernetes.emptyDir")
+	}
+}
+
 func TestComposeOnly(t *testing.T) {
 	for _, value := range []bool{false, true} {
 		w, err := DecodeService("helper", map[string]any{Key: map[string]any{"composeOnly": value}})
