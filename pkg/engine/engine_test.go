@@ -74,7 +74,7 @@ func TestTeaChartDependencies(t *testing.T) {
 	assert.Contains(t, secondary, "backup:")
 	assert.Contains(t, secondary, "image: custom")
 	paths := e.GetConfigPaths(files)
-	assert.ElementsMatch(t, []string{
+	assert.Equal(t, []string{
 		filepath.Join(chart.TempDir, "compose.yaml"),
 		filepath.Join(chart.TempDir, "charts/primary/services/sub.yaml"),
 		filepath.Join(chart.TempDir, "charts/secondary/services/sub.yaml"),
@@ -82,7 +82,42 @@ func TestTeaChartDependencies(t *testing.T) {
 	for _, p := range paths {
 		assert.FileExists(t, p)
 	}
+	files["parent/templates/a.yml"] = "services: {}"
+	files["parent/templates/z.yaml"] = "services: {}"
+	assert.Equal(t, []string{
+		filepath.Join(chart.TempDir, "a.yml"),
+		filepath.Join(chart.TempDir, "compose.yaml"),
+		filepath.Join(chart.TempDir, "z.yaml"),
+		filepath.Join(chart.TempDir, "charts/primary/services/sub.yaml"),
+		filepath.Join(chart.TempDir, "charts/secondary/services/sub.yaml"),
+	}, e.GetConfigPaths(files))
 	assert.NoDirExists(t, filepath.Join(parentDir, "charts"))
+}
+
+func TestConflictingTemplateDestinations(t *testing.T) {
+	for _, target := range []string{"charts/cache/compose.yaml", "charts/cache"} {
+		t.Run(target, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{
+				"Chart.yaml":                          "name: parent\nversion: 1.0.0\n",
+				"templates/independent.yaml":          "services: {}",
+				"templates/" + target:                 "from parent",
+				"charts/cache/Chart.yaml":             "name: cache\nversion: 1.0.0\n",
+				"charts/cache/templates/compose.yaml": "from child",
+			} {
+				path := filepath.Join(dir, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+			}
+			chart := values.TeaChart{TempDir: filepath.Join(t.TempDir(), "output")}
+			e, err := NewRenderEngine(dir, &chart, true, helmchart.Dependencies{})
+			require.NoError(t, err)
+			_, err = e.Render(helm_values.Options{}, true)
+			require.ErrorContains(t, err, "parent/templates/"+target)
+			require.ErrorContains(t, err, "parent/charts/cache/templates/compose.yaml")
+			require.NoDirExists(t, chart.TempDir)
+		})
+	}
 }
 
 func TestDisabledDependencies(t *testing.T) {

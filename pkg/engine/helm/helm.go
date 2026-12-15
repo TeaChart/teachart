@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/yp05327/teachart/pkg/helmchart"
@@ -18,8 +20,9 @@ import (
 )
 
 type Helm struct {
-	engine *helm_engine.Engine
-	chart  *chart.Chart
+	engine          *helm_engine.Engine
+	chart           *chart.Chart
+	hasDependencies bool
 
 	teachart *values.TeaChart
 }
@@ -35,8 +38,9 @@ func New(chartDir string, teachart *values.TeaChart, strict bool, deps helmchart
 		engine: &helm_engine.Engine{
 			Strict: strict,
 		},
-		chart:    chart,
-		teachart: teachart,
+		chart:           chart,
+		hasDependencies: len(chart.Dependencies()) > 0,
+		teachart:        teachart,
 	}, nil
 }
 
@@ -59,6 +63,11 @@ func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Val
 }
 
 func (h *Helm) save(files map[string]string) error {
+	type destination struct {
+		source string
+		path   string
+	}
+	outputs := make(map[string]destination, len(files))
 	for fileName, content := range files {
 		if len(content) == 0 {
 			continue
@@ -68,6 +77,24 @@ func (h *Helm) save(files map[string]string) error {
 		if strings.EqualFold(path, release.Path(h.teachart.TempDir)) {
 			return fmt.Errorf("template %s conflicts with the release record", fileName)
 		}
+		key := path
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if other, ok := outputs[key]; ok {
+			return fmt.Errorf("templates %q and %q both write to %q", other.source, fileName, path)
+		}
+		outputs[key] = destination{source: fileName, path: path}
+	}
+	for key, output := range outputs {
+		for dir := filepath.Dir(key); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if other, ok := outputs[dir]; ok {
+				return fmt.Errorf("templates %q and %q require %q as both a file and a directory", other.source, output.source, other.path)
+			}
+		}
+	}
+	for _, output := range outputs {
+		path := output.path
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
@@ -75,7 +102,7 @@ func (h *Helm) save(files map[string]string) error {
 		if filepath.Ext(path) == ".sh" {
 			perm = 0755
 		}
-		if err := os.WriteFile(path, []byte(content), perm); err != nil {
+		if err := os.WriteFile(path, []byte(files[output.source]), perm); err != nil {
 			return err
 		}
 	}
@@ -84,6 +111,8 @@ func (h *Helm) save(files map[string]string) error {
 
 func (h *Helm) GetConfigPaths(files map[string]string) []string {
 	paths := make([]string, 0, len(files))
+	var children []string
+	prefix := h.chart.Name() + "/charts/"
 	for fileName, data := range files {
 		if len(data) == 0 {
 			continue
@@ -91,10 +120,18 @@ func (h *Helm) GetConfigPaths(files map[string]string) []string {
 		path := h.getSavePath(fileName)
 		ext := filepath.Ext(path)
 		if ext == ".yaml" || ext == ".yml" {
-			paths = append(paths, path)
+			if strings.HasPrefix(fileName, prefix) {
+				children = append(children, path)
+			} else {
+				paths = append(paths, path)
+			}
 		}
 	}
-	return paths
+	if h.hasDependencies {
+		slices.Sort(paths)
+		slices.Sort(children)
+	}
+	return append(paths, children...)
 }
 
 func (h *Helm) getSavePath(fileName string) string {

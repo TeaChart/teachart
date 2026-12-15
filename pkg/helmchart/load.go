@@ -56,12 +56,24 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 	if depth > maxDependencyDepth {
 		return fmt.Errorf("chart %q has dependencies nested deeper than %d levels", ch.Name(), maxDependencyDepth)
 	}
+	if d.teachart && depth > 0 {
+		if err := checkTeaChart(ch); err != nil {
+			return err
+		}
+	}
 
+	var dirs map[*byte]string
+	if d.teachart && baseDir != "" && len(ch.Dependencies()) > 0 {
+		dirs = vendoredDirs(ch, baseDir)
+	}
 	present := map[string]*chart.Chart{}
 	for _, sub := range ch.Dependencies() {
 		present[sub.Name()] = sub
 		if d.teachart {
-			subDir := vendoredDir(baseDir, sub.Name())
+			var subDir string
+			if data := rawChartYAML(sub); len(data) > 0 {
+				subDir = dirs[&data[0]]
+			}
 			if err := d.attachMissingDependencies(sub, subDir, depth+1); err != nil {
 				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
 			}
@@ -91,14 +103,29 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 	return nil
 }
 
-func vendoredDir(baseDir, name string) string {
-	if baseDir != "" {
-		dir := filepath.Join(baseDir, "charts", name)
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			return dir
+func rawChartYAML(ch *chart.Chart) []byte {
+	for _, file := range ch.Raw {
+		if file.Name == "Chart.yaml" {
+			return file.Data
 		}
 	}
-	return ""
+	return nil
+}
+
+func vendoredDirs(ch *chart.Chart, baseDir string) map[*byte]string {
+	// Helm shares each unpacked file's byte slice with its parent. Identical metadata can come from different directories.
+	dirs := make(map[*byte]string)
+	for _, file := range ch.Raw {
+		rel, ok := strings.CutPrefix(file.Name, "charts/")
+		if !ok {
+			continue
+		}
+		dir, name, _ := strings.Cut(rel, "/")
+		if name == "Chart.yaml" && len(file.Data) > 0 {
+			dirs[&file.Data[0]] = filepath.Join(baseDir, "charts", dir)
+		}
+	}
+	return dirs
 }
 
 func (d Dependencies) resolve(ch *chart.Chart, dep *chart.Dependency, baseDir string, depth int) (*chart.Chart, error) {
@@ -106,26 +133,19 @@ func (d Dependencies) resolve(ch *chart.Chart, dep *chart.Dependency, baseDir st
 	if err != nil {
 		return nil, err
 	}
-	if d.teachart {
-		if err := checkTeaChart(sub); err != nil {
-			return nil, err
-		}
+	if d.teachart && sub.Name() != dep.Name {
+		return nil, fmt.Errorf("fetched chart name %q does not match declared name %q", sub.Name(), dep.Name)
 	}
 	return sub, d.attachMissingDependencies(sub, dir, depth+1)
 }
 
 func checkTeaChart(sub *chart.Chart) error {
-	for _, file := range sub.Raw {
-		if file.Name != "Chart.yaml" {
-			continue
-		}
-		kind, err := chartType(file.Data)
-		if err != nil {
-			return err
-		}
-		if kind == TypeHelm {
-			return fmt.Errorf("%q is a standard Helm chart, teachart charts can only depend on teachart charts", sub.Name())
-		}
+	kind, err := chartType(rawChartYAML(sub))
+	if err != nil {
+		return err
+	}
+	if kind == TypeHelm {
+		return fmt.Errorf("%q is a standard Helm chart, teachart charts can only depend on teachart charts", sub.Name())
 	}
 	return nil
 }
