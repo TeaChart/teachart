@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -76,6 +77,17 @@ func (m *Manager) Remove(name string) error {
 	if err != nil {
 		return err
 	}
+	entries, err := os.ReadDir(m.rootDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if owned, _ := matchRepoTemp(entry.Name(), name); owned && entry.IsDir() {
+			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
 	return c.Remove()
 }
 
@@ -110,6 +122,22 @@ func (m *Manager) List() ([]*Client, error) {
 	return repos, nil
 }
 
+func matchRepoTemp(dir, name string) (owned, backup bool) {
+	i := strings.LastIndexByte(dir, '-')
+	if i < 0 || i == len(dir)-1 {
+		return false, false
+	}
+	base := dir[:i]
+	matches := func(prefix string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(base, prefix+name)
+		}
+		return base == prefix+name
+	}
+	backup = matches(".old-.tmp-")
+	return backup || matches(".tmp-"), backup
+}
+
 func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	current, err := os.Lstat(dest.Path())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -123,9 +151,8 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	var newest string
 	var newestTime time.Time
 	for _, entry := range entries {
-		base, backup := strings.CutPrefix(entry.Name(), ".old-")
-		suffix, ok := strings.CutPrefix(base, ".tmp-"+dest.Name()+"-")
-		if !entry.IsDir() || !ok || strings.Contains(suffix, "-") {
+		owned, backup := matchRepoTemp(entry.Name(), dest.Name())
+		if !entry.IsDir() || !owned {
 			continue
 		}
 		info, err := entry.Info()
@@ -137,18 +164,16 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 		}
 		path := filepath.Join(m.rootDir, entry.Name())
 		if backup && current == nil {
-			// An interruption before the first rename can leave an empty backup wrapper.
-			_, err := os.Lstat(filepath.Join(path, "repo"))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
+			child, err := os.Lstat(filepath.Join(path, "repo"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return false, err
 			}
-			if newest == "" || info.ModTime().After(newestTime) {
-				newest, newestTime = path, info.ModTime()
+			if err == nil && child.IsDir() {
+				if newest == "" || info.ModTime().After(newestTime) {
+					newest, newestTime = path, info.ModTime()
+				}
+				continue
 			}
-			continue
 		}
 		if info.ModTime().Before(cutoff) {
 			if err := os.RemoveAll(path); err != nil {

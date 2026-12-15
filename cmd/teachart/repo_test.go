@@ -202,6 +202,30 @@ func TestRepoUpdateMissingRemoteURL(t *testing.T) {
 	require.Equal(t, "name: after", f.chart("working"))
 }
 
+func TestRepoRemoveClearsBackups(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	root := f.global.GetRepoRootDir()
+	f.commit("name: original")
+	f.success("add", "demo", f.url)
+	backup := filepath.Join(root, ".old-.tmp-demo-123")
+	require.NoError(t, os.Mkdir(backup, 0755))
+	require.NoError(t, os.Rename(filepath.Join(root, "demo"), filepath.Join(backup, "repo")))
+	f.commit("name: replacement")
+	f.success("add", "replacement", f.url)
+	require.NoError(t, os.Rename(filepath.Join(root, "replacement"), filepath.Join(root, "demo")))
+	tmp := filepath.Join(root, ".tmp-demo-456")
+	other := filepath.Join(root, ".old-.tmp-demo-other-123")
+	require.NoError(t, os.Mkdir(tmp, 0755))
+	require.NoError(t, os.Mkdir(other, 0755))
+	f.success("remove", "demo")
+	require.NoDirExists(t, backup)
+	require.NoDirExists(t, tmp)
+	require.DirExists(t, other)
+	f.commit("name: fresh")
+	f.success("add", "demo", f.url)
+	require.Equal(t, "name: fresh", f.chart("demo"))
+}
+
 func TestRepoRecoverBackup(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	root := f.global.GetRepoRootDir()
@@ -220,11 +244,24 @@ func TestRepoRecoverBackup(t *testing.T) {
 	newest := backup("a", 2*time.Hour)
 	require.NoError(t, os.Mkdir(dest, 0755))
 	older := backup("z", 3*time.Hour)
-	require.NoError(t, os.Mkdir(filepath.Join(root, ".old-.tmp-demo-empty"), 0755))
+	empty := filepath.Join(root, ".old-.tmp-demo-empty")
+	require.NoError(t, os.Mkdir(empty, 0755))
+	stale := time.Now().Add(-90 * time.Minute)
+	for _, suffix := range []string{"stale", "invalid"} {
+		path := filepath.Join(root, ".old-.tmp-demo-"+suffix)
+		require.NoError(t, os.Mkdir(path, 0755))
+		if suffix == "invalid" {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "repo"), nil, 0644))
+		}
+		require.NoError(t, os.Chtimes(path, stale, stale))
+	}
 	_, err := f.run("add", "demo", f.url)
 	require.EqualError(t, err, "repo `demo` already exists. use --force/-f to overwrite the repo.")
 	require.Equal(t, "name: original", f.chart("demo"))
 	require.NoDirExists(t, newest)
+	require.DirExists(t, empty)
+	require.NoDirExists(t, filepath.Join(root, ".old-.tmp-demo-stale"))
+	require.NoDirExists(t, filepath.Join(root, ".old-.tmp-demo-invalid"))
 	require.DirExists(t, filepath.Join(older, "repo"))
 
 	_, err = f.run("add", "demo", f.url+"/missing", "-f")

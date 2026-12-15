@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -19,6 +20,20 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepoTempOwnership(t *testing.T) {
+	for _, prefix := range []string{".tmp-", ".old-.tmp-"} {
+		dir := prefix + "my-chart-123"
+		owned, backup := matchRepoTemp(dir, "my-chart")
+		require.True(t, owned)
+		require.Equal(t, prefix == ".old-.tmp-", backup)
+		owned, _ = matchRepoTemp(dir, "my")
+		require.False(t, owned)
+		owned, backup = matchRepoTemp(dir, "My-Chart")
+		require.Equal(t, runtime.GOOS == "windows", owned)
+		require.Equal(t, owned && prefix == ".old-.tmp-", backup)
+	}
+}
 
 func TestRepoReplaceRestoresCheckout(t *testing.T) {
 	root := t.TempDir()
