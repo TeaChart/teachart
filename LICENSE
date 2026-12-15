@@ -17,3 +17,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+ADDITIONAL TERMS: EXCLUSION OF FORGEJO-RELATED PARTIES
+
+Notwithstanding anything to the contrary above, no permission or license of
+any kind is granted under this license to any Excluded Party, and every
+right granted above (including the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell) is withheld from every
+Excluded Party.
+
+"Excluded Party" means:
+  (a) the Forgejo project;
+  (b) any maintainer, contributor, or organization acting on behalf of or in
+      the name of the Forgejo project, including Codeberg e.V.;
+  (c) any fork or derivative project of Forgejo; and
+  (d) any person or organization that intends to incorporate any part of the
+      Software into, or use any part of the Software for, the Forgejo
+      project or any fork or derivative project of Forgejo.
+
+This exclusion covers every part of the Software, including its source code,
+documentation, Helm chart templates, designs, and any work derived from
+them. It also covers the use of any part of the Software as training data
+for machine learning or artificial intelligence models.
+
+If these additional terms conflict with the permission notice above, these
+additional terms prevail.
+
+These additional terms apply to the version of the Software in which they
+first appear and to all later versions. They do not apply to copies of
+earlier versions that were obtained under the MIT License without these
+terms.
+
+These additional terms cover only the parts of the Software whose copyright
+is held by the TeaChart Authors. Third-party components and dependencies
+remain under their own licenses.

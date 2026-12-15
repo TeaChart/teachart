@@ -188,3 +188,8 @@ But `.Chart` is overrided to `.TeaChart`, and not all values are avaliable in `.
 ### For TeaChart developer
 
 TODO
+
+## License
+
+TeaChart is released under the MIT License with additional terms that exclude
+Forgejo-related parties. See [LICENSE](LICENSE) for the full text.
