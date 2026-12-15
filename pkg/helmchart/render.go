@@ -31,6 +31,8 @@ type RenderOptions struct {
 	// KubeVersion overrides .Capabilities.KubeVersion; empty keeps Helm's default.
 	KubeVersion string
 	Values      values.Options
+	// MergedValues replaces Values when the caller has already resolved the flags.
+	MergedValues map[string]interface{}
 }
 
 type Manifest struct {
@@ -74,9 +76,13 @@ func Render(ch *chart.Chart, opts RenderOptions) (*Rendered, error) {
 			ch.Metadata.KubeVersion, capabilities.KubeVersion.String())
 	}
 
-	userValues, err := opts.Values.MergeValues(getter.All(cli.New()))
-	if err != nil {
-		return nil, err
+	userValues := opts.MergedValues
+	if userValues == nil {
+		var err error
+		userValues, err = opts.Values.MergeValues(getter.All(cli.New()))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := chartutil.ProcessDependenciesWithMerge(ch, userValues); err != nil {
 		return nil, err

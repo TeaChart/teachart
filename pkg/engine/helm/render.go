@@ -9,6 +9,7 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 	helm_values "helm.sh/helm/v3/pkg/cli/values"
 	helm_engine "helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v3/pkg/getter"
 )
 
 type renderable struct {
@@ -80,7 +81,15 @@ func helm_engine_recAllTpls(c *chart.Chart, teachart *values.TeaChart, templates
 }
 
 func (h *Helm) Render(valueOpts helm_values.Options, save bool) (map[string]string, error) {
-	renderValues, err := h.getRenderValues(valueOpts)
+	userValues, err := valueOpts.MergeValues(getter.Providers{})
+	if err != nil {
+		return nil, err
+	}
+	return h.RenderValues(userValues, save)
+}
+
+func (h *Helm) RenderValues(userValues map[string]interface{}, save bool) (map[string]string, error) {
+	renderValues, err := h.getRenderValues(userValues)
 	if err != nil {
 		return nil, err
 	}

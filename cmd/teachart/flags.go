@@ -39,7 +39,7 @@ func addAuthFlags(f *pflag.FlagSet, c *options.ChartOptions) {
 
 func addCreateFlags(f *pflag.FlagSet, c *createOptions) {
 	f.StringVar(&c.Pull, "pull", "policy", `Image pull policy ("policy" keeps each service's pull_policy, "always", "missing", "never")`)
-	f.BoolVar(&c.removeOrphans, "remove-orphans", false, "Remove containers for services not defined in the Compose file.")
+	f.BoolVar(&c.removeOrphans, "remove-orphans", c.removeOrphans, "Remove containers for services not defined in the Compose file.")
 	f.StringArrayVar(&c.scale, "scale", nil, "Set `SERVICE=NUM` to override the replica count. Can be repeated.")
 	f.BoolVar(&c.forceRecreate, "force-recreate", false, "Recreate containers even if their configuration and image haven't changed.")
 	f.BoolVar(&c.noRecreate, "no-recreate", false, "If containers already exist, don't recreate them. Incompatible with --force-recreate.")

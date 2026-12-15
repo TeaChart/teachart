@@ -1,0 +1,78 @@
+// Copyright © 2024 TeaChart Authors
+
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/release"
+)
+
+func NewUpgradeCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
+	opts := newInstallOptions(globalOptions)
+	cmd := &cobra.Command{
+		Use:   "upgrade [SERVICE...]",
+		Short: "Upgrade an installed chart",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			record, err := release.Read(opts.GetTempDir())
+			if errors.Is(err, release.ErrNotFound) {
+				return fmt.Errorf("%w, run teachart install first", err)
+			}
+			if err != nil {
+				return err
+			}
+			opts.applyRelease(cmd.Flags(), args, record)
+			return deploy(ctx, cmd, opts, []string{record.Chart.Ref}, record)
+		},
+	}
+	addUpgradeFlags(cmd, opts)
+	return cmd
+}
+
+func addUpgradeFlags(cmd *cobra.Command, opts *installOptions) {
+	f := cmd.Flags()
+	f.StringVarP(&opts.Version, "version", "v", "", "Use this chart version instead of the recorded version or commit")
+	f.StringVar(&opts.Commit, "commit", "", "Use this commit, ignoring --version")
+	f.BoolVar(&opts.resetValues, "reset-values", false, "Discard recorded values before applying new values")
+	addAuthFlags(f, opts.ChartOptions)
+	addHelmRenderFlags(f, opts.helm)
+	opts.removeOrphans = true
+	addDeploymentFlags(cmd, opts)
+}
+
+func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string, r *release.Release) {
+	if r.Chart.Dir {
+		opts.Dir = r.Chart.Ref
+	}
+	opts.URL = r.Chart.RepoURL
+	opts.helm.chartType = r.Chart.ChartType
+	switch {
+	case flags.Changed("commit"):
+		opts.Version = ""
+	case flags.Changed("version"):
+		opts.Commit = ""
+	default:
+		opts.Version, opts.Commit = r.Chart.Version, r.Chart.Commit
+	}
+	if !flags.Changed("namespace") {
+		opts.helm.namespace = r.Helm.Namespace
+	}
+	if !flags.Changed("kube-version") {
+		opts.helm.kubeVersion = r.Helm.KubeVersion
+	}
+	if !flags.Changed("publish-all") {
+		opts.helm.publishAll = r.Helm.PublishAll
+	}
+	if !flags.Changed("strict") {
+		opts.helm.strict = r.Helm.Strict
+	}
+	opts.services = r.Services
+	if len(services) > 0 {
+		opts.services = uniqueServices(services)
+	}
+}

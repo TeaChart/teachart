@@ -10,6 +10,7 @@ import (
 
 type RenderEngine interface {
 	Render(valueOpts helm_values.Options, save bool) (map[string]string, error)
+	RenderValues(userValues map[string]interface{}, save bool) (map[string]string, error)
 	GetConfigPaths(files map[string]string) []string
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
@@ -30,6 +31,10 @@ type helmOptions struct {
 
 func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
 	f.StringVar(&h.chartType, "chart-type", string(helmchart.TypeAuto), "chart type: auto, helm or teachart. auto detects the type from Chart.yaml")
+	addHelmRenderFlags(f, h)
+}
+
+func addHelmRenderFlags(f *pflag.FlagSet, h *helmOptions) {
 	f.StringVar(&h.namespace, "namespace", "default", "namespace of the Helm release, used by standard Helm charts")
 	f.StringVar(&h.kubeVersion, "kube-version", "", "Kubernetes version used for .Capabilities.KubeVersion, used by standard Helm charts")
 	f.BoolVar(&h.publishAll, "publish-all", false, "also publish ClusterIP services to the host as port:targetPort, used by standard Helm charts")
@@ -37,6 +42,8 @@ func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
 }
 
 type resolvedChart struct {
+	metadata  *chart.Metadata
+	values    map[string]interface{}
 	path      string
 	chartType helmchart.ChartType
 	source    helmchart.Source
@@ -125,11 +132,13 @@ func renderHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *hel
 	if err != nil {
 		return nil, hintIfForced(chart, err)
 	}
+	chart.metadata = loaded.Metadata
 	rendered, err := helmchart.Render(loaded, helmchart.RenderOptions{
-		ReleaseName: global.GetProjectName(),
-		Namespace:   h.namespace,
-		KubeVersion: h.kubeVersion,
-		Values:      valueOpts,
+		ReleaseName:  global.GetProjectName(),
+		Namespace:    h.namespace,
+		KubeVersion:  h.kubeVersion,
+		Values:       valueOpts,
+		MergedValues: chart.values,
 	})
 	if err != nil {
 		return nil, hintIfForced(chart, err)

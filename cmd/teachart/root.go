@@ -51,6 +51,8 @@ func NewRootCmd(ctx context.Context, globalOptions *options.GlobalOptions) (*cob
 
 		NewRepoCmd(ctx, globalOptions),
 		NewInstallCmd(ctx, globalOptions),
+		NewUpgradeCmd(ctx, globalOptions),
+		NewStatusCmd(ctx, globalOptions),
 		NewUninstallCmd(ctx, globalOptions),
 		NewListCmd(ctx, globalOptions),
 		NewLogsCmd(ctx, globalOptions),
