@@ -32,13 +32,13 @@ func request(endpoint, user string, form url.Values) ([]byte, error) {
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	return doRequest(req)
+	return doRequest(&client, req)
 }
 
-func doRequest(req *http.Request) ([]byte, error) {
-	resp, err := client.Do(req)
+func doRequest(c *http.Client, req *http.Request) ([]byte, error) {
+	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s %s failed", req.Method, req.URL.Path)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -80,10 +80,19 @@ func (s sample) checkWeb(base, management string) error {
 }
 
 func keycloakAdmin(base string) error {
-	body, err := request(base+"/realms/master/protocol/openid-connect/token", "", url.Values{
+	if err := checkRealmAccess(base, url.Values{
 		"client_id": {"admin-cli"}, "grant_type": {"password"},
 		"username": {"admin"}, "password": {fixturePassword},
-	})
+	}); err != nil {
+		return fmt.Errorf("admin-cli: %w", err)
+	}
+	return consoleLogin(base)
+}
+
+const oidcPath = "/realms/master/protocol/openid-connect/"
+
+func checkRealmAccess(base string, grant url.Values) error {
+	body, err := request(base+oidcPath+"token", "", grant)
 	if err != nil {
 		return err
 	}
@@ -98,7 +107,7 @@ func keycloakAdmin(base string) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token.Access)
-	body, err = doRequest(req)
+	body, err = doRequest(&client, req)
 	if err != nil {
 		return err
 	}
@@ -107,13 +116,6 @@ func keycloakAdmin(base string) error {
 	}
 	if json.Unmarshal(body, &realm) != nil || realm.Name != "master" {
 		return fmt.Errorf("Keycloak admin API did not return the master realm")
-	}
-	page, err := request(base+"/admin/master/console/", "", nil)
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(string(page), `data-page-id="admin"`) {
-		return fmt.Errorf("missing Keycloak admin console markup")
 	}
 	return nil
 }
