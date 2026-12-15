@@ -29,7 +29,7 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	if err != nil {
 		return err
 	}
-	checkout := &git.CheckoutOptions{Force: true}
+	var branch plumbing.ReferenceName
 	var hash plumbing.Hash
 	if opts.Commit != "" {
 		hash, err = c.resolveCommit(opts.Commit)
@@ -47,7 +47,7 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 		}
 		hash = ref.Hash()
 		if name == c.remoteMain() {
-			checkout.Branch = plumbing.NewBranchReferenceName("main")
+			branch = plumbing.NewBranchReferenceName("main")
 		} else {
 			commit, err := c.tagCommit(hash)
 			if err != nil {
@@ -62,12 +62,46 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	if err := c.ensureCommit(ctx, auth, opts.Debug, hash); err != nil {
 		return fmt.Errorf("cannot find commit %s: %w", hash, err)
 	}
-	if checkout.Branch == "" {
-		checkout.Hash = hash
-	} else if err := c.gitRepo.Storer.SetReference(plumbing.NewHashReference(checkout.Branch, hash)); err != nil {
+	return c.applyCheckout(worktree, branch, hash)
+}
+
+func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.ReferenceName, hash plumbing.Hash) error {
+	store := c.gitRepo.Storer
+	head, err := store.Reference(plumbing.HEAD)
+	if err != nil {
 		return err
 	}
-	return worktree.Checkout(checkout)
+	previous, err := c.gitRepo.Head()
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return err
+	}
+	var branch *plumbing.Reference
+	checkout := &git.CheckoutOptions{Branch: target, Force: true}
+	if target == "" {
+		checkout.Hash = hash
+	} else {
+		branch, err = store.Reference(target)
+		if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return err
+		}
+		if err := store.SetReference(plumbing.NewHashReference(target, hash)); err != nil {
+			return err
+		}
+	}
+	if err := worktree.Checkout(checkout); err != nil {
+		// go-git moves HEAD before updating files. Restore the raw refs even if the file error persists.
+		if previous != nil {
+			_ = worktree.Checkout(&git.CheckoutOptions{Hash: previous.Hash(), Force: true})
+		}
+		if branch != nil {
+			_ = store.SetReference(branch)
+		} else if target != "" {
+			_ = store.RemoveReference(target)
+		}
+		_ = store.SetReference(head)
+		return err
+	}
+	return nil
 }
 
 func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) (plumbing.ReferenceName, error) {
@@ -169,10 +203,16 @@ func isAuthError(err error) bool {
 		(strings.Contains(msg, "ssh: handshake failed") && strings.Contains(msg, "unable to authenticate"))
 }
 
+var rejectedWant = regexp.MustCompile(`(?i)\bwant\s+[a-f0-9]+\s+not valid\b`)
+
 func shouldFetchHistory(ctx context.Context, err error) bool {
-	return err != nil && ctx.Err() == nil &&
-		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
-		!isAuthError(err) && !errors.Is(err, transport.ErrRepositoryNotFound)
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isAuthError(err) || errors.Is(err, transport.ErrRepositoryNotFound) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return errors.Is(err, git.ErrExactSHA1NotSupported) || strings.Contains(msg, "not our ref") ||
+		rejectedWant.MatchString(msg) || strings.Contains(msg, "server does not allow request for unadvertised object")
 }
 
 func (c *Client) localCommit(prefix string) (plumbing.Hash, error) {

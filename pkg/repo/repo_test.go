@@ -19,10 +19,13 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/go-git/go-git/v5/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +46,13 @@ func TestRepoSSHAuthError(t *testing.T) {
 func TestRepoHistoryFallback(t *testing.T) {
 	require.False(t, shouldFetchHistory(t.Context(), nil))
 	for _, err := range []error{
+		git.ErrExactSHA1NotSupported, errors.New("upload-pack: not our ref abc"),
+		errors.New("want abc not valid"), errors.New("Server does not allow request for unadvertised object"),
+	} {
+		require.True(t, shouldFetchHistory(t.Context(), fmt.Errorf("fetch: %w", err)))
+	}
+	for _, err := range []error{
+		errors.New("connection reset by peer"), errors.New("unexpected EOF"),
 		transport.ErrAuthenticationRequired, transport.ErrAuthorizationFailed,
 		transport.ErrRepositoryNotFound, context.Canceled, context.DeadlineExceeded,
 	} {
@@ -51,6 +61,81 @@ func TestRepoHistoryFallback(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.False(t, shouldFetchHistory(ctx, git.ErrExactSHA1NotSupported))
+}
+
+type failingIndexStore struct {
+	storage.Storer
+	writes int
+	err    error
+}
+
+func (s *failingIndexStore) SetIndex(idx *index.Index) error {
+	s.writes++
+	// go-git writes the index again after replacing the worktree files.
+	if s.writes == 2 {
+		return s.err
+	}
+	return s.Storer.SetIndex(idx)
+}
+
+func TestRepoCheckoutRollback(t *testing.T) {
+	for _, mode := range []string{"main", "detached", "commit"} {
+		t.Run(mode, func(t *testing.T) {
+			c := NewClient(t.TempDir(), NewClientOptions{})
+			require.NoError(t, c.Init("file:///unused"))
+			w, err := c.gitRepo.Worktree()
+			require.NoError(t, err)
+			file := filepath.Join(c.Path(), "Chart.yaml")
+			commit := func(content string) plumbing.Hash {
+				t.Helper()
+				require.NoError(t, os.WriteFile(file, []byte(content), 0644))
+				_, err := w.Add("Chart.yaml")
+				require.NoError(t, err)
+				h, err := w.Commit(content, &git.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.org", When: time.Unix(1, 0)}})
+				require.NoError(t, err)
+				return h
+			}
+			old := commit("name: old")
+			next := commit("name: replacement")
+			main := plumbing.NewBranchReferenceName("main")
+			opts := CheckOutOptions{}
+			if mode == "main" {
+				require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(main, old)))
+				require.NoError(t, w.Checkout(&git.CheckoutOptions{Branch: main, Force: true}))
+			} else {
+				require.NoError(t, w.Checkout(&git.CheckoutOptions{Hash: old, Force: true}))
+				require.NoError(t, c.gitRepo.Storer.RemoveReference(main))
+				if mode == "commit" {
+					opts.Commit = next.String()
+					require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(plumbing.Master, old)))
+				}
+			}
+			require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(c.remoteMain(), next)))
+			before, err := c.gitRepo.Reference(plumbing.HEAD, false)
+			require.NoError(t, err)
+			failure := errors.New("index write failed")
+			c.gitRepo.Storer = &failingIndexStore{Storer: c.gitRepo.Storer, err: failure}
+			require.ErrorIs(t, c.Checkout(t.Context(), nil, opts), failure)
+			after, err := c.gitRepo.Reference(plumbing.HEAD, false)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			if mode == "commit" {
+				ref, err := c.gitRepo.Reference(plumbing.Master, false)
+				require.NoError(t, err)
+				require.Equal(t, old, ref.Hash())
+			}
+			ref, err := c.gitRepo.Reference(main, false)
+			if mode == "main" {
+				require.NoError(t, err)
+				require.Equal(t, old, ref.Hash())
+			} else {
+				require.ErrorIs(t, err, plumbing.ErrReferenceNotFound)
+			}
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, "name: old", string(data))
+		})
+	}
 }
 
 func TestRepoOwnerCleanup(t *testing.T) {
