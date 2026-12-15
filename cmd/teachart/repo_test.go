@@ -345,8 +345,16 @@ func TestRepoExplicitTagRequiresExactMatch(t *testing.T) {
 }
 
 func TestRepoCommitWithoutSHAWants(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testRepoCommitFallback(t, false) })
+	t.Run("tip-only", func(t *testing.T) { testRepoCommitFallback(t, true) })
+}
+
+func testRepoCommitFallback(t *testing.T, tipOnly bool) {
 	f := newRepoFixture(t, "main")
 	f.git("config", "--unset", "uploadpack.allowReachableSHA1InWant")
+	if tipOnly {
+		f.git("config", "uploadpack.allowTipSHA1InWant", "true")
+	}
 	first := f.commit("name: first")
 	middle := f.commit("name: middle")
 	f.commit("name: tip")

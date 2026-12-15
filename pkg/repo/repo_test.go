@@ -3,10 +3,12 @@
 package repo
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,10 +19,24 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepoHistoryFallback(t *testing.T) {
+	require.False(t, shouldFetchHistory(t.Context(), nil))
+	for _, err := range []error{
+		transport.ErrAuthenticationRequired, transport.ErrAuthorizationFailed,
+		transport.ErrRepositoryNotFound, context.Canceled, context.DeadlineExceeded,
+	} {
+		require.False(t, shouldFetchHistory(t.Context(), fmt.Errorf("fetch: %w", err)))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.False(t, shouldFetchHistory(ctx, git.ErrExactSHA1NotSupported))
+}
 
 func TestRepoOwnerCleanup(t *testing.T) {
 	root := t.TempDir()

@@ -128,7 +128,7 @@ func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, o
 	_, err := c.gitRepo.CommitObject(hash)
 	if errors.Is(err, plumbing.ErrObjectNotFound) {
 		err = c.fetch(ctx, auth, opts.Debug, 1, config.RefSpec(id+":refs/teachart/commit"))
-		if errors.Is(err, git.ErrExactSHA1NotSupported) {
+		if shouldFetchHistory(ctx, err) {
 			err = c.syncRefs(ctx, auth, 0)
 		}
 		if err == nil {
@@ -139,6 +139,14 @@ func (c *Client) resolveCommit(ctx context.Context, auth transport.AuthMethod, o
 		return plumbing.ZeroHash, fmt.Errorf("cannot find commit %s: %w", id, err)
 	}
 	return hash, nil
+}
+
+func shouldFetchHistory(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, transport.ErrAuthenticationRequired) &&
+		!errors.Is(err, transport.ErrAuthorizationFailed) &&
+		!errors.Is(err, transport.ErrRepositoryNotFound)
 }
 
 func (c *Client) localCommit(prefix string) (plumbing.Hash, error) {
