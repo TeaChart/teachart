@@ -121,13 +121,21 @@ volumes:
 	assert.Equal(t, parseYAML(t, `shared: {x-kubernetes: {accessModes: [ReadWriteMany], size: 4Gi, storageClassName: ""}}`), doc["volumes"])
 	ext := doc[kubeKey].(map[string]any)
 	assert.Equal(t, parseYAML(t, `services:
-- {name: other, selector: [], ports: [{port: 80}]}
-- {name: outside, type: ExternalName, selector: [], ports: []}`)["services"], ext["services"])
+- {name: other, selector: [], ports: [{port: 80}]}`)["services"], ext["services"])
 	manifests := ext["manifests"].([]any)
 	require.Len(t, manifests, 5)
 	for i, original := range []string{crd, unmatched, external, first, second} {
 		assert.Equal(t, parseYAML(t, original), manifests[i])
 	}
+}
+
+func TestExternalNameOnlyInManifests(t *testing.T) {
+	external := serviceManifest("outside", "type: ExternalName\nexternalName: db.example.com")
+	r := convertManifest(t, joinDocs(deployment("web", "containers: [{name: web, image: nginx}]"), external))
+	assert.Equal(t, []string{"skip: skipped 1 ExternalName Service resource(s): outside"}, warningStrings(r.Warnings))
+	data, err := r.MarshalYAML()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"manifests": []any{parseYAML(t, external)}}, parseYAML(t, string(data))[kubeKey])
 }
 
 func TestStatefulPolicies(t *testing.T) {

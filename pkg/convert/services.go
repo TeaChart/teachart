@@ -19,11 +19,6 @@ func (c *converter) applyServices() {
 	for i := range c.k8sService {
 		input := &c.k8sService[i]
 		svc := input.service
-		if svc.Spec.Type == corev1.ServiceTypeExternalName {
-			c.skipResource("ExternalName Service", "", svc.Name)
-			c.manifests = append(c.manifests, input.object)
-			continue
-		}
 		matched := c.matchWorkloads(svc)
 		input.matched = matched
 		if len(matched) == 0 {

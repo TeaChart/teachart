@@ -191,6 +191,11 @@ func (c *converter) collect(obj object) error {
 		if err := obj.decode(&svc); err != nil {
 			return err
 		}
+		if svc.Spec.Type == corev1.ServiceTypeExternalName {
+			c.skipResource("ExternalName Service", "", svc.Name)
+			c.manifests = append(c.manifests, obj)
+			return nil
+		}
 		c.k8sService = append(c.k8sService, serviceInput{service: svc, object: obj})
 	case "PersistentVolumeClaim":
 		var pvc corev1.PersistentVolumeClaim
