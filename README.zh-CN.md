@@ -376,10 +376,11 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Compose | Kubernetes 结果 |
 |---|---|
 | `restart` 省略、`always` 或 `unless-stopped` | Deployment，副本数取 `deploy.replicas` 或 `scale`（默认 1）。挂载 PVC 时使用 `Recreate` |
-| `restart: "no"` 或 `on-failure` | 一次性服务。每个直接或间接依赖它的常驻服务都会在 Pod 中按依赖顺序加入对应的 initContainer 和卷。没有常驻服务依赖时生成 Job，重启策略分别为 `Never` 或 `OnFailure` |
+| `restart: "no"` 或 `on-failure` | 一次性服务。常驻服务直接依赖它，或仅通过其他一次性服务依赖它时，teachart 会按依赖顺序将对应的 initContainer 和卷加入 Pod。遇到另一个常驻服务时停止追踪该分支。未被任何 Pod 用作 initContainer 的一次性服务会转为 Job，重启策略分别为 `Never` 或 `OnFailure` |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | 镜像、拉取策略（`Always`、`Never`，其余为 `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 写入显式 `env` 条目时，teachart 将 Compose 字面值和 Helm 覆盖值中的 `$` 转义为 `$$`，使 Kubernetes 保留其原值 |
-| 数字形式的 `user`（`uid:gid`）、`privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` 中的 `runAsUser`、`runAsGroup`、特权模式、只读根文件系统和 Linux 权能 |
+| `user`（`uid` 或 `uid:gid`） | 数字 UID 写入 `securityContext.runAsUser`，提供数字 GID 时写入 `runAsGroup`。`root` 将 UID 设为 0，不设置 `runAsGroup`。`root:root` 将 UID 和 GID 都设为 0 |
+| `privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` 中的特权模式、只读根文件系统和 Linux 权能 |
 | `ports`、`expose` | 同名 ClusterIP Service，使用容器端口。宿主机端口在 30000–32767 时写入 `nodePort` 并改用 NodePort。其他宿主机端口丢弃 |
 | `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
 | `deploy.resources.limits` / `reservations` | CPU 和内存的 `resources.limits` / `requests` |
@@ -515,8 +516,8 @@ make test-e2e-kind
 | `depends_on.<service>.restart: true` 或 `required: false` | 即使依赖项转为 initContainer，也会逐项跳过这些选项 |
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
-| 非数字的 `user` 或组 | 跳过无效 ID |
-| 常驻服务之间的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
+| `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
+| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
 | 多个服务依赖同一个一次性服务 | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示 |
 | 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
 | `/var/run/docker.sock`、匿名卷、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |

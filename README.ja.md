@@ -378,10 +378,11 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Compose | Kubernetes での変換結果 |
 |---|---|
 | `restart` なし、`always` または `unless-stopped` | Deployment。レプリカ数は `deploy.replicas` または `scale`（既定値 1）。PVC を使う場合は `Recreate` |
-| `restart: "no"` または `on-failure` | 一度だけ実行するサービス。直接または間接的に依存する常駐サービスの各 Pod に、依存順に initContainer とボリュームを追加。依存する常駐サービスがなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
+| `restart: "no"` または `on-failure` | 一度だけ実行するサービス。常駐サービスが直接、または一度だけ実行するサービスのみを経由して依存する場合、依存順に initContainer とボリュームを Pod に追加。別の常駐サービスに達したら、その先の依存関係はたどらない。どの Pod でも initContainer として使われなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | イメージ、取得ポリシー（`Always`、`Never`、それ以外は `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 明示的な `env` 項目に書き込む際、Compose のリテラル値や Helm の上書き値に含まれる `$` を `$$` にエスケープし、Kubernetes が値をそのまま扱うようにする |
-| 数値の `user`（`uid:gid`）、`privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` の `runAsUser`、`runAsGroup`、特権モード、読み取り専用ルートファイルシステム、ケーパビリティ |
+| `user`（`uid` または `uid:gid`） | 数値の UID を `securityContext.runAsUser` に設定し、数値の GID も指定されていれば `runAsGroup` に設定。`root` は UID を 0 に設定し、`runAsGroup` は未設定のまま。`root:root` は UID と GID を両方とも 0 に設定 |
+| `privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` の特権モード、読み取り専用ルートファイルシステム、ケーパビリティ |
 | `ports`、`expose` | コンテナポートを使う同名の ClusterIP Service。ホストポートが 30000–32767 なら `nodePort` に設定して NodePort に変更。それ以外のホストポートは破棄 |
 | `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
 | `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
@@ -518,8 +519,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `depends_on.<service>.restart: true` または `required: false` | 依存先が initContainer になる場合も各オプションをスキップ |
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
 | 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |
-| 数値以外の `user` またはグループ | 無効な ID をスキップ |
-| 常駐サービス間の `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。変換時に見つからない依存先は通知して無視。循環依存はエラー |
+| `root` 以外のユーザー名またはグループ名 | ユーザーとグループを個別に確認し、未対応の名前ごとに警告を表示してスキップ |
+| 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。変換時に見つからない依存先は通知して無視。循環依存はエラー |
 | 複数のサービスが同じ一度限りの処理に依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略 |
 | `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
 | `/var/run/docker.sock`、匿名ボリューム、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |

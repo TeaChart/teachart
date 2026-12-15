@@ -378,10 +378,11 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Compose | Kubernetes result |
 |---|---|
 | `restart` omitted, `always` or `unless-stopped` | Deployment with `deploy.replicas` or `scale` (default 1). Uses `Recreate` with a PVC |
-| `restart: "no"` or `on-failure` | One-shot service. Each long-running service that depends on it directly or indirectly gets an initContainer in dependency order, with its volumes. Otherwise a Job uses `Never` or `OnFailure` respectively |
+| `restart: "no"` or `on-failure` | A one-shot service becomes an initContainer in each long-running service that depends on it directly or through other one-shot services. teachart adds initContainers and their volumes in dependency order and stops at another long-running service. A one-shot service never used as an initContainer becomes a Job with `Never` or `OnFailure` respectively |
 | `image`, `pull_policy`, `entrypoint`, `command`, `working_dir` | Image, pull policy (`Always`, `Never`, otherwise `IfNotPresent`), `command`, `args`, `workingDir` |
 | `environment`, `env_file` | In explicit `env` entries, teachart escapes `$` as `$$` in literal Compose values and Helm overrides so Kubernetes keeps them literal |
-| Numeric `user` (`uid:gid`), `privileged`, `read_only`, `cap_add`, `cap_drop` | `securityContext` with `runAsUser`, `runAsGroup`, privilege, read-only root filesystem and capabilities |
+| `user` (`uid` or `uid:gid`) | Numeric IDs set `securityContext.runAsUser` and, if supplied, `runAsGroup`. `root` sets UID 0 and leaves `runAsGroup` unset. `root:root` sets both UID and GID to 0 |
+| `privileged`, `read_only`, `cap_add`, `cap_drop` | `securityContext` settings for privilege, read-only root filesystem and capabilities |
 | `ports`, `expose` | Same-name ClusterIP Service using container ports. A host port in 30000–32767 sets `nodePort` and switches to NodePort. Other host ports are discarded |
 | `healthcheck` (`CMD` or `CMD-SHELL`) | Exec liveness and readiness probes, using `/bin/sh -c` for shell commands. Interval, timeout, start period and retries set period, timeout, initial delay and failure threshold |
 | `deploy.resources.limits` / `reservations` | CPU and memory `resources.limits` / `requests` |
@@ -519,8 +520,8 @@ for each affected image from the sample tables.
 | `depends_on.<service>.restart: true` or `required: false` | Skip each option even when the dependency becomes an initContainer |
 | `build` | Skip when `image` is present. Missing `image` is an error |
 | Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
-| Non-numeric `user` or group | Skip the invalid ID |
-| `depends_on` between long-running services | Skip the dependency. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
+| User or group names other than `root` | Skip each unsupported name with a warning. The user and group are checked independently |
+| `depends_on` targeting a long-running service | Skip the dependency. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
 | Shared one-shot dependency | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently |
 | No `ports`, `expose` or extension ports | Notice. No automatic Service |
 | `/var/run/docker.sock`, anonymous volumes, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |
