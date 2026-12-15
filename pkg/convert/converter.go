@@ -62,7 +62,7 @@ type converter struct {
 	k8sService []serviceInput
 	manifests  []object
 	claims     map[string]corev1.PersistentVolumeClaimSpec
-	podIPs     map[string]*string
+	onPodIP    map[string]func(string)
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
 
@@ -82,7 +82,7 @@ func newConverter(opts Options) *converter {
 	return &converter{
 		opts:          opts,
 		claims:        map[string]corev1.PersistentVolumeClaimSpec{},
-		podIPs:        map[string]*string{},
+		onPodIP:       map[string]func(string){},
 		configMaps:    map[string]corev1.ConfigMap{},
 		secrets:       map[string]corev1.Secret{},
 		services:      map[string]*types.ServiceConfig{},
@@ -274,7 +274,7 @@ func (c *converter) project() *types.Project {
 		Services:   services,
 		Extensions: c.projectExtensions(),
 	}
-	if len(c.podIPs) > 0 {
+	if len(c.onPodIP) > 0 {
 		project.Networks = types.Networks{defaultNetwork: {Ipam: types.IPAMConfig{Config: []*types.IPAMPool{{Subnet: podSubnet}}}}}
 	}
 	if len(c.volumes) > 0 {

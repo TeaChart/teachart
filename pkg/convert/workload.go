@@ -5,6 +5,8 @@ package convert
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,12 +29,10 @@ const (
 
 const podSubnet = "10.213.0.0/16"
 
-func needsPodIP(pod corev1.PodSpec) bool {
-	for _, ctr := range pod.Containers {
-		for _, env := range ctr.Env {
-			if src := env.ValueFrom; src != nil && src.FieldRef != nil && src.FieldRef.FieldPath == "status.podIP" {
-				return true
-			}
+func needsPodIP(ctr corev1.Container) bool {
+	for _, env := range ctr.Env {
+		if src := env.ValueFrom; src != nil && src.FieldRef != nil && src.FieldRef.FieldPath == "status.podIP" {
+			return true
 		}
 	}
 	return false
@@ -43,7 +43,7 @@ func (c *converter) convertWorkloads() error {
 	c.workloads = nil
 	for _, w := range workloads {
 		count := 1
-		if w.replicas != nil && *w.replicas > 1 && (w.stateful != nil || needsPodIP(w.pod)) {
+		if w.replicas != nil && *w.replicas > 1 && (w.stateful != nil || slices.ContainsFunc(w.pod.Containers, needsPodIP)) {
 			count = int(*w.replicas)
 		}
 		if w.stateful != nil && count > 10 {
@@ -75,12 +75,12 @@ func (c *converter) assignPodIPs() error {
 	// Allocate from the high end to leave room for Docker's dynamic addresses.
 	ip := netip.MustParseAddr("10.213.255.254")
 	gateway := netip.MustParsePrefix(podSubnet).Addr().Next()
-	for _, name := range sortedKeys(c.podIPs) {
+	for _, name := range sortedKeys(c.onPodIP) {
 		if ip.Compare(gateway) <= 0 {
 			return fmt.Errorf("no free pod IP addresses in %s", podSubnet)
 		}
-		*c.podIPs[name] = ip.String()
-		serviceNetwork(c.services[name]).Ipv4Address = *c.podIPs[name]
+		serviceNetwork(c.services[name]).Ipv4Address = ip.String()
+		c.onPodIP[name](ip.String())
 		ip = ip.Prev()
 	}
 	return nil
@@ -221,14 +221,18 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		Image:      ctr.Image,
 		WorkingDir: ctr.WorkingDir,
 	}
-	if len(ctr.Command) > 0 {
-		svc.Entrypoint = types.ShellCommand(ctr.Command)
-	}
-	if len(ctr.Args) > 0 {
-		svc.Command = types.ShellCommand(ctr.Args)
-	}
 	svc.Extensions = w.serviceExtensions(n)
-	svc.Environment = c.environment(w, n.name, ctr)
+	resolve := func(ip string) {
+		svc.Environment = c.environment(w, svc.Name, ctr, ip)
+		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
+		svc.Command = expandCommand(ctr.Args, svc.Environment)
+	}
+	if needsPodIP(ctr) {
+		// Dependent values need the final address, assigned in sorted service order.
+		c.onPodIP[svc.Name] = resolve
+	} else {
+		resolve("")
+	}
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
 	c.applyLivenessProbe(svc, ctr)
@@ -339,7 +343,29 @@ func durationPtr(seconds int32) *types.Duration {
 	return &d
 }
 
-func (c *converter) environment(w *workload, service string, ctr corev1.Container) types.MappingWithEquals {
+func expandCommand(command []string, env types.MappingWithEquals) types.ShellCommand {
+	var expanded types.ShellCommand
+	for _, arg := range command {
+		expanded = append(expanded, expandValue(arg, env))
+	}
+	return expanded
+}
+
+var envReference = regexp.MustCompile(`\$\$|\$\([^)]*\)`)
+
+func expandValue(value string, env types.MappingWithEquals) string {
+	return envReference.ReplaceAllStringFunc(value, func(match string) string {
+		if match == "$$" {
+			return "$"
+		}
+		if replacement := env[match[2:len(match)-1]]; replacement != nil {
+			return *replacement
+		}
+		return match
+	})
+}
+
+func (c *converter) environment(w *workload, service string, ctr corev1.Container, ip string) types.MappingWithEquals {
 	env := types.MappingWithEquals{}
 	set := func(key, value string) {
 		v := value
@@ -374,7 +400,7 @@ func (c *converter) environment(w *workload, service string, ctr corev1.Containe
 		source := variable.ValueFrom
 		switch {
 		case source == nil:
-			set(variable.Name, variable.Value)
+			set(variable.Name, expandValue(variable.Value, env))
 		case source.ConfigMapKeyRef != nil:
 			ref := source.ConfigMapKeyRef
 			cm, ok := c.configMaps[ref.Name]
@@ -412,10 +438,7 @@ func (c *converter) environment(w *workload, service string, ctr corev1.Containe
 			case "metadata.namespace":
 				set(variable.Name, w.namespace)
 			case "status.podIP":
-				if c.podIPs[service] == nil {
-					c.podIPs[service] = new(string)
-				}
-				env[variable.Name] = c.podIPs[service]
+				set(variable.Name, ip)
 			default:
 				c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef %s is not supported", variable.Name, service, field)
 			}
