@@ -267,13 +267,13 @@ teachart init -n demo
 | パス | 用途 |
 | --- | --- |
 | `demo/Chart.yaml` | チャートのメタデータ。`init` が名前と説明を設定し、`version` と `appVersion` の初期値を `0.0.1` にします。TeaChart チャートとして自動判定させるには `apiVersion` を省略してください。 |
-| `demo/values.yaml` | テンプレートのデフォルト値。生成直後のファイルにはコメントだけが入っています。 |
-| `demo/NOTES.txt` | ユーザー向けの案内。インストール後に表示するには、このファイルを `templates/` に移動します。 |
-| `demo/templates/` | Compose ファイル、スクリプト、その他のテンプレートを置く空のディレクトリ。 |
+| `demo/values.yaml` | テンプレートのデフォルト値。`image` の初期値は `nginx:alpine` です。 |
+| `demo/templates/NOTES.txt` | ユーザー向けの案内。インストールに成功すると、レンダリングした内容が表示されます。 |
+| `demo/templates/compose.yaml` | `web` サービスのイメージに `.Values.image` を使う Compose テンプレート。 |
 
 #### 設定値とテンプレート
 
-例として、BusyBox でページを配信してみます。`demo/values.yaml` に次の行を追加します。
+例として、BusyBox でページを配信してみます。`demo/values.yaml` の既存の `image` の値を次のように変更します。
 
 ``` yaml
 image: busybox:1.37
@@ -299,12 +299,10 @@ TeaChart は Helm のテンプレートエンジンを使います。`.Chart` �
 マージ後の値は `.Values`、チャートに同梱した追加ファイルは `.Files`、現在のテンプレートの名前とベースパスは `.Template` で参照できます。
 レンダラーは `.Release`、`.Capabilities`、`.Subcharts` も定義します。TeaChart では `.Release` と `.Capabilities` は未設定で、サブチャートのサポートも限定的です。
 
-プロジェクトディレクトリから、スクリプト用のディレクトリを作成し、案内ファイルを `templates/` に移動します。
-インストールに成功すると、レンダリング後の `templates/NOTES.txt` が表示されます。チャートのルートにあるファイルはテンプレートの対象外です。
+プロジェクトディレクトリから、起動スクリプト用のディレクトリを作成します。
 
 ``` bash
 mkdir -p demo/templates/scripts
-mv demo/NOTES.txt demo/templates/NOTES.txt
 ```
 
 起動スクリプトを `demo/templates/scripts/start.sh` として保存します。
@@ -317,7 +315,8 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-`demo/templates/compose.yaml` では、`printf` を使って `.TeaChart.TempDir` からボリュームのマウント指定全体を組み立てます。
+生成された `demo/templates/compose.yaml` を次のように編集して、スクリプトをマウントして実行し、ポート 8080 を公開します。
+`printf` を使って `.TeaChart.TempDir` からボリュームのマウント指定全体を組み立てます。
 その結果を `quote` に渡すと、YAML の解析後もパス内のバックスラッシュ、二重引用符、アポストロフィが保持されます。
 
 ``` yaml

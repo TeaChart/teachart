@@ -267,13 +267,13 @@ teachart init -n demo
 | Path | What to put here |
 | --- | --- |
 | `demo/Chart.yaml` | Chart metadata. `init` sets the name and description and starts both `version` and `appVersion` at `0.0.1`. Leave out `apiVersion` for automatic detection as a TeaChart chart. |
-| `demo/values.yaml` | Default values for your templates. The generated file contains only comments. |
-| `demo/NOTES.txt` | Instructions for the user. Move this file into `templates/` to display it after installation. |
-| `demo/templates/` | An empty directory for Compose files, scripts and other templates. |
+| `demo/values.yaml` | Default values for your templates. `image` defaults to `nginx:alpine`. |
+| `demo/templates/NOTES.txt` | Instructions that TeaChart renders and displays after a successful installation. |
+| `demo/templates/compose.yaml` | A Compose template that uses `.Values.image` for the `web` service. |
 
 #### Values and templates
 
-For example, to serve a page with BusyBox, add the following line to `demo/values.yaml`.
+To serve a page with BusyBox, change the existing `image` setting in `demo/values.yaml` to the following value.
 
 ``` yaml
 image: busybox:1.37
@@ -299,12 +299,10 @@ TeaChart uses Helm's template engine. Use `.TeaChart` in place of `.Chart`.
 Use `.Values` for merged values, `.Files` for extra files bundled with the chart and `.Template` for the current template's name and base path.
 The renderer also defines `.Release`, `.Capabilities` and `.Subcharts`. TeaChart leaves `.Release` and `.Capabilities` unset, and support for subcharts is incomplete.
 
-From the project directory, create the script directory and move the notes into `templates/`.
-TeaChart prints the rendered `templates/NOTES.txt` after a successful install. The file at the chart root is outside the template directory.
+From the project directory, create the directory for the startup script.
 
 ``` bash
 mkdir -p demo/templates/scripts
-mv demo/NOTES.txt demo/templates/NOTES.txt
 ```
 
 Save the startup script as `demo/templates/scripts/start.sh`.
@@ -317,7 +315,8 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-In `demo/templates/compose.yaml`, use `printf` to build the full volume specification from `.TeaChart.TempDir`.
+Update the generated `demo/templates/compose.yaml` as shown below to mount and run the script and publish port 8080.
+Use `printf` to build the full volume specification from `.TeaChart.TempDir`.
 Pass the result to `quote` so YAML preserves backslashes, double quotes and apostrophes in the path.
 
 ``` yaml
