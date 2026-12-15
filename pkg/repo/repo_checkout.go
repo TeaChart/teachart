@@ -38,6 +38,21 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	if err != nil {
 		return err
 	}
+	if checkout.Branch.IsTag() {
+		ref, err := c.gitRepo.Reference(checkout.Branch, true)
+		if err != nil {
+			return err
+		}
+		commit, err := c.tagCommit(ref.Hash())
+		if err != nil {
+			return err
+		}
+		if commit == nil {
+			return fmt.Errorf("tag %q does not point to a commit", checkout.Branch.Short())
+		}
+		checkout.Branch = ""
+		checkout.Hash = commit.Hash
+	}
 	return worktree.Checkout(checkout)
 }
 

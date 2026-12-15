@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func (c *Client) GetLatestTag() (string, error) {
@@ -16,6 +17,23 @@ func (c *Client) GetLatestTag() (string, error) {
 		return "", err
 	}
 	return c.latestTag(plumbing.ZeroHash)
+}
+
+func (c *Client) tagCommit(hash plumbing.Hash) (*object.Commit, error) {
+	for {
+		obj, err := c.gitRepo.Object(plumbing.AnyObject, hash)
+		if err != nil {
+			return nil, err
+		}
+		switch o := obj.(type) {
+		case *object.Tag:
+			hash = o.Target
+		case *object.Commit:
+			return o, nil
+		default:
+			return nil, nil
+		}
+	}
 }
 
 func (c *Client) latestTag(at plumbing.Hash) (string, error) {
@@ -26,19 +44,12 @@ func (c *Client) latestTag(at plumbing.Hash) (string, error) {
 	var latest string
 	var when time.Time
 	err = tags.ForEach(func(ref *plumbing.Reference) error {
-		hash := ref.Hash()
-		tag, err := c.gitRepo.TagObject(hash)
-		if err == nil {
-			hash = tag.Target
-		} else if !errors.Is(err, plumbing.ErrObjectNotFound) {
-			return err
-		}
-		if !at.IsZero() && at != hash {
-			return nil
-		}
-		commit, err := c.gitRepo.CommitObject(hash)
+		commit, err := c.tagCommit(ref.Hash())
 		if err != nil {
 			return err
+		}
+		if commit == nil || (!at.IsZero() && at != commit.Hash) {
+			return nil
 		}
 		name := strings.TrimPrefix(ref.Name().String(), "refs/tags/")
 		date := commit.Committer.When

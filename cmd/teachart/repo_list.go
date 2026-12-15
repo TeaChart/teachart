@@ -36,23 +36,26 @@ func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions)
 		return err
 	}
 
-	if len(repos) == 0 {
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), noRepositories)
-		return err
-	}
-
 	table := uitable.New()
-	table.AddRow("NAME", "URL", "VERSION")
+	empty := true
 	for _, client := range repos {
 		remote, err := client.GetRemote()
-		if err != nil {
-			return err
+		if err != nil || len(remote.Config().URLs) == 0 {
+			continue
 		}
 		version, err := client.CurrentVersion()
 		if err != nil {
-			return err
+			continue
+		}
+		if empty {
+			table.AddRow("NAME", "URL", "VERSION")
+			empty = false
 		}
 		table.AddRow(client.Name(), remote.Config().URLs[0], version)
+	}
+	if empty {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), noRepositories)
+		return err
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), table.String())
 	return err

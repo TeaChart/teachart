@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
 func NewRepoUpdateCmd(ctx context.Context, opts *repoOptions) *cobra.Command {
@@ -25,17 +26,20 @@ func NewRepoUpdateCmd(ctx context.Context, opts *repoOptions) *cobra.Command {
 }
 
 func runRepoUpdate(ctx context.Context, cmd *cobra.Command, opts *repoOptions, chart *options.ChartOptions, names []string) error {
+	for _, name := range names {
+		if err := repo.ValidateName(name); err != nil {
+			return err
+		}
+	}
 	if len(names) == 0 {
-		repos, err := opts.manager.List()
+		var err error
+		names, err = opts.manager.Names()
 		if err != nil {
 			return err
 		}
-		if len(repos) == 0 {
+		if len(names) == 0 {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), noRepositories)
 			return err
-		}
-		for _, client := range repos {
-			names = append(names, client.Name())
 		}
 	}
 	auth, err := chart.GetAuthMethod()

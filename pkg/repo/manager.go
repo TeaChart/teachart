@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -37,9 +38,16 @@ func NewManager(rootDir, remoteName string) *Manager {
 	return &Manager{rootDir: rootDir, remoteName: remoteName}
 }
 
-func (m *Manager) client(name string) (*Client, error) {
+func ValidateName(name string) error {
 	if !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`) {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidName, name)
+		return fmt.Errorf("%w: %q", ErrInvalidName, name)
+	}
+	return nil
+}
+
+func (m *Manager) client(name string) (*Client, error) {
+	if err := ValidateName(name); err != nil {
+		return nil, err
 	}
 	return NewClient(filepath.Join(m.rootDir, name), NewClientOptions{RemoteName: m.remoteName}), nil
 }
@@ -64,7 +72,7 @@ func (m *Manager) Remove(name string) error {
 	return c.Remove()
 }
 
-func (m *Manager) List() ([]*Client, error) {
+func (m *Manager) Names() ([]string, error) {
 	entries, err := os.ReadDir(m.rootDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -72,19 +80,25 @@ func (m *Manager) List() ([]*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	var repos []*Client
+	var names []string
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			names = append(names, entry.Name())
 		}
-		c, err := m.open(entry.Name())
-		if errors.Is(err, ErrRepoNotFound) {
-			continue
+	}
+	return names, nil
+}
+
+func (m *Manager) List() ([]*Client, error) {
+	names, err := m.Names()
+	if err != nil {
+		return nil, err
+	}
+	var repos []*Client
+	for _, name := range names {
+		if c, err := m.open(name); err == nil {
+			repos = append(repos, c)
 		}
-		if err != nil {
-			return nil, err
-		}
-		repos = append(repos, c)
 	}
 	return repos, nil
 }
@@ -94,9 +108,21 @@ func (m *Manager) cleanTemps(name string) error {
 	if err != nil {
 		return err
 	}
+	cutoff := time.Now().Add(-time.Hour)
 	for _, entry := range entries {
-		suffix, ok := strings.CutPrefix(entry.Name(), ".tmp-"+name+"-")
-		if entry.IsDir() && ok && !strings.Contains(suffix, "-") {
+		base := strings.TrimPrefix(entry.Name(), ".old-")
+		suffix, ok := strings.CutPrefix(base, ".tmp-"+name+"-")
+		if !entry.IsDir() || !ok || strings.Contains(suffix, "-") {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.ModTime().Before(cutoff) {
 			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
 				return err
 			}
@@ -153,14 +179,27 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 	if !exists {
 		return version, os.Rename(tmp, dest.Path())
 	}
-	backup := filepath.Join(m.rootDir, ".old-"+filepath.Base(tmp))
-	if err := os.Rename(dest.Path(), backup); err != nil {
-		return "", err
+	return version, replaceRepo(tmp, dest.Path())
+}
+
+func replaceRepo(tmp, dest string) error {
+	// Renaming an old checkout preserves its mtime. A fresh parent protects the backup from concurrent cleanup.
+	backup := filepath.Join(filepath.Dir(tmp), ".old-"+filepath.Base(tmp))
+	if err := os.Mkdir(backup, 0700); err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, dest.Path()); err != nil {
-		return "", errors.Join(err, os.Rename(backup, dest.Path()))
+	old := filepath.Join(backup, "repo")
+	if err := os.Rename(dest, old); err != nil {
+		return errors.Join(err, os.Remove(backup))
 	}
-	return version, os.RemoveAll(backup)
+	if err := os.Rename(tmp, dest); err != nil {
+		if restoreErr := os.Rename(old, dest); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		return errors.Join(err, os.Remove(backup))
+	}
+	_ = os.RemoveAll(backup)
+	return nil
 }
 
 func (m *Manager) Update(ctx context.Context, name string, auth transport.AuthMethod) (string, error) {

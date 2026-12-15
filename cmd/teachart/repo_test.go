@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/options"
@@ -114,9 +115,8 @@ func TestRepoCommands(t *testing.T) {
 		require.ErrorIs(t, err, repo.ErrInvalidName)
 		_, err = f.run("remove", name)
 		require.ErrorIs(t, err, repo.ErrInvalidName)
-		out, err := f.run("update", name)
-		require.Error(t, err)
-		require.Contains(t, out, "invalid repo name")
+		_, err = f.run("update", name)
+		require.ErrorIs(t, err, repo.ErrInvalidName)
 	}
 	_, err := f.run("add", "bad", f.url, "-u", "user", "--password", "", "--private-key", filepath.Join(f.dir, "missing-key"))
 	require.ErrorContains(t, err, "missing-key")
@@ -134,15 +134,65 @@ func TestRepoCommands(t *testing.T) {
 	require.Equal(t, "name: second", f.chart("z"))
 	legacy := repo.NewClient(filepath.Join(root, "legacy"), repo.NewClientOptions{})
 	require.NoError(t, legacy.Init(f.url))
-	require.NoError(t, os.Mkdir(filepath.Join(root, ".tmp-z-stale"), 0755))
+	stale := time.Now().Add(-2 * time.Hour)
+	for _, prefix := range []string{".tmp-z-", ".old-.tmp-z-"} {
+		old := filepath.Join(root, prefix+"stale")
+		require.NoError(t, os.Mkdir(old, 0755))
+		require.NoError(t, os.Chtimes(old, stale, stale))
+		require.NoError(t, os.Mkdir(filepath.Join(root, prefix+"recent"), 0755))
+	}
 	require.Equal(t, []string{"NAME", "URL", "VERSION", "a", f.url, "main", "legacy", f.url, "-", "z", f.url, "main"}, strings.Fields(f.success("list")))
 	f.success("update", "legacy")
 	require.NoError(t, f.checkout("legacy", "latest", ""))
 	f.success("add", "z", f.url, "-f")
-	require.NoDirExists(t, filepath.Join(root, ".tmp-z-stale"))
+	for _, prefix := range []string{".tmp-z-", ".old-.tmp-z-"} {
+		require.NoDirExists(t, filepath.Join(root, prefix+"stale"))
+		require.DirExists(t, filepath.Join(root, prefix+"recent"))
+	}
 	require.Equal(t, "repo z removed", f.success("remove", "z"))
 	_, err = f.run("remove", "z")
 	require.EqualError(t, err, "repo `z` does not exist in "+root)
+}
+
+func TestRepoUpdateValidationAndBrokenRepo(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: before")
+	f.success("add", "working", f.url)
+	f.commit("name: after")
+	f.git("tag", "v2")
+	out, err := f.run("update", "working", "..")
+	require.ErrorIs(t, err, repo.ErrInvalidName)
+	require.Empty(t, out)
+	require.NoError(t, f.checkout("working", "latest", ""))
+	require.Equal(t, "name: before", f.chart("working"))
+
+	broken := filepath.Join(f.global.GetRepoRootDir(), "broken")
+	require.NoError(t, os.Mkdir(broken, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("invalid"), 0644))
+	out, err = f.run("update")
+	require.EqualError(t, err, "failed to update repos: broken")
+	require.Contains(t, out, "repo `broken` update failed")
+	require.Contains(t, out, "repo `working` updated, latest tag: v2")
+	require.Equal(t, []string{"NAME", "URL", "VERSION", "working", f.url, "main"}, strings.Fields(f.success("list")))
+	require.NoError(t, f.checkout("working", "latest", ""))
+	require.Equal(t, "name: after", f.chart("working"))
+}
+
+func TestRepoNestedTags(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: release")
+	f.git("tag", "-a", "inner", "-m", "inner")
+	f.git("tag", "-a", "outer", "-m", "outer", "inner")
+	f.git("tag", "-d", "inner")
+	f.commit("name: tip")
+	f.git("tag", "blob", "HEAD:Chart.yaml")
+	f.git("tag", "-a", "tree", "-m", "tree", "HEAD^{tree}")
+	require.Contains(t, f.success("add", "demo", f.url), "checked out outer")
+	require.Equal(t, "name: release", f.chart("demo"))
+	require.Contains(t, f.success("update"), "latest tag: outer")
+	require.Contains(t, f.success("list"), "outer")
+	require.NoError(t, f.checkout("demo", "outer", ""))
+	require.ErrorContains(t, f.checkout("demo", "blob", ""), "does not point to a commit")
 }
 
 func TestRepoRollback(t *testing.T) {

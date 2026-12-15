@@ -20,6 +20,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRepoReplaceRestoresCheckout(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "demo")
+	require.NoError(t, os.Mkdir(dest, 0755))
+	chart := filepath.Join(dest, "Chart.yaml")
+	require.NoError(t, os.WriteFile(chart, []byte("name: original"), 0644))
+	require.ErrorIs(t, replaceRepo(filepath.Join(root, ".tmp-demo-missing"), dest), os.ErrNotExist)
+	data, err := os.ReadFile(chart)
+	require.NoError(t, err)
+	require.Equal(t, "name: original", string(data))
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
 func TestRepoAuth(t *testing.T) {
 	opts := AuthOptions{}
 	auth, err := opts.AuthMethod()
