@@ -150,6 +150,10 @@ func (u *unit) serves(port xkube.Port) bool {
 	return false
 }
 
+func (u *unit) hasPrimary() bool {
+	return u.ext.Container.Primary || slices.ContainsFunc(u.sidecars, func(c *unit) bool { return c.ext.Container.Primary })
+}
+
 func (u *unit) publishes(p xkube.Port) bool {
 	for _, published := range u.svc.Ports {
 		if int64(published.Target) == targetNumber(p) && cmp.Or(strings.ToUpper(published.Protocol), "TCP") == cmp.Or(p.Protocol, "TCP") {
@@ -167,40 +171,38 @@ func (b *builder) selectEndpoints(selected []*unit, service xkube.Service) map[*
 		}
 	}
 	for _, p := range service.Ports {
-		matched := false
-		for _, u := range selected {
-			if u.serves(p) {
-				endpoints[u] = true
-				matched = true
-				u.containerPort(p)
+		match := func(accept func(*unit) bool) bool {
+			found := false
+			for _, u := range selected {
+				if accept(u) {
+					endpoints[u] = true
+					found = true
+					u.containerPort(p)
+				}
 			}
+			return found
 		}
-		if matched {
+		if match(func(u *unit) bool { return u.serves(p) }) {
 			continue
 		}
 		_, named := p.TargetPort.(string)
-		for _, u := range selected {
-			if u.ext.Container.Ports == nil || !named && u.publishes(p) {
-				endpoints[u] = true
-				u.containerPort(p)
-				matched = true
-			}
-		}
-		if matched || named {
+		if !named && match((*unit).hasPrimary) {
 			continue
 		}
-		// Older selectors lose container order, but only the primary receives the pod IP.
-		for _, u := range selected {
-			if network := u.svc.Networks["default"]; network != nil && network.Ipv4Address != "" {
-				endpoints[u] = true
-				matched = true
-			}
+		// Older projects have no primary marker. Published ports and the pod IP
+		// can still identify the first regular container in those projects.
+		if match(func(u *unit) bool { return u.ext.Container.Ports == nil || !named && u.publishes(p) }) || named {
+			continue
 		}
-		if !matched {
-			endpoints[selected[0]] = true
-			if len(selected) > 1 {
-				b.warn(convert.WarningNotice, "Service %s: no primary container recorded for target port %d, using %s", service.Name, targetNumber(p), selected[0].key)
-			}
+		if match(func(u *unit) bool {
+			network := u.svc.Networks["default"]
+			return network != nil && network.Ipv4Address != ""
+		}) {
+			continue
+		}
+		endpoints[selected[0]] = true
+		if len(selected) > 1 {
+			b.warn(convert.WarningNotice, "Service %s: no primary container recorded for target port %d, using %s", service.Name, targetNumber(p), selected[0].key)
 		}
 	}
 	return endpoints

@@ -29,6 +29,18 @@ func TestInheritedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "envFrom[1].name")
 }
 
+func TestContainerPrimary(t *testing.T) {
+	for _, primary := range []bool{true, false} {
+		w, err := DecodeService("web", map[string]any{Key: map[string]any{"container": map[string]any{"primary": primary}}})
+		require.NoError(t, err)
+		require.Equal(t, primary, w.Container.Primary)
+	}
+	for _, invalid := range []any{"true", 1, nil} {
+		_, err := DecodeService("web", map[string]any{Key: map[string]any{"container": map[string]any{"primary": invalid}}})
+		require.ErrorContains(t, err, "services.web.x-kubernetes.container.primary")
+	}
+}
+
 func TestContainerPortPresence(t *testing.T) {
 	for _, ports := range [][]corev1.ContainerPort{nil, {}} {
 		w, err := DecodeService("web", map[string]any{Key: Workload{Container: Container{Ports: ports}}})

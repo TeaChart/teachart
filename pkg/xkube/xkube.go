@@ -43,6 +43,7 @@ type InheritedEnv struct {
 }
 
 type Container struct {
+	Primary bool           `json:"primary,omitempty"`
 	EnvFrom []InheritedEnv `json:"envFrom,omitempty"`
 	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
 	Env     []map[string]any       `json:"env,omitempty"`

@@ -40,10 +40,25 @@ func produceFixture(t *testing.T, name string) *types.Project {
 
 func TestRoundTripPortlessTargets(t *testing.T) {
 	p := produceFixture(t, "portless.yaml")
+	for _, key := range []string{"multi-server", "multi-helper"} {
+		w, err := xkube.DecodeService(key, p.Services[key].Extensions)
+		require.NoError(t, err)
+		require.Equal(t, key == "multi-server", w.Container.Primary)
+		for _, port := range p.Services[key].Ports {
+			require.NotEqualValues(t, 9090, port.Target)
+			require.NotEqualValues(t, 9091, port.Target)
+		}
+	}
 	r, err := Convert(p, "")
 	require.NoError(t, err)
+	for _, warning := range r.Warnings {
+		require.NotContains(t, warning.Message, "no primary container recorded")
+	}
 	docs := render(t, r)
-	for name, owner := range map[string]string{"implicit": "single", "explicit": "single", "published": "multi-server"} {
+	for name, owner := range map[string]string{
+		"implicit": "single", "explicit": "single", "published": "multi-server",
+		"internal": "multi-server", "internal-default": "multi-server",
+	} {
 		svc := decode[core.Service](t, docs, "Service/"+name)
 		selector := labels.SelectorFromSet(svc.Spec.Selector)
 		for _, key := range []string{"single", "multi-server", "multi-helper"} {
@@ -54,9 +69,24 @@ func TestRoundTripPortlessTargets(t *testing.T) {
 	}
 }
 
+func TestDeclaredTargetTakesPrecedenceOverPrimary(t *testing.T) {
+	p := produceFixture(t, "portless.yaml")
+	helper := p.Services["multi-helper"].Extensions[xkube.Key].(object)["container"].(object)
+	helper["ports"] = []object{{"containerPort": 9090}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	selector := labels.SelectorFromSet(decode[core.Service](t, docs, "Service/internal").Spec.Selector)
+	for _, key := range []string{"multi-server", "multi-helper"} {
+		pod := decode[apps.Deployment](t, docs, "Deployment/"+key).Spec.Template
+		require.Equal(t, key == "multi-helper", selector.Matches(labels.Set(pod.Labels)))
+	}
+}
+
 func TestPortlessSelectorWithoutContainerOrder(t *testing.T) {
 	p := produceFixture(t, "portless.yaml")
 	for key, svc := range p.Services {
+		delete(svc.Extensions[xkube.Key].(object)["container"].(object), "primary")
 		svc.Ports = nil
 		p.Services[key] = svc
 	}
