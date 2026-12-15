@@ -206,6 +206,9 @@ func (b *builder) security(u *unit) object {
 			if id == "" {
 				continue
 			}
+			if id == "root" {
+				id = "0"
+			}
 			n, err := strconv.ParseUint(id, 10, 32)
 			if err != nil {
 				b.warn(convert.WarningSkip, "%s: skipped non-numeric user or group %s", u.key, id)

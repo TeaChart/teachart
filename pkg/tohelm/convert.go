@@ -324,13 +324,16 @@ func (b *builder) plan() error {
 			return err
 		}
 	}
+	if err := b.validateDependencies(keys); err != nil {
+		return err
+	}
 	for _, key := range keys {
 		u := b.units[key]
 		if u.key != key {
 			continue
 		}
-		if err := b.dependencies(u); err != nil {
-			return err
+		if !u.once() {
+			b.collectInitContainers(u)
 		}
 		b.addFile(u.file(), "")
 		b.services[key] = serviceValues(u)
@@ -420,7 +423,7 @@ func (b *builder) mergeGroup(group []*unit) error {
 	return nil
 }
 
-func (b *builder) dependencies(root *unit) error {
+func (b *builder) validateDependencies(keys []string) error {
 	seen := map[string]bool{}
 	var stack []string
 	var visit func(string) error
@@ -441,24 +444,38 @@ func (b *builder) dependencies(root *unit) error {
 			if err := visit(dep); err != nil {
 				return err
 			}
-			if !b.units[key].once() && !b.units[dep].once() && b.units[key] != b.units[dep] {
+			if !b.units[dep].once() && b.units[key] != b.units[dep] {
 				b.warn(convert.WarningSkip, "%s: skipped depends_on %s, Kubernetes does not guarantee startup order", key, dep)
 			}
 		}
 		stack = stack[:len(stack)-1]
-		if u := b.units[key]; !root.once() && u.once() && !slices.Contains(root.init, u) {
-			root.init = append(root.init, u)
-			u.used++
-		}
 		return nil
 	}
-	if err := visit(root.key); err != nil {
-		return err
-	}
-	for _, c := range root.sidecars {
-		if err := visit(c.key); err != nil {
+	for _, key := range keys {
+		if err := visit(key); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b *builder) collectInitContainers(root *unit) {
+	seen := map[*unit]bool{}
+	var visit func(*unit)
+	visit = func(u *unit) {
+		for _, key := range slices.Sorted(maps.Keys(u.svc.DependsOn)) {
+			dep := b.units[key]
+			if dep == nil || !dep.once() || seen[dep] {
+				continue
+			}
+			seen[dep] = true
+			visit(dep)
+			root.init = append(root.init, dep)
+			dep.used++
+		}
+	}
+	visit(root)
+	for _, c := range root.sidecars {
+		visit(c)
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/stretchr/testify/require"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"helm.sh/helm/v3/pkg/cli/values"
 	apps "k8s.io/api/apps/v1"
@@ -170,6 +171,63 @@ func TestMapping(t *testing.T) {
 	require.Equal(t, "changed", web.Spec.Template.Spec.Containers[0].Env[1].Value)
 	require.Contains(t, web.Spec.Template.Spec.Containers[0].Image, ":next")
 	require.Equal(t, "nfs", *decode[core.PersistentVolumeClaim](t, changed, "PersistentVolumeClaim/shared").Spec.StorageClassName)
+}
+
+func TestGiteaInitDependencies(t *testing.T) {
+	r := fixture(t, "gitea-init.yaml")
+	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "runner: skipped depends_on gitea, Kubernetes does not guarantee startup order"})
+	docs := render(t, r)
+	runner := decode[apps.Deployment](t, docs, "Deployment/runner").Spec.Template.Spec
+	require.Empty(t, runner.InitContainers)
+	require.Empty(t, runner.Volumes)
+	require.Empty(t, runner.Containers[0].VolumeMounts)
+	gitea := decode[apps.Deployment](t, docs, "Deployment/gitea").Spec.Template.Spec
+	require.Len(t, gitea.InitContainers, 2)
+	for i, name := range []string{"gitea-init", "gitea-config"} {
+		c := gitea.InitContainers[i]
+		require.Equal(t, name, c.Name)
+		require.Equal(t, "/data", c.VolumeMounts[0].MountPath)
+		require.Equal(t, gitea.Containers[0].VolumeMounts[0].Name, c.VolumeMounts[0].Name)
+	}
+	require.Equal(t, "data", gitea.Volumes[0].PersistentVolumeClaim.ClaimName)
+	require.Equal(t, new(int64), gitea.InitContainers[0].SecurityContext.RunAsUser)
+}
+
+func TestRootUserAndGroup(t *testing.T) {
+	zero, thousand := int64(0), int64(1000)
+	for _, tc := range []struct {
+		user     string
+		uid, gid *int64
+		skipped  string
+	}{
+		{"root", &zero, nil, ""},
+		{"root:root", &zero, &zero, ""},
+		{"0:root", &zero, &zero, ""},
+		{"root:1000", &zero, &thousand, ""},
+		{"app:root", nil, &zero, "app"},
+		{"root:staff", &zero, nil, "staff"},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			p := &types.Project{Name: "demo", Services: types.Services{"web": {Image: "app", User: tc.user}}}
+			r, err := Convert(p, "")
+			require.NoError(t, err)
+			var skipped []string
+			for _, w := range r.Warnings {
+				if w.Kind == convert.WarningSkip {
+					skipped = append(skipped, w.Message)
+				}
+			}
+			if tc.skipped == "" {
+				require.Empty(t, skipped)
+			} else {
+				require.Equal(t, []string{"web: skipped non-numeric user or group " + tc.skipped}, skipped)
+			}
+			sec := decode[apps.Deployment](t, render(t, r), "Deployment/web").Spec.Template.Spec.Containers[0].SecurityContext
+			require.NotNil(t, sec)
+			require.Equal(t, tc.uid, sec.RunAsUser)
+			require.Equal(t, tc.gid, sec.RunAsGroup)
+		})
+	}
 }
 
 func TestRestore(t *testing.T) {

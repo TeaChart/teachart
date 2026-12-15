@@ -1,0 +1,20 @@
+services:
+  gitea-init:
+    image: gitea:rootless
+    user: root
+    restart: "no"
+    volumes: [data:/data]
+  gitea-config:
+    image: gitea:rootless
+    restart: "no"
+    depends_on: [gitea-init]
+    volumes: [data:/data]
+  gitea:
+    image: gitea:rootless
+    depends_on: [gitea-config]
+    volumes: [data:/data]
+  runner:
+    image: runner:latest
+    depends_on: [gitea]
+volumes:
+  data: {}
