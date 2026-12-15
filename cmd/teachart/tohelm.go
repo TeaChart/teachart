@@ -15,7 +15,6 @@ import (
 	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/convert"
-	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/tohelm"
 	"gopkg.in/yaml.v3"
@@ -55,9 +54,9 @@ func composeInput(opts *convertOptions, args []string) string {
 func (opts *convertOptions) renderCompose(chart *resolvedChart, dir string) ([]string, error) {
 	tea := opts.GetTeaChart()
 	tea.TempDir = dir
-	renderer, err := engine.NewRenderEngine(chart.path, tea, true)
+	renderer, err := chart.teaChartEngine(tea, false)
 	if err != nil {
-		return nil, hintIfForced(chart, err)
+		return nil, err
 	}
 	files, err := renderer.Render(opts.values, true)
 	if err != nil {

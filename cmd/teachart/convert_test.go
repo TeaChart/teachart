@@ -126,6 +126,33 @@ func TestConvertTeachartChart(t *testing.T) {
 	}
 }
 
+func TestConvertTeachartDependencies(t *testing.T) {
+	convertParent := func(flags ...string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "out")
+		args := []string{"convert", "--dir", "../../tests/data/dependencies/parent", "-p", "demo", "-o", dir}
+		out, _, err := runTeachart(t, append(args, flags...)...)
+		require.NoError(t, err)
+		require.Equal(t, dir, lastLine(out))
+		manifests, _, err := runTeachart(t, "template", dir, "-p", "demo", "--show-manifests")
+		require.NoError(t, err)
+		return manifests
+	}
+	all := convertParent()
+	require.Equal(t, 3, strings.Count(all, "kind: Deployment"))
+	for _, name := range []string{"parent", "web", "backup"} {
+		require.Contains(t, all, `name: "`+name+`"`)
+	}
+	require.Contains(t, all, `image: "nginx:alpine"`)
+	require.Contains(t, all, `value: "8080"`)
+
+	filtered := convertParent("--set", "primary.enabled=false", "--set", "secondary.image=nginx:stable")
+	require.Equal(t, 2, strings.Count(filtered, "kind: Deployment"))
+	require.NotContains(t, filtered, `name: "web"`)
+	require.Contains(t, filtered, `image: "nginx:stable"`)
+	require.Contains(t, filtered, `value: "80"`)
+}
+
 func TestConvertRunnerExtensions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "runner")
 	_, warnings, err := runTeachart(t, "convert", "--dir", "testdata/runner", "-p", "runner", "-o", dir, "--strict", "--set", "labels=kind-runner")
