@@ -334,6 +334,17 @@ func TestKubeVersionFromBuildInfo(t *testing.T) {
 		{"unbased pseudo-version", clientGo("v0.0.0-20240101120000-abcdef123456", nil), true,
 			chartutil.KubeVersion{Version: "v1.0.0", Major: "1", Minor: "0"}},
 		{"pseudo-version after tag", clientGo("v0.37.1-0.20240101120000-abcdef123456", nil), true, v137},
+		{"client-go second", &debug.BuildInfo{Deps: []*debug.Module{
+			{Path: "k8s.io/api", Version: "v0.31.1"},
+			{Path: "k8s.io/client-go", Version: "v0.37.2"},
+		}}, true, v137},
+		{"client-go among unrelated dependencies", &debug.BuildInfo{Deps: []*debug.Module{
+			{Path: "example.com/a", Version: "v0.30.1"},
+			{Path: "k8s.io/api", Version: "v0.31.1"},
+			{Path: "k8s.io/client-go", Version: "v0.37.2"},
+			{Path: "k8s.io/utils", Version: "v0.32.1"},
+			{Path: "example.com/b", Version: "v0.33.1"},
+		}}, true, v137},
 		{"local replacement", clientGo("v0.37.2", &debug.Module{Path: "../client-go"}), true, v137},
 		{"versioned replacement", clientGo("v0.37.2", &debug.Module{Path: "k8s.io/client-go", Version: "v0.30.1"}), true, v137},
 		{"missing client-go", &debug.BuildInfo{Deps: []*debug.Module{{Path: "k8s.io/api", Version: "v0.37.2"}}}, true, fallback},
@@ -351,9 +362,27 @@ func TestKubeVersionFromBuildInfo(t *testing.T) {
 }
 
 func TestRenderDefaultKubeVersion(t *testing.T) {
-	want := kubeVersionFromBuildInfo(debug.ReadBuildInfo())
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Skip("build info unavailable")
+	}
+	var want string
+	for _, dep := range info.Deps {
+		if dep.Path != "k8s.io/client-go" {
+			continue
+		}
+		parts := strings.SplitN(dep.Version, ".", 3)
+		if len(parts) != 3 || parts[0] != "v0" || parts[1] == "" {
+			t.Fatalf("unexpected client-go version %q", dep.Version)
+		}
+		want = "v1." + parts[1] + ".0"
+		break
+	}
+	if want == "" {
+		t.Skip("client-go missing from build info")
+	}
 	dir := newChartDir(t, map[string]string{
-		"Chart.yaml":               demoChartYAML + fmt.Sprintf("kubeVersion: '=%s'\n", want.Version),
+		"Chart.yaml":               demoChartYAML + fmt.Sprintf("kubeVersion: '=%s'\n", want),
 		"templates/configmap.yaml": demoConfigMap,
 	})
 	ch, err := Load(dir, Source{Ref: dir})
