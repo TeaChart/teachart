@@ -49,58 +49,115 @@ postgresql:
 
 ## インストール
 
-現在は開発中のため、ビルド済みのバイナリは配布していません。
-ビルド環境を自分で用意せずに済む [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers) の利用をおすすめします。
+[GitHub Releases](https://github.com/TeaChart/teachart/releases) から `checksums.txt` とお使いの環境に合うアーカイブをダウンロードします。
+Linux（`linux`）と macOS（`darwin`）では `teachart_<version>_<os>_<arch>.tar.gz`、Windows では `teachart_<version>_windows_<arch>.zip` を選びます。
+ファイル名のバージョンには先頭の `v` が付きません。どの OS でも `amd64` と `arm64` をサポートしています。
 
-ターミナルで次のコマンドを実行して、バイナリをビルドします。
+展開する前に SHA-256 チェックサムを検証します。Linux ではダウンロード先で次のコマンドを実行し、対象のアーカイブに `OK` と表示されることを確認します。
+
+``` bash
+sha256sum -c checksums.txt --ignore-missing
+```
+
+macOS では `shasum -a 256 ARCHIVE`、Windows PowerShell では `Get-FileHash ARCHIVE -Algorithm SHA256` を実行し、結果を `checksums.txt` の該当ファイルの値と照合します。
+アーカイブを展開し、`teachart`（Windows では `teachart.exe`）を `PATH` の通ったディレクトリに置きます。アーカイブには `LICENSE` と `README.md` も含まれます。
+
+ソースからビルドする場合は、[Dev Container](https://code.visualstudio.com/docs/devcontainers/containers) でリポジトリを開き、ルートディレクトリで次のコマンドを実行することをおすすめします。
 
 ``` bash
 make build
 ```
 
-最後に、実行ファイル `teachart` があるディレクトリを `PATH` に追加すれば準備完了です。
+生成された実行ファイルのあるディレクトリを `PATH` に追加し、`teachart version --short` でインストールを確認します。
 
 ## 使い方
 
 ### ユーザー向けガイド
 
-まずリポジトリを追加します。すべてのリポジトリは `go-git` で管理され、
-実行ファイルのインストール先にある `repos` フォルダーに保存されます。
+#### Git リポジトリの追加と更新
+
+TeaChart は実行ファイルと同じディレクトリにある `repos` 内で Git リポジトリを `go-git` で管理します。`REPO_NAME` には有効なディレクトリ名を指定します。`--force`（`-f`）で既存のリポジトリを上書きできます。
 
 ``` bash
-# add teachart repository, NAME will be the folder name.
-# So disallowed characters in folder name, can not be used here
 teachart repo add REPO_NAME https://github.com/xxx/xxx
-# if the repo folder already exists, you can add --force/-f flag to overwrite it.
 teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
-これで、追加したリポジトリのチャートをインストールできます。
-インストールの前に、チャートで変更できる設定値を確認してください。
-各項目にはデフォルト値がありますが、多くの場合、一部を上書きする必要があります。
-たとえば、データベースのユーザー名やパスワードです。必要に応じて独自の `values.yaml` を作成し、
-次のように `--values/-f` で指定します。
+非公開リポジトリに HTTPS で接続する場合、`repo add` と `repo update` に `--username`（`-u`）と `--password` を指定します。SSH の場合は `--private-key` で秘密鍵ファイルを指定し、必要に応じて `--password` でパスフレーズを渡します。
+`repo update` は指定したリポジトリの `main` ブランチとすべてのタグを取得します。名前を省略すると全リポジトリを更新します。
 
 ``` bash
-teachart install REPO_NAME -f PATH_TO_VALUES_YAML
+teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
+teachart repo update demo --username USER --password TOKEN
+teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed25519
+teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
+teachart repo update
 ```
 
-チャートに変更したい設定項目が用意されていない場合もあります。
-`--set` を使うと Docker Compose の設定を変更できます。
+#### チャートの確認とインストール
+
+標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`upgrade` が使えます。
+`show chart` は `Chart.yaml`、`show values` はデフォルトの `values.yaml` を出力します。コピーを編集して `--values`（`-f`）で `install` に渡すか、`--set` で個別の値を上書きします。
+Git のチャートでは、`show`、`template`、`lint`、`convert`、`install`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
 
 ``` bash
-teachart install REPO_NAME --set xxx.xxx.xxx=xxx
+teachart show chart REPO_NAME --version v1.2.3
+teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
+teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
+teachart install REPO_NAME --set image=nginx:alpine
 ```
+
+`install REPO_NAME [SERVICE...]` で指定した Compose サービスとその依存先を起動します。`--dir` を使う場合、位置引数はすべてサービス名になります。`uninstall [SERVICE...]` は指定したサービスを削除します。サービス名を省略するとプロジェクト全体をインストールまたはアンインストールします。
+
+``` bash
+teachart install REPO_NAME web worker
+teachart install --dir ./demo web
+teachart uninstall worker
+```
+
+#### Compose のオプション
+
+`install` と `upgrade` の `--pull` には `always`、`missing`、`never`、`policy`（デフォルト。各サービスの `pull_policy` に従う）を指定できます。`--quiet-pull` は取得の進捗を非表示にします。`--scale` を繰り返すとサービスごとにレプリカ数を指定できます。`--wait` はサービスが稼働中または正常になるまで待ち、`--wait-timeout` で待ち時間の上限を秒単位で指定できます。
+
+``` bash
+teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
+```
+
+`--no-start` はコンテナを作成するだけで起動しません。`--no-recreate` は既存のコンテナを維持します。`--force-recreate`（変更がなくても再作成）や `--always-recreate-deps`（依存先を再作成）とは併用できません。`--renew-anon-volumes`（`-V`）は匿名ボリュームを新しく作成します。
+
+``` bash
+teachart install REPO_NAME --no-start --no-recreate
+teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
+```
+
+`install`、`upgrade`、`uninstall` では `--timeout`（`-t`）で停止のタイムアウトを秒単位で指定し、`--remove-orphans` で Compose ファイルに定義されていないサービスのコンテナを削除できます。
+アンインストール時に `--rmi local` はカスタムタグのないイメージを削除します（`all` なら全サービスのイメージ）。`--volumes`（`-v`）は宣言された名前付きボリュームと接続された匿名ボリュームを**データごと削除します**。`--clean-temp=false` は生成したファイルを残します。
+
+``` bash
+teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-temp=false
+```
+
+#### インストール済みのプロジェクトの管理
 
 生成された Docker Compose の YAML ファイルが入っている一時ディレクトリ（デフォルトは作業ディレクトリの `.teachart`）は削除しないでください。
 `install` が成功すると、インストール記録も `<一時ディレクトリ>/teachart-release.json`（デフォルトは `.teachart/teachart-release.json`、パーミッションは `0600`）に保存されます。
 記録にはチャート、バージョンまたはコミット、ユーザーが指定した values が含まれます。認証オプションで渡したリポジトリの認証情報は保存されません。
 
-`status` と `upgrade` はこの記録を参照します。次の例では、デプロイの状態を確認してから指定したバージョンにアップグレードします。
+`status` は記録を読み込み、現在のチャートとコンテナの状態を表示します。`list`（`ls`）はこのマシンの TeaChart プロジェクトを一覧表示します。
+`logs` はすべてのサービスまたは指定したサービスのログを表示します。`--follow`（`-f`）で出力を追跡し、`--tail`（`-n`）でコンテナごとの行数を制限し、`--since` と `--until` で時間範囲を指定できます。`--timestamps`（`-t`）はタイムスタンプを表示し、`--no-color` は色付けを無効にし、`--no-log-prefix` はコンテナの接頭辞を非表示にします。
 
 ``` bash
 teachart status
+teachart list
+teachart logs web --follow --tail 50 --timestamps
+teachart logs --since 1h --until 10m --no-color --no-log-prefix
+```
+
+`upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレード時の `--remove-orphans` のデフォルトは `true` です。
+
+``` bash
 teachart upgrade --version 1.2.3
+teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
 すべてのサービスをアンインストールすると、インストール記録も削除されます。
@@ -121,16 +178,20 @@ teachart uninstall
 | `teachart template REPO_NAME` | テンプレートをローカルでレンダリングします。 |
 | `teachart convert CHART` | 標準の Helm チャートを Docker Compose プロジェクトに変換します。 |
 | `teachart lint [PATHS]` | チャートを検査します。 |
-| `teachart repo` | チャートリポジトリの追加、削除、一覧表示を行います。 |
+| `teachart repo` | チャートリポジトリの追加、削除、一覧表示、更新を行います。 |
 | `teachart repo add NAME URL` | チャートリポジトリを追加します。 |
 | `teachart repo list` | すべてのチャートリポジトリを一覧表示します。 |
 | `teachart repo remove NAME` | チャートリポジトリを削除します。 |
-| `teachart install REPO_NAME` | チャートをインストールします。 |
+| `teachart repo update [NAME...]` | 指定したリポジトリまたは全リポジトリの main とすべてのタグを取得します。 |
+| `teachart show` | チャートのデフォルト値とメタデータを確認します。 |
+| `teachart show chart REPO_NAME` | Chart.yaml を出力します。 |
+| `teachart show values REPO_NAME` | デフォルトの values.yaml を出力します。 |
+| `teachart install REPO_NAME [SERVICE...]` | チャートまたは指定したサービスをインストールします。 |
 | `teachart status` | 現在のプロジェクトのチャート、バージョン、各サービスの状態を表示します。 |
 | `teachart list` (`ls`) | このマシンで TeaChart がデプロイしたプロジェクトを一覧表示します。 |
-| `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。`-f`、`-n`、`--since`、`--until`、`-t`、`--no-color`、`--no-log-prefix` は `docker compose logs` と同じように使えます。 |
-| `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします。省略したオプションはインストール記録の設定を引き継ぎます。`--reset-values` で保存済みの values を破棄できます。`--remove-orphans` のデフォルトは `true` です。 |
-| `teachart uninstall` (`del`, `delete`, `un`) | デプロイしたアプリケーションをアンインストールします。 |
+| `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。 |
+| `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします。 |
+| `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | プロジェクト全体または指定したサービスをアンインストールします。 |
 | `teachart version` | バージョン情報を表示します。 |
 | `teachart help [command]` | 指定したコマンドのヘルプを表示します。 |
 | `teachart completion` | 指定したシェルの補完スクリプトを生成します。 |
@@ -146,7 +207,7 @@ teachart uninstall
 | `--log-level string` | ログレベルを設定します。デフォルトは "info" です。--debug または --quiet/-q を指定すると無視されます。 |
 | `--project-directory string` | Docker Compose のプロジェクトディレクトリです。 |
 | `-p, --project-name string` | Docker Compose のプロジェクト名です。Helm のリリース名にも使います。 |
-| `--temp-dir-name string` | 生成した Docker Compose ファイルの一時保存先です。デフォルトは `".teachart"` です。 |
+| `--temp-dir-name string` | 生成した Compose ファイルを保存するプロジェクト内のディレクトリ名です。デフォルトは `.teachart` です。 |
 | `-h, --help` | teachart のヘルプを表示します。 |
 
 ### 標準の Helm チャートを使う
@@ -270,7 +331,7 @@ teachart lint ./mychart -p demo
 
 #### チャートを作成する
 
-プロジェクトディレクトリで `teachart init -n NAME` を実行します。名前には ASCII の英数字、ピリオド、アンダースコア、ハイフンを 1～250 文字使えます。
+プロジェクトディレクトリで `teachart init -n NAME`（または `--name NAME`）を実行します。名前には ASCII の英数字、ピリオド、アンダースコア、ハイフンを 1～250 文字使えます。
 生成先に同名のファイルがある場合、TeaChart は警告を表示して上書きします。
 
 ``` bash
@@ -300,6 +361,12 @@ dependencies:
 
 `file://` のパスは依存関係を宣言したチャートのディレクトリを基準にします。Helm リポジトリ（`http://`、`https://`）と `oci://` ではセマンティックバージョンの制約を使えます。
 `git+https://`、`git+ssh://`、`git+file://` の場合はチャートをリポジトリのルートに置きます。`version` には正確なタグ名を指定します。省略するか `latest` を指定すると最新のタグを使います。Git の依存関係では `Chart.lock` を無視します。
+
+この例では `cache.enabled` を `false` にすると、キャッシュサービスを除いて親チャートをレンダリングできます。
+
+``` bash
+teachart template --dir ./demo --set cache.enabled=false
+```
 
 #### 設定値とテンプレート
 
@@ -391,6 +458,7 @@ teachart install --dir ./demo
 
 このリポジトリを [Dev Container](.devcontainer/devcontainer.json) で開くことをおすすめします。
 Go 1.27 と Docker-in-Docker が用意され、コンテナの作成後に `make deps` が実行されます。
+チャートをインストールするテストには、稼働中の Docker デーモンが必要です。
 手動で準備する場合は、Go 1.27 の最新パッチ版、Docker、GNU make、Git をインストールしてください。
 [go.mod](go.mod) が要求する最低バージョンは Go 1.27.0 ですが、標準ライブラリに既知の脆弱性があるバージョンでは `make checks` が実行する `govulncheck` が失敗することがあります。
 `date`、`grep`、`cut` が使えるシェルで、リポジトリのルートから `make deps` を実行します。
@@ -407,7 +475,9 @@ Go 1.27 と Docker-in-Docker が用意され、コンテナの作成後に `make
 | `make checks` | `make tidy` を実行して `go.mod` と `go.sum` の変更を確認し、続いて `misspell` と `govulncheck` を実行します。 |
 | `make tidy` | `go.mod` の互換バージョンを指定して `go mod tidy` を実行します。 |
 
-プルリクエストを作成する前に、次のコマンドを順番に実行してください。プルリクエストと `main` へのプッシュの際に、[CI](.github/workflows/build-tests.yml) が Ubuntu 上で実行するものと同じです。
+#### CI
+
+プルリクエストと `main` へのプッシュの際に、[build-tests.yml](.github/workflows/build-tests.yml) が Ubuntu 上で次のコマンドを実行します。プルリクエストを作成する前にローカルでも順番に実行してください。
 
 ``` bash
 make deps
@@ -415,6 +485,31 @@ make checks
 make lint
 make build
 make test
+```
+
+`v*.*.*` に一致するタグをプッシュすると、[release.yml](.github/workflows/release.yml) が `make deps`、`make checks`、`make lint`、`make test` を順に実行します。すべて成功すると、GoReleaser が 6 種類のアーカイブと `checksums.txt` を作成して公開します。
+
+#### リリース
+
+対象のコミットに `vX.Y.Z` タグを付けてプッシュします。`v0.1.0-rc.1` のように `-` を含むタグはプレリリースになります。リリースノートは GitHub が自動生成します。
+
+``` bash
+git tag v0.1.0-rc.1
+git push origin v0.1.0-rc.1
+```
+
+同じタグで再度公開すると失敗します。再公開するには、先に GitHub Release とタグを削除してから、タグを作り直してプッシュしてください。
+
+`teachart version` は先頭行に `teachart version <tag>`（先頭の `v` を含む）を表示し、続いてコミット、ビルド日時、コミット日時、Go バージョン、プラットフォームを 1 行ずつ表示します。
+`--format` には `text`（デフォルト）、`json`、`yaml` を指定できます。`--short` は形式を指定してもバージョンだけを出力します。
+`make build` は `git describe --tags --always --dirty` を使います。到達可能なタグがない場合はコミットの短縮ハッシュを表示し、ローカルに変更がある場合は `-dirty` が付きます。
+`go build` だけでビルドすると、Go が埋め込んだモジュールのバージョン（Git から生成した疑似バージョンなど）が表示されます。埋め込まれていない場合は `(devel)` になります。
+
+``` bash
+teachart version
+teachart version --short
+teachart version --format json
+teachart version --format yaml
 ```
 
 #### コードの構成
@@ -425,9 +520,10 @@ make test
 | `pkg/app` | デフォルト値とチャートの初期ファイル |
 | `pkg/compose` | Docker Compose クライアント |
 | `pkg/convert` | Kubernetes リソースから Compose プロジェクトへの変換 |
-| `pkg/engine` | TeaChart テンプレートのレンダリングとファイル出力 |
+| `pkg/engine` | TeaChart の依存関係の管理、テンプレートのレンダリングとファイル出力 |
 | `pkg/helmchart` | チャートの種類の判定と、標準の Helm チャートの検索、読み込み、レンダリング |
 | `pkg/options` | グローバルオプションとチャートのオプション |
+| `pkg/release` | デプロイしたチャートのインストール記録 |
 | `pkg/repo` | `go-git` による Git リポジトリ管理 |
 | `pkg/values` | テンプレートで使う TeaChart のメタデータ |
 | `tests/data` | テスト用データ |

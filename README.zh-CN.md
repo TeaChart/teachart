@@ -49,58 +49,115 @@ postgresql:
 
 ## 安装
 
-项目仍在开发中，暂时不提供预编译的二进制文件。
-建议使用 [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers)，这样就无需自行搭建构建环境。
+从 [GitHub Releases](https://github.com/TeaChart/teachart/releases) 下载 `checksums.txt` 和对应平台的压缩包。
+Linux（`linux`）和 macOS（`darwin`）请选择 `teachart_<version>_<os>_<arch>.tar.gz`，Windows 请选择 `teachart_<version>_windows_<arch>.zip`。
+文件名中的版本号省略开头的 `v`。三个平台均支持 `amd64` 和 `arm64`。
 
-在终端运行以下命令构建可执行文件。
+解压前请校验 SHA-256。在 Linux 上，在下载目录中运行以下命令，确认所下载的压缩包显示 `OK`。
+
+``` bash
+sha256sum -c checksums.txt --ignore-missing
+```
+
+在 macOS 上运行 `shasum -a 256 ARCHIVE`，在 Windows PowerShell 中运行 `Get-FileHash ARCHIVE -Algorithm SHA256`。将结果与 `checksums.txt` 中对应文件名的校验值进行比对。
+解压后，将 `teachart`（Windows 上为 `teachart.exe`）放到 `PATH` 中的某个目录。压缩包中还包含 `LICENSE` 和 `README.md`。
+
+如果要从源码构建，建议用 [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers) 打开仓库，在仓库根目录运行以下命令。
 
 ``` bash
 make build
 ```
 
-最后，将 `teachart` 所在的目录加入 `PATH` 即可使用。
+将生成的可执行文件所在的目录加入 `PATH`，运行 `teachart version --short` 确认安装成功。
 
 ## 使用方法
 
 ### 用户指南
 
-首先需要添加仓库。所有仓库都由 `go-git` 管理，
-保存在可执行文件安装目录下的 `repos` 文件夹中。
+#### 添加和更新 Git 仓库
+
+TeaChart 使用 `go-git` 管理 Git 仓库，仓库保存在可执行文件所在目录下的 `repos` 中。`REPO_NAME` 必须是有效的目录名。使用 `--force`（`-f`）可覆盖已有仓库。
 
 ``` bash
-# add teachart repository, NAME will be the folder name.
-# So disallowed characters in folder name, can not be used here
 teachart repo add REPO_NAME https://github.com/xxx/xxx
-# if the repo folder already exists, you can add --force/-f flag to overwrite it.
 teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
-接下来就可以安装刚才添加的仓库中的 chart 了。
-安装前请注意，chart 通常提供许多可配置的值。
-这些值都有默认值，多数情况下需要覆盖其中一些值，
-例如数据库用户名和密码。你可以根据需要编写自己的 `values.yaml`，
-然后用 `--values/-f` 指定该文件。
+对于私有仓库，`repo add` 和 `repo update` 支持用 `--username`（`-u`）和 `--password` 进行 HTTPS 认证。使用 SSH 时，用 `--private-key` 指定私钥文件，必要时用 `--password` 传入私钥口令。
+`repo update` 拉取指定仓库的 `main` 分支和所有标签。省略仓库名则更新全部仓库。
 
 ``` bash
-teachart install REPO_NAME -f PATH_TO_VALUES_YAML
+teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
+teachart repo update demo --username USER --password TOKEN
+teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed25519
+teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
+teachart repo update
 ```
 
-有时 chart 没有提供你想修改的配置项。
-可以用 `--set` 调整 Docker Compose 配置。
+#### 查看和安装 chart
+
+标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs` 和 `upgrade`。
+`show chart` 输出 `Chart.yaml`，`show values` 输出默认的 `values.yaml`。可以编辑副本，用 `--values`（`-f`）传给 `install`，也可以用 `--set` 覆盖个别值。
+对于 Git 仓库中的 chart，`show`、`template`、`lint`、`convert`、`install` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
 
 ``` bash
-teachart install REPO_NAME --set xxx.xxx.xxx=xxx
+teachart show chart REPO_NAME --version v1.2.3
+teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
+teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
+teachart install REPO_NAME --set image=nginx:alpine
 ```
+
+用 `install REPO_NAME [SERVICE...]` 启动指定的 Compose 服务及其依赖。使用 `--dir` 时，所有位置参数都是服务名。`uninstall [SERVICE...]` 移除指定的服务。省略服务名则安装或卸载整个项目。
+
+``` bash
+teachart install REPO_NAME web worker
+teachart install --dir ./demo web
+teachart uninstall worker
+```
+
+#### Compose 选项
+
+`install` 和 `upgrade` 的 `--pull` 可选 `always`、`missing`、`never` 或 `policy`（默认值，遵循各服务的 `pull_policy`）。`--quiet-pull` 隐藏拉取进度。重复使用 `--scale` 可分别指定副本数。`--wait` 等待服务进入运行或健康状态，`--wait-timeout` 以秒为单位设置等待时限。
+
+``` bash
+teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
+```
+
+`--no-start` 只创建容器，不启动。`--no-recreate` 保留已有容器，不能与 `--force-recreate`（即使没有变化也重建容器）或 `--always-recreate-deps`（重建依赖容器）一起使用。`--renew-anon-volumes`（`-V`）重新创建匿名卷。
+
+``` bash
+teachart install REPO_NAME --no-start --no-recreate
+teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
+```
+
+在 `install`、`upgrade` 和 `uninstall` 中，`--timeout`（`-t`）以秒为单位设置容器停止超时，`--remove-orphans` 移除 Compose 文件中未定义的服务的容器。
+卸载时，`--rmi local` 删除没有自定义标签的镜像（`all` 删除所有服务镜像）。`--volumes`（`-v`）会删除已声明的命名卷和挂载的匿名卷，**包括其中的数据**。`--clean-temp=false` 保留生成的文件。
+
+``` bash
+teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-temp=false
+```
+
+#### 管理已安装的项目
 
 请保留临时目录（默认为工作目录下的 `.teachart`），其中存放着生成的 Docker Compose YAML 文件。
 `install` 成功后还会将安装记录保存到 `<临时目录>/teachart-release.json`（默认为 `.teachart/teachart-release.json`，权限为 `0600`）。
 记录包含 chart、版本或提交以及你传入的 values，不会保存通过认证选项传入的仓库凭据。
 
-`status` 和 `upgrade` 都会读取这份记录。下面的示例先查看部署状态，再升级到指定版本。
+`status` 读取安装记录并显示当前 chart 和容器状态。`list`（`ls`）列出本机上的 TeaChart 项目。
+`logs` 显示全部或指定服务的日志。用 `--follow`（`-f`）持续查看输出，`--tail`（`-n`）限制每个容器的日志行数，`--since` 和 `--until` 指定时间范围。`--timestamps`（`-t`）显示时间戳，`--no-color` 禁用颜色，`--no-log-prefix` 隐藏容器前缀。
 
 ``` bash
 teachart status
+teachart list
+teachart logs web --follow --tail 50 --timestamps
+teachart logs --since 1h --until 10m --no-color --no-log-prefix
+```
+
+`upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级时 `--remove-orphans` 默认为 `true`。
+
+``` bash
 teachart upgrade --version 1.2.3
+teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
 完整卸载时会一并删除安装记录。
@@ -121,16 +178,20 @@ teachart uninstall
 | `teachart template REPO_NAME` | 在本地渲染模板 |
 | `teachart convert CHART` | 将标准 Helm chart 转换为 Docker Compose 项目 |
 | `teachart lint [PATHS]` | 检查 chart |
-| `teachart repo` | 添加、移除或列出 chart 仓库 |
+| `teachart repo` | 添加、移除、列出或更新 chart 仓库 |
 | `teachart repo add NAME URL` | 添加 chart 仓库 |
 | `teachart repo list` | 列出所有 chart 仓库 |
 | `teachart repo remove NAME` | 移除 chart 仓库 |
-| `teachart install REPO_NAME` | 安装 chart |
+| `teachart repo update [NAME...]` | 拉取指定或全部仓库的 main 分支和所有标签 |
+| `teachart show` | 查看 chart 默认值和元数据 |
+| `teachart show chart REPO_NAME` | 输出 Chart.yaml |
+| `teachart show values REPO_NAME` | 输出默认的 values.yaml |
+| `teachart install REPO_NAME [SERVICE...]` | 安装 chart 或指定服务 |
 | `teachart status` | 显示当前项目的 chart、版本和各服务的状态 |
 | `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
-| `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志。`-f`、`-n`、`--since`、`--until`、`-t`、`--no-color` 和 `--no-log-prefix` 的用法与 `docker compose logs` 相同 |
-| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署。未指定的选项沿用安装记录中的设置。`--reset-values` 会丢弃已保存的 values。`--remove-orphans` 默认为 `true` |
-| `teachart uninstall` (`del`, `delete`, `un`) | 卸载已部署的应用 |
+| `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志 |
+| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署 |
+| `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | 卸载整个项目或指定服务 |
 | `teachart version` | 显示版本信息 |
 | `teachart help [command]` | 查看指定命令的帮助 |
 | `teachart completion` | 为指定的 shell 生成自动补全脚本 |
@@ -146,7 +207,7 @@ teachart uninstall
 | `--log-level string` | 设置日志级别，默认为 "info"。指定 --debug 或 --quiet/-q 时忽略此选项。 |
 | `--project-directory string` | Docker Compose 项目目录。 |
 | `-p, --project-name string` | Docker Compose 项目名称，同时也是 Helm 发布名称。 |
-| `--temp-dir-name string` | 存放生成的 Docker Compose 文件的临时目录，默认为 `".teachart"`。 |
+| `--temp-dir-name string` | 项目内用于存放生成的 Compose 文件的目录名，默认为 `.teachart`。 |
 | `-h, --help` | 显示 teachart 的帮助信息。 |
 
 ### 使用标准 Helm chart
@@ -270,7 +331,7 @@ teachart lint ./mychart -p demo
 
 #### 创建 chart
 
-在项目目录中运行 `teachart init -n NAME`。名称长度为 1 到 250 个字符，可用 ASCII 字母、数字、点、下划线和连字符。
+在项目目录中运行 `teachart init -n NAME`（也可用 `--name NAME`）。名称长度为 1 到 250 个字符，可用 ASCII 字母、数字、点、下划线和连字符。
 如果要生成的文件已存在，TeaChart 会显示警告并覆盖文件。
 
 ``` bash
@@ -300,6 +361,12 @@ dependencies:
 
 `file://` 路径相对于声明依赖的 chart 目录。Helm 仓库（`http://`、`https://`）和 `oci://` 使用语义化版本约束。
 使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，省略或填写 `latest` 则使用最新标签。Git 依赖忽略 `Chart.lock`。
+
+在本例中，将 `cache.enabled` 设为 `false` 即可在渲染父 chart 时排除缓存服务。
+
+``` bash
+teachart template --dir ./demo --set cache.enabled=false
+```
 
 #### 配置值和模板
 
@@ -391,6 +458,7 @@ teachart install --dir ./demo
 
 建议在 [Dev Container](.devcontainer/devcontainer.json) 中打开本仓库。
 容器提供 Go 1.27 和 Docker-in-Docker，创建后会执行 `make deps`。
+涉及安装 chart 的测试需要 Docker 守护进程处于运行状态。
 手动搭建环境时，请安装 Go 1.27 的最新补丁版本、Docker、GNU make 和 Git。
 [go.mod](go.mod) 要求的最低版本是 Go 1.27.0，但如果所用版本的标准库存在已知漏洞，`make checks` 运行的 `govulncheck` 可能会失败。
 使用提供 `date`、`grep` 和 `cut` 的 shell，在仓库根目录中运行 `make deps`。
@@ -407,7 +475,9 @@ teachart install --dir ./demo
 | `make checks` | 运行 `make tidy`，检查 `go.mod` 和 `go.sum` 是否有变动，然后运行 `misspell` 和 `govulncheck`。 |
 | `make tidy` | 使用 `go.mod` 中指定的兼容版本运行 `go mod tidy`。 |
 
-提交拉取请求前，请在本地依次运行以下命令。每次提交拉取请求或向 `main` 推送时，[CI](.github/workflows/build-tests.yml) 都会在 Ubuntu 上执行这些命令。
+#### CI
+
+每次提交拉取请求或向 `main` 推送时，[build-tests.yml](.github/workflows/build-tests.yml) 都会在 Ubuntu 上执行以下命令。提交拉取请求前，请在本地依次运行这些命令。
 
 ``` bash
 make deps
@@ -415,6 +485,31 @@ make checks
 make lint
 make build
 make test
+```
+
+推送匹配 `v*.*.*` 的标签时，[release.yml](.github/workflows/release.yml) 依次运行 `make deps`、`make checks`、`make lint` 和 `make test`。全部通过后，GoReleaser 才会构建并发布六个平台压缩包和 `checksums.txt`。
+
+#### 发布
+
+为要发布的提交打上 `vX.Y.Z` 标签并推送。标签中含有 `-`（例如 `v0.1.0-rc.1`）时会发布为预发布版本。GitHub 自动生成发布说明。
+
+``` bash
+git tag v0.1.0-rc.1
+git push origin v0.1.0-rc.1
+```
+
+重复发布同一标签会失败。如需重新发布，请先删除 GitHub Release 和标签，再重新创建并推送标签。
+
+`teachart version` 首行显示 `teachart version <tag>`（保留开头的 `v`），随后逐行显示提交、构建日期、提交日期、Go 版本和平台。
+`--format` 支持 `text`（默认）、`json` 和 `yaml`。即使指定了格式，`--short` 也只输出版本号。
+`make build` 使用 `git describe --tags --always --dirty`。没有可达的标签时显示提交的短哈希，本地有改动时附加 `-dirty`。
+直接运行 `go build` 时，如果 Go 嵌入了模块版本（例如根据 Git 提交生成的伪版本号），则显示该版本，否则显示 `(devel)`。
+
+``` bash
+teachart version
+teachart version --short
+teachart version --format json
+teachart version --format yaml
 ```
 
 #### 代码结构
@@ -425,9 +520,10 @@ make test
 | `pkg/app` | 默认值和 chart 初始文件 |
 | `pkg/compose` | Docker Compose 客户端 |
 | `pkg/convert` | 将 Kubernetes 资源转换为 Compose 项目 |
-| `pkg/engine` | TeaChart 模板渲染和文件输出 |
+| `pkg/engine` | TeaChart 依赖管理、模板渲染和文件输出 |
 | `pkg/helmchart` | 检测 chart 类型，定位、加载和渲染标准 Helm chart |
 | `pkg/options` | 全局选项和 chart 选项 |
+| `pkg/release` | 已部署 chart 的安装记录 |
 | `pkg/repo` | 用 `go-git` 管理 Git 仓库 |
 | `pkg/values` | 供模板使用的 TeaChart 元数据 |
 | `tests/data` | 测试数据 |

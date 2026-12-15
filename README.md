@@ -49,58 +49,115 @@ postgresql:
 
 ## Install
 
-As project is WIP, so binary releases will not be provided now.
-We recommend you using [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers), then there's no need to prepare the build environment.
+Download `checksums.txt` and the archive for your platform from [GitHub Releases](https://github.com/TeaChart/teachart/releases).
+Choose `teachart_<version>_<os>_<arch>.tar.gz` for Linux (`linux`) or macOS (`darwin`), or `teachart_<version>_windows_<arch>.zip` for Windows.
+The version omits the leading `v`. All three platforms support `amd64` and `arm64`.
 
-Then run the command below in terminal to build the binary.
+Verify the SHA-256 checksum before extracting. On Linux, run this in the download directory and check that your archive reports `OK`.
+
+``` bash
+sha256sum -c checksums.txt --ignore-missing
+```
+
+On macOS, run `shasum -a 256 ARCHIVE`. In Windows PowerShell, run `Get-FileHash ARCHIVE -Algorithm SHA256`. Compare the hash with the entry for that filename in `checksums.txt`.
+Extract the archive and put `teachart` (`teachart.exe` on Windows) in a directory on your `PATH`. The archive also contains `LICENSE` and `README.md`.
+
+To build from source, open the repository in a [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers) (recommended) and run this in the repository root.
 
 ``` bash
 make build
 ```
 
-At last, you can add the binary `teachart` to your `PATH`, then you are ready to go.
+Put the resulting executable on your `PATH` and run `teachart version --short` to check the installation.
 
 ## Usage
 
 ### For user
 
-First, you need to add a repository. All repositories are managed by `go-git`.
-They will be all saved in `repos` folder under the binary install folder.
+#### Add and update Git repositories
+
+TeaChart manages Git repositories with `go-git` under `repos` next to the executable. Choose a valid directory name for `REPO_NAME`. Use `--force` (`-f`) to overwrite an existing repository.
 
 ``` bash
-# add teachart repository, NAME will be the folder name. 
-# So disallowed characters in folder name, can not be used here
 teachart repo add REPO_NAME https://github.com/xxx/xxx
-# if the repo folder already exists, you can add --force/-f flag to overwrite it.
 teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
-Then you can install the added chart repo.
-But before do that, you should notice that there are many changeable values in a chart.
-All of them have default values. For most of the time, the default values should be overwritten.
-For example, the database username and password. So if necessary, you can edit your own `values.yaml`.
-And pass it by using `--values/-f` flag as following.
+For private repositories, `repo add` and `repo update` accept `--username` (`-u`) and `--password` for HTTPS. For SSH, pass the key file with `--private-key` and its passphrase with `--password` if needed.
+`repo update` fetches `main` and all tags for the named repositories. Omit the names to update all repositories.
 
 ``` bash
-teachart install REPO_NAME -f PATH_TO_VALUES_YAML
+teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
+teachart repo update demo --username USER --password TOKEN
+teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed25519
+teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
+teachart repo update
 ```
 
-Sometimes, chart may not provide changeable values.
-You can use `--set` flag to change the docker compose config file, what ever you want.
+#### Inspect and install a chart
+
+Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs` and `upgrade`.
+`show chart` prints `Chart.yaml` and `show values` prints the default `values.yaml`. Edit a copy and pass it to `install` with `--values` (`-f`), or override individual values with `--set`.
+For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show`, `template`, `lint`, `convert`, `install` and `upgrade`. Supply authentication flags again when needed.
 
 ``` bash
-teachart install REPO_NAME --set xxx.xxx.xxx=xxx
+teachart show chart REPO_NAME --version v1.2.3
+teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
+teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
+teachart install REPO_NAME --set image=nginx:alpine
 ```
+
+Use `install REPO_NAME [SERVICE...]` to start selected Compose services and their dependencies. With `--dir`, all positional arguments are service names. `uninstall [SERVICE...]` removes the named services. Omit service names to install or uninstall the whole project.
+
+``` bash
+teachart install REPO_NAME web worker
+teachart install --dir ./demo web
+teachart uninstall worker
+```
+
+#### Compose options
+
+For `install` and `upgrade`, `--pull` accepts `always`, `missing`, `never` or `policy` (default, respect each service's `pull_policy`). `--quiet-pull` hides progress. Repeat `--scale` to set replica counts. `--wait` waits for running or healthy services, with `--wait-timeout` in seconds.
+
+``` bash
+teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
+```
+
+Use `--no-start` to create containers without starting them. `--no-recreate` keeps existing containers and conflicts with both `--force-recreate` (replace unchanged containers too) and `--always-recreate-deps` (replace dependencies). `--renew-anon-volumes` (`-V`) creates fresh anonymous volumes.
+
+``` bash
+teachart install REPO_NAME --no-start --no-recreate
+teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
+```
+
+On `install`, `upgrade` and `uninstall`, `--timeout` (`-t`) sets the shutdown timeout in seconds and `--remove-orphans` removes containers for services absent from the Compose file.
+On uninstall, `--rmi local` removes images without custom tags (`all` removes all service images). `--volumes` (`-v`) deletes declared named volumes and attached anonymous volumes **including their data**. `--clean-temp=false` keeps the generated files.
+
+``` bash
+teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-temp=false
+```
+
+#### Manage an installation
 
 Keep the temporary directory (by default, `.teachart` in the working directory). It contains the generated Docker Compose YAML files.
 On success, `install` also saves an install record at `<temp dir>/teachart-release.json` (default `.teachart/teachart-release.json`, mode `0600`).
 It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
 
-`status` and `upgrade` use this record. For example, check the deployment and upgrade to a specific version.
+`status` reads the record and shows the current chart and container states. `list` (`ls`) shows TeaChart projects on this machine.
+`logs` shows all services or just the ones you name. Follow output with `--follow` (`-f`), limit lines per container with `--tail` (`-n`) or select a time range with `--since` and `--until`. Use `--timestamps` (`-t`) for timestamps, `--no-color` for plain output and `--no-log-prefix` to hide container prefixes.
 
 ``` bash
 teachart status
+teachart list
+teachart logs web --follow --tail 50 --timestamps
+teachart logs --since 1h --until 10m --no-color --no-log-prefix
+```
+
+`upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade.
+
+``` bash
 teachart upgrade --version 1.2.3
+teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
 A full uninstall also deletes the install record.
@@ -121,16 +178,20 @@ Run `teachart <command> -h` for all flags.
 | `teachart template REPO_NAME` | Render templates locally |
 | `teachart convert CHART` | Convert a standard Helm chart to a docker compose project |
 | `teachart lint [PATHS]` | Lint charts. |
-| `teachart repo` | add, remove, list chart repos. |
+| `teachart repo` | Add, remove, list or update chart repositories |
 | `teachart repo add NAME URL` | Add a chart repo. |
 | `teachart repo list` | List all chart repos. |
 | `teachart repo remove NAME` | Remove a chart repo. |
-| `teachart install REPO_NAME` | Install a chart |
+| `teachart repo update [NAME...]` | Fetch main and all tags for selected or all repositories |
+| `teachart show` | Inspect chart defaults and metadata |
+| `teachart show chart REPO_NAME` | Print Chart.yaml |
+| `teachart show values REPO_NAME` | Print the default values.yaml |
+| `teachart install REPO_NAME [SERVICE...]` | Install a chart or selected services |
 | `teachart status` | Show the current project's chart, version and service states |
 | `teachart list` (`ls`) | List projects deployed by teachart on this machine |
-| `teachart logs [SERVICE...]` | Show Compose logs for all or selected services. Supports `-f`, `-n`, `--since`, `--until`, `-t`, `--no-color` and `--no-log-prefix` as in `docker compose logs`. |
-| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values. Omitted options reuse the install record. `--reset-values` discards saved values. `--remove-orphans` defaults to `true`. |
-| `teachart uninstall` (`del`, `delete`, `un`) | uninstall a deploy |
+| `teachart logs [SERVICE...]` | Show Compose logs for all or selected services |
+| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values |
+| `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | Remove the project or selected services |
 | `teachart version` | print the version information |
 | `teachart help [command]` | Help about any command |
 | `teachart completion` | Generate the autocompletion script for the specified shell |
@@ -146,7 +207,7 @@ Run `teachart <command> -h` for all flags.
 | `--log-level string` | Set log level, default is "info". Will be ignored when --debug or --quiet/-q is set. |
 | `--project-directory string` | project directory for the docker compose. |
 | `-p, --project-name string` | Docker Compose project name (also the Helm release name) |
-| `--temp-dir-name string` | temp path for the generated docker compose files. (default `".teachart"`) |
+| `--temp-dir-name string` | Directory name for generated Compose files within the project (default `.teachart`) |
 | `-h, --help` | help for teachart |
 
 ### Use standard Helm charts
@@ -270,7 +331,7 @@ teachart lint ./mychart -p demo
 
 #### Create a chart
 
-Run `teachart init -n NAME` in your project directory. Use 1 to 250 ASCII letters, digits, dots, underscores or hyphens for the name.
+Run `teachart init -n NAME` (`--name NAME`) in your project directory. Use 1 to 250 ASCII letters, digits, dots, underscores or hyphens for the name.
 If any of the generated files already exist, TeaChart prints a warning and overwrites them.
 
 ``` bash
@@ -300,6 +361,12 @@ dependencies:
 
 `file://` paths are relative to the declaring chart. Helm repositories (`http://`, `https://`) and `oci://` use semver constraints.
 For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag. Omit it or use `latest` for the latest tag. Git dependencies ignore `Chart.lock`.
+
+In this example, set `cache.enabled` to `false` to render the parent chart without the cache service.
+
+``` bash
+teachart template --dir ./demo --set cache.enabled=false
+```
 
 #### Values and templates
 
@@ -391,6 +458,7 @@ teachart install --dir ./demo
 
 We recommend opening this repository in the [Dev Container](.devcontainer/devcontainer.json).
 It provides Go 1.27 and Docker-in-Docker and runs `make deps` after creation.
+Tests that install charts require a running Docker daemon.
 For a manual setup, install the latest Go 1.27 patch release, Docker, GNU make and Git.
 [go.mod](go.mod) requires Go 1.27.0, but `make checks` runs `govulncheck`, which can fail on patch releases with known standard library vulnerabilities.
 Use a shell with `date`, `grep` and `cut`, then run `make deps` in the repository root.
@@ -407,7 +475,9 @@ Use a shell with `date`, `grep` and `cut`, then run `make deps` in the repositor
 | `make checks` | Run `make tidy`, check for changes to `go.mod` and `go.sum`, then run `misspell` and `govulncheck`. |
 | `make tidy` | Run `go mod tidy` with the compatibility version from `go.mod`. |
 
-Before opening a pull request, run the same commands as [CI](.github/workflows/build-tests.yml) runs on Ubuntu for pull requests and pushes to `main`.
+#### CI
+
+[build-tests.yml](.github/workflows/build-tests.yml) runs these commands on Ubuntu for pull requests and pushes to `main`. Run them locally before opening a pull request.
 
 ``` bash
 make deps
@@ -415,6 +485,31 @@ make checks
 make lint
 make build
 make test
+```
+
+[release.yml](.github/workflows/release.yml) runs `make deps`, `make checks`, `make lint` and `make test` on pushes of tags matching `v*.*.*`. Only after they pass does GoReleaser build and publish the six archives and `checksums.txt`.
+
+#### Release
+
+Tag the commit with `vX.Y.Z` and push the tag. A tag containing `-`, such as `v0.1.0-rc.1`, creates a pre-release. GitHub generates the release notes.
+
+``` bash
+git tag v0.1.0-rc.1
+git push origin v0.1.0-rc.1
+```
+
+Publishing the same tag again fails. To publish it again, first delete the GitHub Release and the tag, then recreate and push the tag.
+
+`teachart version` starts with `teachart version <tag>` (including `v`), followed by commit, build date, commit date, Go version and platform on separate lines.
+`--format` accepts `text` (default), `json` or `yaml`. `--short` prints just the version even when a format is specified.
+`make build` uses `git describe --tags --always --dirty`. With no reachable tag it shows the short commit hash, with `-dirty` for local changes.
+A plain `go build` falls back to `(devel)` unless Go embeds a module version, such as a Git-derived pseudo-version.
+
+``` bash
+teachart version
+teachart version --short
+teachart version --format json
+teachart version --format yaml
 ```
 
 #### Code structure
@@ -425,9 +520,10 @@ make test
 | `pkg/app` | Defaults and starter chart files |
 | `pkg/compose` | Docker Compose client |
 | `pkg/convert` | Conversion of Kubernetes resources to Compose projects |
-| `pkg/engine` | TeaChart template rendering and output files |
+| `pkg/engine` | TeaChart dependencies, template rendering and output files |
 | `pkg/helmchart` | Chart type detection and standard Helm chart location, loading and rendering |
 | `pkg/options` | Global and chart options |
+| `pkg/release` | Install records for deployed charts |
 | `pkg/repo` | Git repository management with `go-git` |
 | `pkg/values` | TeaChart metadata for templates |
 | `tests/data` | Test fixtures |
