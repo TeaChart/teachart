@@ -43,6 +43,15 @@ func TestStatusReleaseCommands(t *testing.T) {
 	}
 }
 
+func TestStatusReleaseRepoURL(t *testing.T) {
+	for _, suffix := range []string{"?access_token=sample-token", "#sample-fragment", "?", "?channel=stable#sample-fragment"} {
+		r := &release.Release{Chart: release.Chart{RepoURL: "https://sample-user:sample-password@example.org/charts" + suffix}}
+		out := releaseStatus(r)
+		assert.Contains(t, out, "Repository: https://example.org/charts\n")
+		assert.NotContains(t, out, "sample-")
+	}
+}
+
 func TestStatusReleaseOutput(t *testing.T) {
 	r := &release.Release{Project: "demo", Revision: 2, Chart: release.Chart{
 		Name: "gitea", DetectedType: "teachart", Source: "git", Ref: "charts", Commit: "abc", ResolvedCommit: "abcdef",

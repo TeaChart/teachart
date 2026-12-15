@@ -8,10 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yp05327/teachart/pkg/helmchart"
 )
 
 const (
@@ -95,10 +100,24 @@ func (r *Release) validate() error {
 		return errors.New("project is required")
 	case r.Revision < 1:
 		return errors.New("revision must be at least 1")
+	case r.InstalledAt.IsZero():
+		return errors.New("installedAt is required")
+	case r.UpdatedAt.IsZero():
+		return errors.New("updatedAt is required")
 	case strings.TrimSpace(r.Chart.Ref) == "":
 		return errors.New("chart.ref is required")
 	case strings.TrimSpace(r.Chart.Name) == "":
 		return errors.New("chart.name is required")
+	case strings.TrimSpace(r.Chart.ChartVersion) == "":
+		return errors.New("chart.chartVersion is required")
+	}
+	if _, err := helmchart.ParseChartType(r.Chart.ChartType); err != nil {
+		return fmt.Errorf("chart.chartType: %w", err)
+	}
+	switch helmchart.ChartType(r.Chart.DetectedType) {
+	case helmchart.TypeHelm, helmchart.TypeTeaChart:
+	default:
+		return errors.New("chart.detectedType must be helm or teachart")
 	}
 	switch r.Chart.Source {
 	case "git", "local", "repo", "oci":
@@ -111,10 +130,10 @@ func (r *Release) validate() error {
 func normalizeNumbers(value any) (any, error) {
 	switch v := value.(type) {
 	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return n, nil
+		if strings.ContainsAny(v.String(), ".eE") {
+			return v.Float64()
 		}
-		return v.Float64()
+		return v.Int64()
 	case map[string]any:
 		for key, item := range v {
 			normalized, err := normalizeNumbers(item)
@@ -135,12 +154,42 @@ func normalizeNumbers(value any) (any, error) {
 	return value, nil
 }
 
+func encodeValue(value any) any {
+	switch v := value.(type) {
+	case float64:
+		n := strconv.FormatFloat(v, 'g', -1, 64)
+		if !strings.ContainsAny(n, ".eE") {
+			n += ".0"
+		}
+		return json.Number(n)
+	case map[string]any:
+		return encodeValues(v)
+	case []any:
+		items := slices.Clone(v)
+		for i, item := range v {
+			items[i] = encodeValue(item)
+		}
+		return items
+	default:
+		return value
+	}
+}
+
+func encodeValues(values map[string]any) map[string]any {
+	encoded := maps.Clone(values)
+	for key, value := range values {
+		encoded[key] = encodeValue(value)
+	}
+	return encoded
+}
+
 func Write(tempDir string, r *Release) error {
 	if r == nil {
 		return errors.New("cannot write a nil release")
 	}
 	record := *r
 	record.SchemaVersion = SchemaVersion
+	record.Values = encodeValues(r.Values)
 	if err := os.MkdirAll(tempDir, 0700); err != nil {
 		return err
 	}

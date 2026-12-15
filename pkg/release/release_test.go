@@ -49,23 +49,42 @@ func TestReleaseRoundTrip(t *testing.T) {
 }
 
 func validRelease(revision int) *Release {
-	return &Release{Project: "demo", Revision: revision, Chart: Chart{Ref: "demo", Source: "git", Name: "demo"}}
+	now := time.Now().UTC()
+	return &Release{
+		Project: "demo", Revision: revision, InstalledAt: now, UpdatedAt: now,
+		Chart: Chart{Ref: "demo", Source: "git", Name: "demo", ChartVersion: "1.0.0", ChartType: "auto", DetectedType: "teachart"},
+	}
 }
 
 func TestReleaseNumberRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	r := validRelease(1)
 	r.Values = map[string]any{
-		"port": int64(3001),
+		"port":  int64(3001),
+		"ratio": 1.5,
 		"items": []any{
-			map[string]any{"id": int64(9007199254740993), "ratio": 0.75},
-			int64(-7), "123", true, nil,
+			map[string]any{"id": int64(9007199254740993), "port": float64(3001)},
+			int64(-7), "123", true, nil, 1e20, 1e-9,
 		},
 	}
 	require.NoError(t, Write(dir, r))
 	got, err := Read(dir)
 	require.NoError(t, err)
 	require.Equal(t, r.Values, got.Values)
+}
+
+func TestReadOptionalValues(t *testing.T) {
+	dir := t.TempDir()
+	for _, suffix := range []string{"", `,"values":null`} {
+		data := `{"schemaVersion":1,"project":"demo","revision":1,
+			"installedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
+			"chart":{"ref":"demo","source":"git","name":"demo","chartVersion":"1.0.0",
+			"chartType":"helm","detectedType":"helm"}` + suffix + `}`
+		require.NoError(t, os.WriteFile(Path(dir), []byte(data), 0600))
+		r, err := Read(dir)
+		require.NoError(t, err)
+		require.Nil(t, r.Values)
+	}
 }
 
 func TestReadIncompleteRelease(t *testing.T) {
@@ -75,9 +94,16 @@ func TestReadIncompleteRelease(t *testing.T) {
 	}{
 		{"project", func(r *Release) { r.Project = "" }},
 		{"revision", func(r *Release) { r.Revision = 0 }},
+		{"installedAt", func(r *Release) { r.InstalledAt = time.Time{} }},
+		{"updatedAt", func(r *Release) { r.UpdatedAt = time.Time{} }},
 		{"chart.ref", func(r *Release) { r.Chart.Ref = "" }},
 		{"chart.source", func(r *Release) { r.Chart.Source = "unknown" }},
 		{"chart.name", func(r *Release) { r.Chart.Name = "" }},
+		{"chart.chartVersion", func(r *Release) { r.Chart.ChartVersion = " " }},
+		{"chart.chartType", func(r *Release) { r.Chart.ChartType = "" }},
+		{"chart.chartType", func(r *Release) { r.Chart.ChartType = "invalid" }},
+		{"chart.detectedType", func(r *Release) { r.Chart.DetectedType = "auto" }},
+		{"chart.detectedType", func(r *Release) { r.Chart.DetectedType = "" }},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			dir := t.TempDir()
@@ -131,7 +157,11 @@ func TestRemoveAndReadMissing(t *testing.T) {
 
 func TestReadInvalidRelease(t *testing.T) {
 	dir := t.TempDir()
-	for _, content := range []string{`{bad`, `{"schemaVersion":2}`, `{"schemaVersion":1}`, `{"schemaVersion":1,"project":"demo","revision":1,"chart":{"ref":"demo","name":"demo","source":"git"}} {}`} {
+	for _, content := range []string{
+		`{bad`, `{"schemaVersion":2}`, `{"schemaVersion":1}`,
+		`{"schemaVersion":1,"project":"demo","revision":1,"chart":{"ref":"demo","source":"git","name":"demo"}}`,
+		`{"schemaVersion":1,"project":"demo","revision":1,"chart":{"ref":"demo","name":"demo","source":"git"}} {}`,
+	} {
 		require.NoError(t, os.WriteFile(Path(dir), []byte(content), 0600))
 		_, err := Read(dir)
 		require.ErrorContains(t, err, Path(dir))

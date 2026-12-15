@@ -94,7 +94,10 @@ func checkRejectedUpgrade(t *testing.T, chart release.Chart, message string, arg
 	t.Helper()
 	project := t.TempDir()
 	dir := filepath.Join(project, app.DefaultTempDirName)
-	r := &release.Release{Project: "demo", Revision: 3, Chart: chart}
+	chart.ChartVersion = "1.0.0"
+	chart.DetectedType = "teachart"
+	now := time.Now()
+	r := &release.Release{Project: "demo", Revision: 3, Chart: chart, InstalledAt: now, UpdatedAt: now}
 	require.NoError(t, release.Write(dir, r))
 	before, err := os.ReadFile(release.Path(dir))
 	require.NoError(t, err)
@@ -106,20 +109,22 @@ func checkRejectedUpgrade(t *testing.T, chart release.Chart, message string, arg
 }
 
 func TestInstallReleaseRepoURL(t *testing.T) {
-	const raw = "https://sample-user:sample-password@example.org:8443/charts?channel=stable"
-	const clean = "https://example.org:8443/charts?channel=stable"
+	const raw = "https://sample-user:sample-password@example.org:8443/charts?access_token=sample-token#sample-fragment"
+	const clean = "https://example.org:8443/charts?access_token=sample-token#sample-fragment"
 	opts := newInstallOptions(&options.GlobalOptions{ProjectName: "demo"})
-	chart := &resolvedChart{source: helmchart.Source{Ref: "demo", RepoURL: raw}, kind: helmchart.SourceRepo}
+	opts.helm.chartType = "auto"
+	chart := &resolvedChart{source: helmchart.Source{Ref: "demo", RepoURL: raw}, kind: helmchart.SourceRepo, chartType: helmchart.TypeHelm}
 	location, err := releaseChart(chart, opts)
 	require.NoError(t, err)
 	location.Name = "demo"
+	location.ChartVersion = "1.0.0"
 	dir := t.TempDir()
 	require.NoError(t, release.Write(dir, opts.newRelease(location, nil, nil, time.Now())))
 	r, err := release.Read(dir)
 	require.NoError(t, err)
 	assert.Equal(t, clean, r.Chart.RepoURL)
 	r.Chart.RepoURL = raw
-	assert.Contains(t, releaseStatus(r), clean)
+	assert.Contains(t, releaseStatus(r), "Repository: https://example.org:8443/charts\n")
 	assert.NotContains(t, releaseStatus(r), "sample-")
 	upgrade := upgradeOptionsForTest(t, r, "-u", "new-user", "--password", "new-password")
 	assert.Equal(t, clean, upgrade.URL)
@@ -143,7 +148,7 @@ func TestInstallReleaseHelm(t *testing.T) {
 	g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "custom"}
 	opts := newInstallOptions(g)
 	opts.Dir, opts.Version = helmChartDir, "latest"
-	opts.helm.chartType = "auto"
+	addHelmFlags((&cobra.Command{}).Flags(), opts.helm)
 	opts.UserName, opts.Password, opts.PrivateKey = "sample-user", "sample-password", "sample-key"
 	opts.values.Values = []string{"web.service.nodePort=30081"}
 	opts.services = []string{"web"}
@@ -158,9 +163,10 @@ func TestInstallReleaseHelm(t *testing.T) {
 	chart.values, err = opts.userValues(chart.chartType, nil)
 	require.NoError(t, err)
 	dir := g.GetTempDir()
-	require.NoError(t, release.Write(dir, &release.Release{
-		Project: "demo", Revision: 7, Chart: release.Chart{Source: "local", Ref: location.Ref, Name: "helm-chart"},
-	}))
+	previous := opts.newRelease(location, nil, nil, time.Now())
+	previous.Revision = 7
+	previous.Chart.Name, previous.Chart.ChartVersion = "helm-chart", "0.1.0"
+	require.NoError(t, release.Write(dir, previous))
 	stale := filepath.Join(dir, "stale")
 	require.NoError(t, os.WriteFile(stale, nil, 0600))
 	notes, err := prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
@@ -175,7 +181,7 @@ func TestInstallReleaseHelm(t *testing.T) {
 	old, err := release.Read(dir)
 	require.NoError(t, err)
 	assert.Equal(t, 7, old.Revision)
-	r := opts.newRelease(location, chart.values, nil, time.Now())
+	r := roundTripInstallRelease(t, opts, location, chart)
 	assert.Equal(t, 1, r.Revision)
 	assert.Equal(t, r.InstalledAt, r.UpdatedAt)
 	assert.Equal(t, "demo", r.Project)
@@ -184,6 +190,22 @@ func TestInstallReleaseHelm(t *testing.T) {
 	encoded, err := json.Marshal(r)
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "sample-")
+}
+
+func roundTripInstallRelease(t *testing.T, opts *installOptions, location release.Chart, chart *resolvedChart) *release.Release {
+	t.Helper()
+	location.Name = chart.metadata.Name
+	location.ChartVersion = chart.metadata.Version
+	location.AppVersion = chart.metadata.AppVersion
+	r := opts.newRelease(location, chart.values, nil, time.Now())
+	require.NoError(t, release.Write(opts.GetTempDir(), r))
+	got, err := release.Read(opts.GetTempDir())
+	require.NoError(t, err)
+	assert.Equal(t, "auto", got.Chart.ChartType)
+	assert.Equal(t, "local", got.Chart.Source)
+	assert.True(t, got.Chart.Dir)
+	assert.Equal(t, location, got.Chart)
+	return got
 }
 
 func TestUpgradeReleasePreservedOnFailure(t *testing.T) {
@@ -197,18 +219,26 @@ func TestUpgradeReleaseTeaChart(t *testing.T) {
 	input := filepath.Join(g.ProjectDir, "image.txt")
 	require.NoError(t, os.WriteFile(input, []byte("busybox"), 0600))
 	install := newInstallOptions(g)
+	addHelmFlags((&cobra.Command{}).Flags(), install.helm)
+	install.Dir = chartDir
 	install.values.FileValues = []string{"image=" + filepath.ToSlash(input)}
-	userValues, err := install.userValues(helmchart.TypeTeaChart, nil)
+	local, err := resolveChart(t.Context(), g, install.ChartOptions, install.helm, nil, "", "")
 	require.NoError(t, err)
+	location, err := releaseChart(local, install)
+	require.NoError(t, err)
+	local.values, err = install.userValues(local.chartType, nil)
+	require.NoError(t, err)
+	_, err = prepareTeaChart(local, install, g.GetProjectOptions())
+	require.NoError(t, err)
+	r := roundTripInstallRelease(t, install, location, local)
+	assert.Equal(t, "teachart", r.Chart.DetectedType)
 	require.NoError(t, os.Remove(input))
-	r := install.newRelease(release.Chart{Ref: chartDir, Dir: true, ChartType: "auto"}, userValues, nil, time.Now())
 	opts := upgradeOptionsForTest(t, r)
 	opts.GlobalOptions = g
 	chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
 	require.NoError(t, err)
 	chart.values, err = opts.userValues(chart.chartType, r)
 	require.NoError(t, err)
-	require.NoError(t, os.Mkdir(g.GetTempDir(), 0700))
 	keep := filepath.Join(g.GetTempDir(), "keep")
 	require.NoError(t, os.WriteFile(keep, nil, 0600))
 	project := g.GetProjectOptions()
