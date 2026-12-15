@@ -221,7 +221,7 @@ Kubernetes リソースを Docker Compose プロジェクトに変換します�
 
 `Chart.yaml` に `apiVersion` フィールドがあれば、標準の Helm チャートとして扱います。
 それ以外は、上で説明した TeaChart チャートとして扱います。
-`install`、`template`、`convert` では、`--chart-type auto|helm|teachart`（デフォルトは `auto`）で種類を指定できます。
+`install`、`template`、`convert`、`lint` では、`--chart-type auto|helm|teachart`（デフォルトは `auto`）で種類を指定できます。`show chart` と `show values` はこのオプションを `show` から継承します。
 誤った種類を指定すると、チャートの種類を確認するよう促すエラーが表示され、コマンドが失敗します。
 
 #### チャートの取得元

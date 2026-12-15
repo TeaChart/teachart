@@ -221,7 +221,7 @@ No `helm` binary and no Kubernetes cluster is needed, only Docker.
 
 If `Chart.yaml` has an `apiVersion` field, the chart is a standard Helm chart.
 Otherwise it is a TeaChart chart, which works as described above.
-`install`, `template` and `convert` accept `--chart-type auto|helm|teachart` (default `auto`) to force the type.
+`install`, `template`, `convert` and `lint` accept `--chart-type auto|helm|teachart` (default `auto`) to specify the chart type. `show chart` and `show values` inherit this flag from `show`.
 Forcing the wrong type fails with an error saying the chart type may be wrong.
 
 #### Chart sources

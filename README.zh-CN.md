@@ -221,7 +221,7 @@ teachart uninstall
 
 如果 `Chart.yaml` 包含 `apiVersion` 字段，就会被识别为标准 Helm chart。
 否则会被识别为 TeaChart chart，用法见上文。
-`install`、`template` 和 `convert` 支持用 `--chart-type auto|helm|teachart` 指定类型，默认为 `auto`。
+`install`、`template`、`convert` 和 `lint` 支持用 `--chart-type auto|helm|teachart` 指定类型，默认为 `auto`。`show chart` 和 `show values` 从 `show` 继承此选项。
 强制指定了错误的类型时，命令会失败并提示 chart 类型可能有误。
 
 #### Chart 来源
