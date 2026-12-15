@@ -34,8 +34,12 @@ type helmOptions struct {
 }
 
 func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
-	f.StringVar(&h.chartType, "chart-type", string(helmchart.TypeAuto), "chart type: auto, helm or teachart. auto detects the type from Chart.yaml")
+	addChartTypeFlag(f, h)
 	addHelmRenderFlags(f, h)
+}
+
+func addChartTypeFlag(f *pflag.FlagSet, h *helmOptions) {
+	f.StringVar(&h.chartType, "chart-type", string(helmchart.TypeAuto), "chart type: auto, helm or teachart. auto detects the type from Chart.yaml")
 }
 
 func addHelmRenderFlags(f *pflag.FlagSet, h *helmOptions) {
