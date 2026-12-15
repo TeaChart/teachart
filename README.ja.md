@@ -363,6 +363,9 @@ teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.usernam
 | `services.<name>` | `image.repository`、`image.tag`、`image.pullPolicy`、`replicas`、`env`、`service.type`、`service.ports`、`resources` |
 | `persistence.<volume>` | `size`（既定値 `1Gi`）、`storageClass`（クラス未指定の場合はクラスターの既定値） |
 
+上の最初の変換例を実行した後、生成された `./demo-helm` に対して次のコマンドを実行します。
+アップグレードで変更する `services.web.env.MESSAGE` は、デモ用プロジェクトの `web` サービスの環境変数 `MESSAGE` に対応します。
+
 ``` bash
 helm lint ./demo-helm
 helm template demo ./demo-helm
@@ -382,7 +385,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`、`expose` | コンテナポートを使う同名の ClusterIP Service。ホストポートが 30000–32767 なら `nodePort` に設定して NodePort に変更。それ以外のホストポートは破棄 |
 | `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
 | `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
-| 名前付きボリューム | 同名の PVC。既定は `ReadWriteOnce` |
+| 名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗 |
 | プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
@@ -477,7 +480,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
-| ポートの公開 | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使い通知。2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
+| ランダムなホストポート | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使用。通知に記載されたサービス名を使う。単一の `web` サービスをスケールした場合、2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。`web-0` と `web-1` に分割された場合は `docker compose port web-1 8080` を使用（通知の `docker compose port --index 1 web-1 8080` と同じ） |
+| 固定ホストポート | StatefulSet では序数 0 のレプリカだけが Service のポートを公開。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
 | DaemonSet、大規模な StatefulSet | 通知。DaemonSet は 1 レプリカ、StatefulSet は全レプリカを起動（10 を超えると CPU とメモリの使用量について通知） |
 | ワークロード名の重複 | 通知し、種類を小文字にして末尾に追加。それでも重複すればエラー |
 | `httpGet`、`tcpSocket`、`grpc` | exec 以外の生存確認プローブはスキップ。この 3 種の生存確認・準備確認・起動プローブを `x-kubernetes` に保存。Compose は exec を含む準備確認・起動プローブを警告なしで無視 |

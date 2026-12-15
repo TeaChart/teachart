@@ -361,6 +361,9 @@ teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.usernam
 | `services.<name>` | `image.repository`、`image.tag`、`image.pullPolicy`、`replicas`、`env`、`service.type`、`service.ports`、`resources` |
 | `persistence.<volume>` | `size`（默认 `1Gi`）、`storageClass`（未指定存储类时使用集群默认值） |
 
+运行上面的第一个转换示例后，可对生成的 `./demo-helm` 执行以下命令。
+升级命令修改的 `services.web.env.MESSAGE` 对应示例项目中 `web` 服务的 `MESSAGE` 环境变量。
+
 ``` bash
 helm lint ./demo-helm
 helm template demo ./demo-helm
@@ -380,7 +383,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`、`expose` | 同名 ClusterIP Service，使用容器端口。宿主机端口在 30000–32767 时写入 `nodePort` 并改用 NodePort。其他宿主机端口丢弃 |
 | `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
 | `deploy.resources.limits` / `reservations` | CPU 和内存的 `resources.limits` / `requests` |
-| 命名卷 | 同名 PVC，默认 `ReadWriteOnce` |
+| 命名卷 | 将 Compose 卷的键名规范化为 DNS 标签后用作 PVC 名（`db_data` 变为 `db-data`）。默认访问模式为 `ReadWriteOnce`。两个键名规范化后得到相同的 PVC 名时，转换失败 |
 | 绑定挂载项目内文件或 TeaChart 渲染目录中的文件、目录 | 只读 ConfigMap，挂载到原目标路径，每个文件一个键 |
 | 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
 | 项目外的绑定挂载，如 `/etc/localtime` | 节点上的只读 `hostPath`，并显示提示。跳过 Docker 套接字挂载 |
@@ -474,7 +477,8 @@ make test-e2e-kind
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
 | ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
-| 发布端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口并提示。用 `docker compose port --index 2 web 8080` 查询第 2 个副本。固定端口和协议重复时警告冲突，启动可能失败 |
+| 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |
+| 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |
 | DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
 | 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
 | `httpGet`、`tcpSocket`、`grpc` | 跳过非 exec 存活探针。这三种类型的存活、就绪和启动探针保存在 `x-kubernetes`。Compose 忽略就绪和启动探针，不显示警告，包括 exec 探针 |

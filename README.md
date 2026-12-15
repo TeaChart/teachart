@@ -363,6 +363,9 @@ Edit `values.yaml` or override these keys with Helm. Protect the chart because `
 | `services.<name>` | `image.repository`, `image.tag`, `image.pullPolicy`, `replicas`, `env`, `service.type`, `service.ports`, `resources` |
 | `persistence.<volume>` | `size` (default `1Gi`), `storageClass` (cluster default unless a class was specified) |
 
+After running the first conversion example above, use these commands with `./demo-helm`.
+The upgrade changes `services.web.env.MESSAGE`, the `MESSAGE` variable on the demo fixture's `web` service.
+
 ``` bash
 helm lint ./demo-helm
 helm template demo ./demo-helm
@@ -382,7 +385,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`, `expose` | Same-name ClusterIP Service using container ports. A host port in 30000–32767 sets `nodePort` and switches to NodePort. Other host ports are discarded |
 | `healthcheck` (`CMD` or `CMD-SHELL`) | Exec liveness and readiness probes, using `/bin/sh -c` for shell commands. Interval, timeout, start period and retries set period, timeout, initial delay and failure threshold |
 | `deploy.resources.limits` / `reservations` | CPU and memory `resources.limits` / `requests` |
-| Named volume | PVC named after the volume, default `ReadWriteOnce` |
+| Named volume | PVC with the Compose volume key normalized to a DNS label (`db_data` becomes `db-data`). The default access mode is `ReadWriteOnce`. Conversion fails if two keys produce the same PVC name |
 | Bind mount of a project file or a TeaChart render file or directory | Read-only ConfigMap at the same target, one key per file |
 | Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
 | Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
@@ -477,7 +480,8 @@ for each affected image from the sample tables.
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
-| Published ports | Multi-replica Deployments and ReplicaSets get random host ports with a notice. Run `docker compose port --index 2 web 8080` for replica 2. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
+| Random host ports | Multi-replica Deployments and ReplicaSets get random host ports. Use the service name in the notice. For a scaled `web` service, find replica 2 with `docker compose port --index 2 web 8080`. For separate services `web-0` and `web-1`, use `docker compose port web-1 8080` (equivalent to `docker compose port --index 1 web-1 8080` in the notice) |
+| Fixed host ports | Only StatefulSet ordinal 0 publishes the Service port. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
 | DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
 | Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
 | `httpGet`, `tcpSocket`, `grpc` | Skip non-exec liveness probes. Preserve these three probe types for liveness, readiness and startup in `x-kubernetes`. Compose ignores readiness and startup without a warning, including exec probes |
