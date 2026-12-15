@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -42,7 +43,11 @@ func run(t *testing.T, cmd *exec.Cmd) {
 }
 
 func kubectl(ns string, args ...string) *exec.Cmd {
-	return exec.Command("kubectl", append([]string{"--context", kubeContext, "-n", ns}, args...)...)
+	return kubectlContext(context.Background(), ns, args...)
+}
+
+func kubectlContext(ctx context.Context, ns string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "kubectl", append([]string{"--context", kubeContext, "-n", ns}, args...)...)
 }
 
 func diagnostics(t *testing.T, ns string) {
@@ -83,44 +88,59 @@ func install(t *testing.T, release string, input ...string) string {
 	return ns
 }
 
-func forward(t *testing.T, ns, service, port string) string {
-	t.Helper()
-	cmd := kubectl(ns, "port-forward", "--address=127.0.0.1", "svc/"+service, ":"+port)
+func checkForward(ctx context.Context, ns, service, port string, check func(context.Context, string) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	endpoints := kubectlContext(ctx, ns, "get", "endpointslices", "-l", "kubernetes.io/service-name="+service,
+		"-o", "jsonpath={.items[*].endpoints[?(@.conditions.ready==true)].addresses[*]}")
+	endpoints.Stderr = os.Stderr
+	ready, err := endpoints.Output()
+	if err != nil {
+		return fmt.Errorf("get endpoints for %s: %w", service, err)
+	}
+	if len(ready) == 0 {
+		return fmt.Errorf("no ready endpoints for %s", service)
+	}
+
+	// A pod can be Ready before it listens. A refused connection can terminate kubectl, so each attempt owns its forward.
+	cmd := kubectlContext(ctx, ns, "port-forward", "--address=127.0.0.1", "svc/"+service, ":"+port)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+	defer func() {
+		cancel()
 		_ = cmd.Wait()
-	})
+	}()
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil {
-		t.Fatalf("port-forward %s: %v", service, err)
+		return fmt.Errorf("port-forward %s: %w", service, err)
 	}
 	var local int
 	if _, err := fmt.Sscanf(line, "Forwarding from 127.0.0.1:%d", &local); err != nil {
-		t.Fatalf("unexpected port-forward output %q", line)
+		return fmt.Errorf("unexpected port-forward output %q", line)
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", local)
+	return check(ctx, fmt.Sprintf("http://127.0.0.1:%d", local))
 }
 
-func eventually(t *testing.T, check func() error) {
+func eventuallyForward(t *testing.T, ns, service, port string, check func(context.Context, string) error) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
 	for {
-		err := check()
+		err := checkForward(ctx, ns, service, port, check)
 		if err == nil {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s:%s: %v", service, port, err)
+		case <-time.After(3 * time.Second):
 		}
-		time.Sleep(3 * time.Second)
 	}
 }
 
@@ -130,10 +150,13 @@ func TestCompose(t *testing.T) {
 	requireKind(t)
 	ns := install(t, "demo", "../data/compose")
 	run(t, kubectl(ns, "wait", "--for=condition=complete", "job/report", "--timeout=1m"))
-	url := forward(t, ns, "web", "8080")
 	const want = "env=hello-kind\nconfig=config-ok\nsecret=secret-ok\nbackend=backend-ok\nstate=initialized\n"
-	eventually(t, func() error {
-		resp, err := client.Get(url)
+	eventuallyForward(t, ns, "web", "8080", func(ctx context.Context, url string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return err
 		}
@@ -162,9 +185,8 @@ func TestGitea(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns := install(t, "gitea", "--dir", chart, "--set", "gitea.admin.username="+admin, "-f", values)
-	base := forward(t, ns, "gitea", "3000")
-	get := func(path string, result any) error {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/v1/"+path, nil)
+	get := func(ctx context.Context, base, path string, result any) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/"+path, nil)
 		if err != nil {
 			return err
 		}
@@ -179,12 +201,12 @@ func TestGitea(t *testing.T) {
 		}
 		return json.NewDecoder(resp.Body).Decode(result)
 	}
-	eventually(t, func() error {
+	eventuallyForward(t, ns, "gitea", "3000", func(ctx context.Context, base string) error {
 		var user struct {
 			Login string
 			Admin bool `json:"is_admin"`
 		}
-		if err := get("user", &user); err != nil {
+		if err := get(ctx, base, "user", &user); err != nil {
 			return err
 		}
 		if user.Login != admin || !user.Admin {
@@ -192,14 +214,14 @@ func TestGitea(t *testing.T) {
 		}
 		return nil
 	})
-	eventually(t, func() error {
+	eventuallyForward(t, ns, "gitea", "3000", func(ctx context.Context, base string) error {
 		var list struct {
 			Runners []struct {
 				Status   string
 				Disabled bool
 			}
 		}
-		if err := get("admin/actions/runners", &list); err != nil {
+		if err := get(ctx, base, "admin/actions/runners", &list); err != nil {
 			return err
 		}
 		for _, runner := range list.Runners {
