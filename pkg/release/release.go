@@ -123,8 +123,11 @@ func (r *Release) validate() error {
 	switch r.Chart.Source {
 	case "repo":
 		u, err := url.Parse(r.Chart.RepoURL)
-		if err != nil || u.Scheme == "" || u.Hostname() == "" {
-			return errors.New("chart.repoURL must be a URL with a scheme and host for repo sources")
+		if err != nil || u.Scheme == "" {
+			return errors.New("chart.repoURL must be a URL with a scheme for repo sources")
+		}
+		if (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "" {
+			return errors.New("chart.repoURL requires a hostname for HTTP and HTTPS")
 		}
 	case "git":
 		if strings.TrimSpace(r.Chart.ResolvedCommit) == "" {

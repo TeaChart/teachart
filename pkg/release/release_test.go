@@ -87,12 +87,25 @@ func TestReadOptionalValues(t *testing.T) {
 	}
 }
 
+func TestHostlessRepoURLRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	r := validRelease(1)
+	r.Chart.Source = "repo"
+	r.Chart.ResolvedCommit = ""
+	r.Chart.RepoURL = "file:///charts"
+	require.NoError(t, Write(dir, r))
+	got, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, r.Chart, got.Chart)
+}
+
 func TestReadInvalidRepoURL(t *testing.T) {
 	for _, tc := range []struct{ name, field string }{
 		{"missing", ""},
 		{"empty", `,"repoURL":""`},
 		{"missing scheme", `,"repoURL":"//example.org/charts"`},
-		{"missing host", `,"repoURL":"https:///charts"`},
+		{"missing HTTP host", `,"repoURL":"http:///charts"`},
+		{"missing HTTPS host", `,"repoURL":"https:///charts"`},
 		{"port only", `,"repoURL":"https://:443/charts"`},
 		{"invalid escape", `,"repoURL":"https://example.org/%zz?access_token=sample-token"`},
 	} {
