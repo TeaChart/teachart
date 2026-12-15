@@ -98,7 +98,7 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 			storageClass = *v.StorageClassName
 		}
 		b.persistence[key] = object{"size": v.Size, "storageClass": storageClass}
-		b.registerResource("PersistentVolumeClaim", name, p.owner.file())
+		b.registerResource("v1", "PersistentVolumeClaim", name, p.owner.file())
 		b.Files[p.owner.file()] += fmt.Sprintf(`---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -181,7 +181,7 @@ func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, di
 	if len(binary) > 0 {
 		obj["binaryData"] = binary
 	}
-	b.registerResource(kind, name, p.owner.file())
+	b.registerResource("v1", kind, name, p.owner.file())
 	b.Files[p.owner.file()] += "---\n" + b.yaml(obj)
 	mount["name"] = name
 	mount["readOnly"] = true

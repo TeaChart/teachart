@@ -218,7 +218,8 @@ func (b *builder) selectEndpoints(selected []*unit, service xkube.Service) map[*
 func (b *builder) addServices() error {
 	manifestServices := map[string]bool{}
 	for _, m := range b.top.Manifests {
-		if m["kind"] == "Service" {
+		version, _ := m["apiVersion"].(string)
+		if m["kind"] == "Service" && apiGroup(version) == "" {
 			meta, _ := m["metadata"].(object)
 			name, _ := meta["name"].(string)
 			manifestServices[name] = true
@@ -347,7 +348,7 @@ spec:
 	if len(spec) > 0 {
 		out += indent(2, b.yaml(spec))
 	}
-	b.registerResource("Service", s.Name, file)
+	b.registerResource("v1", "Service", s.Name, file)
 	b.Files[file] += out
 	fmt.Fprintf(&b.notes, "Service %s\n", s.Name)
 	if len(s.Ports) > 0 {

@@ -275,7 +275,7 @@ func (b *builder) inheritedEnv(workload, u *unit, last map[string]int) string {
 	}
 	u.inheritedFile = name + ".secret.yaml"
 	file := "templates/" + u.inheritedFile
-	b.registerResource("Secret", name, file)
+	b.registerResource("v1", "Secret", name, file)
 	b.addFile(file, secret.String())
 	return name
 }
@@ -430,7 +430,7 @@ spec:
 	if len(u.labels) > 0 {
 		out.WriteString(indent(8, b.yaml(u.labels)))
 	}
-	if inherited.Len() > 0 {
+	if kind != "Job" && inherited.Len() > 0 {
 		fmt.Fprintf(&out, "      annotations:\n        checksum/inherited-env: {{ list%s | toJson | sha256sum | quote }}\n", inherited.String())
 	}
 	out.WriteString("    spec:\n")
@@ -438,7 +438,7 @@ spec:
 		out.WriteString(indent(6, b.yaml(podSpec)))
 	}
 	out.WriteString(containers.String())
-	b.registerResource(kind, u.name, u.file())
+	b.registerResource(version, kind, u.name, u.file())
 	b.Files[u.file()] += out.String()
 	return nil
 }

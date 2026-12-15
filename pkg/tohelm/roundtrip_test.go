@@ -15,6 +15,7 @@ import (
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
 	apps "k8s.io/api/apps/v1"
+	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
@@ -72,6 +73,26 @@ func TestRoundTripGroupedSelectors(t *testing.T) {
 	require.Len(t, frontend.Ports, 2)
 	require.EqualValues(t, 8080, frontend.Ports[0].TargetPort.IntVal)
 	require.EqualValues(t, 9090, frontend.Ports[1].TargetPort.IntVal)
+}
+
+func TestRoundTripStatefulSetNamespaceCollision(t *testing.T) {
+	const blue = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: pg, namespace: blue}
+spec:
+  replicas: 2
+  serviceName: peers
+  template:
+    spec:
+      containers: [{name: server, image: postgres}]
+`
+	p := produce(t, blue+"---\n"+strings.Replace(blue, "blue", "green", 1))
+	require.Len(t, p.Services, 4)
+	r, err := Convert(p, "")
+	require.Nil(t, r)
+	require.ErrorContains(t, err, "blue/StatefulSet/pg/")
+	require.ErrorContains(t, err, "green/StatefulSet/pg/")
+	require.ErrorContains(t, err, "both map to pg")
 }
 
 func TestRoundTripGroupedReplicas(t *testing.T) {
@@ -182,6 +203,39 @@ func TestInheritedRollout(t *testing.T) {
 	}
 }
 
+func TestInheritedJobTemplateIsImmutable(t *testing.T) {
+	r := fixture(t, "inherited-rollout.yaml")
+	before := render(t, r)
+	after := render(t, r, "services.migrate.env.SETTING=new", "services.db-0.env.SETTING=new")
+	job := decode[batch.Job](t, before, "Job/migrate").Spec.Template
+	require.NotContains(t, job.Annotations, "checksum/inherited-env")
+	require.Equal(t, job, decode[batch.Job](t, after, "Job/migrate").Spec.Template)
+	secret := job.Spec.Containers[0].EnvFrom[0].SecretRef.Name
+	require.Equal(t, "new", decode[core.Secret](t, after, "Secret/"+secret).StringData["SETTING"])
+	checksum := func(docs map[string]string) string {
+		return decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec.Template.Annotations["checksum/inherited-env"]
+	}
+	require.NotEmpty(t, checksum(before))
+	require.NotEqual(t, checksum(before), checksum(after))
+}
+
+func TestResourceAPIGroups(t *testing.T) {
+	gateway := func(version string) object {
+		return object{"apiVersion": version, "kind": "Gateway", "metadata": object{"name": "web"}}
+	}
+	manifests := []object{gateway("gateway.networking.k8s.io/v1"), gateway("networking.istio.io/v1")}
+	p := &types.Project{Name: "demo", Extensions: types.Extensions{xkube.Key: object{"manifests": manifests}}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := renderDocuments(t, r, true)
+	require.Contains(t, docs, "gateway.networking.k8s.io/Gateway/web")
+	require.Contains(t, docs, "networking.istio.io/Gateway/web")
+	manifests[1] = gateway("gateway.networking.k8s.io/v1beta1")
+	r, err = Convert(p, "")
+	require.Nil(t, r)
+	require.ErrorContains(t, err, "duplicate generated resource gateway.networking.k8s.io/Gateway/web")
+}
+
 func TestDuplicateChartEntries(t *testing.T) {
 	b := builder{Result: Result{Files: map[string]string{}}}
 	b.addFile("templates/example.yaml", "first")
@@ -194,7 +248,7 @@ func TestDuplicateChartEntries(t *testing.T) {
 	}}}
 	r, err := Convert(p, "")
 	require.Nil(t, r)
-	require.ErrorContains(t, err, "duplicate generated resource Deployment/api")
+	require.ErrorContains(t, err, "duplicate generated resource apps/Deployment/api")
 }
 
 func TestComposeLiteralDollars(t *testing.T) {

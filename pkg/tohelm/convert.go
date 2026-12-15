@@ -79,11 +79,19 @@ func (b *builder) addFile(file, body string) {
 	b.Files[file] = body
 }
 
-func (b *builder) registerResource(kind, name, file string) {
+func apiGroup(version string) string {
+	group, _, ok := strings.Cut(version, "/")
+	if !ok {
+		return ""
+	}
+	return group
+}
+
+func (b *builder) registerResource(version, kind, name, file string) {
 	if name == "" {
 		return
 	}
-	key := kind + "/" + name
+	key := apiGroup(version) + "/" + kind + "/" + name
 	if previous, exists := b.resources[key]; exists {
 		b.err = fmt.Errorf("duplicate generated resource %s in %s and %s", key, previous, file)
 		return
@@ -158,9 +166,10 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		file := fmt.Sprintf("templates/manifest.%d.yaml", i)
 		if meta, ok := m["metadata"].(object); ok {
 			delete(meta, "namespace")
+			version, _ := m["apiVersion"].(string)
 			kind, _ := m["kind"].(string)
 			name, _ := meta["name"].(string)
-			b.registerResource(kind, name, file)
+			b.registerResource(version, kind, name, file)
 		}
 		b.addFile(file, b.yaml(m))
 	}
@@ -226,16 +235,24 @@ func (b *builder) plan() error {
 		if u.key != key {
 			continue
 		}
+		source := key
+		if pod := u.ext.Container.Pod; pod != "" {
+			source = fmt.Sprintf("%s (%s)", key, pod)
+		}
 		if s := u.ext.StatefulSet; s != nil {
-			groups[s.Name] = append(groups[s.Name], u)
-			if len(groups[s.Name]) > 1 {
+			group := s.Name
+			if pod := u.ext.Container.Pod; pod != "" {
+				group = strings.TrimSuffix(pod, fmt.Sprintf("/%d", s.Ordinal))
+			}
+			groups[group] = append(groups[group], u)
+			if len(groups[group]) > 1 {
 				continue
 			}
 		}
 		if other, ok := names[u.name]; ok {
-			return fmt.Errorf("services %s and %s both map to %s", other, key, u.name)
+			return fmt.Errorf("services %s and %s both map to %s", other, source, u.name)
 		}
-		names[u.name] = key
+		names[u.name] = source
 	}
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		b.mergeGroup(groups[name])

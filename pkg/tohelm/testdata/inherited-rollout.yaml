@@ -30,3 +30,16 @@ services:
         envFrom: [{name: SETTING, value: other}]
   separate:
     image: unrelated
+  migrate:
+    image: migration
+    restart: "no"
+    x-kubernetes:
+      container:
+        envFrom: [{name: SETTING, value: original}]
+  db-0:
+    image: postgres
+    x-kubernetes:
+      statefulSet: {name: db, ordinal: 0, replicas: 1, serviceName: peers}
+      container:
+        pod: default/StatefulSet/db/0
+        envFrom: [{name: SETTING, value: original}]

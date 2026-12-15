@@ -34,6 +34,11 @@ func fixture(t *testing.T, file string) *Result {
 
 func render(t *testing.T, r *Result, overrides ...string) map[string]string {
 	t.Helper()
+	return renderDocuments(t, r, false, overrides...)
+}
+
+func renderDocuments(t *testing.T, r *Result, includeGroup bool, overrides ...string) map[string]string {
+	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, r.Write(dir))
 	chart, err := helmchart.Load(dir, helmchart.Source{Ref: dir})
@@ -51,6 +56,9 @@ func render(t *testing.T, r *Result, overrides ...string) map[string]string {
 				continue
 			}
 			key := meta.Kind + "/" + meta.Name
+			if includeGroup {
+				key = meta.GroupVersionKind().Group + "/" + key
+			}
 			require.NotContains(t, docs, key)
 			docs[key] = doc
 		}
