@@ -601,7 +601,7 @@ TeaChart は Helm のテンプレートエンジンを使います。`.Chart` �
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Helm の `chart.Metadata` を通して参照できる `Chart.yaml` のフィールド。 |
 | `.TeaChart.ProjectName` | Compose のプロジェクト名。デフォルトはプロジェクトディレクトリのパスの最後の要素です。 |
 | `.TeaChart.ProjectDir` | プロジェクトディレクトリ。デフォルトは現在の作業ディレクトリです。 |
-| `.TeaChart.TempDir` | プロジェクトディレクトリに `--temp-dir-name`（デフォルトは `.teachart`）を連結したパス。`lint` はシステムの一時ディレクトリを使用します。 |
+| `.TeaChart.TempDir` | プロジェクトディレクトリに `--temp-dir-name`（デフォルトは `.teachart`）を連結したパス。`lint` で TeaChart チャートを検査するときと、`convert` で Helm チャートに変換するときは、システムの一時ディレクトリにレンダリングします。 |
 | `.TeaChart.IsRoot` | ルートチャートの場合は `true`。 |
 
 マージ後の値は `.Values`、チャートに同梱した追加ファイルは `.Files`、現在のテンプレートの名前とベースパスは `.Template` で参照できます。

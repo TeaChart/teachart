@@ -598,7 +598,7 @@ TeaChart 使用 Helm 模板引擎。请用 `.TeaChart` 代替 `.Chart`。
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | 来自 `Chart.yaml` 的字段，通过 Helm 的 `chart.Metadata` 提供。 |
 | `.TeaChart.ProjectName` | Compose 项目名称，默认取项目目录路径的最后一段。 |
 | `.TeaChart.ProjectDir` | 项目目录，默认为当前工作目录。 |
-| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。`lint` 使用系统临时目录。 |
+| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。用 `lint` 检查 TeaChart chart 或用 `convert` 将其转换为 Helm chart 时，都会渲染到系统临时目录。 |
 | `.TeaChart.IsRoot` | 对于根 chart，值为 `true`。 |
 
 用 `.Values` 读取合并后的值，用 `.Files` 访问 chart 附带的其他文件，用 `.Template` 获取当前模板的名称和基础路径。

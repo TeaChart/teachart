@@ -602,7 +602,7 @@ TeaChart uses Helm's template engine. Use `.TeaChart` in place of `.Chart`.
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Fields from `Chart.yaml`, available through Helm's `chart.Metadata`. |
 | `.TeaChart.ProjectName` | Compose project name, by default the last component of the project directory. |
 | `.TeaChart.ProjectDir` | Project directory, by default the current working directory. |
-| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). `lint` uses a system temporary directory. |
+| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). Rendering uses a system temporary directory for `lint` and for `convert` when converting a TeaChart chart to Helm. |
 | `.TeaChart.IsRoot` | `true` for the root chart. |
 
 Use `.Values` for merged values, `.Files` for extra files bundled with the chart and `.Template` for the current template's name and base path.
