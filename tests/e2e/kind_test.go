@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -17,9 +16,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yp05327/teachart/tests/internal/portforward"
 )
 
-const kubeContext = "kind-teachart"
+const kubeContext = portforward.KubeContext
 
 func requireKind(t *testing.T) {
 	t.Helper()
@@ -43,11 +44,7 @@ func run(t *testing.T, cmd *exec.Cmd) {
 }
 
 func kubectl(ns string, args ...string) *exec.Cmd {
-	return kubectlContext(context.Background(), ns, args...)
-}
-
-func kubectlContext(ctx context.Context, ns string, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "kubectl", append([]string{"--context", kubeContext, "-n", ns}, args...)...)
+	return exec.Command("kubectl", append([]string{"--context", kubeContext, "-n", ns}, args...)...)
 }
 
 func diagnostics(t *testing.T, ns string) {
@@ -88,60 +85,11 @@ func install(t *testing.T, release string, input ...string) string {
 	return ns
 }
 
-func checkForward(ctx context.Context, ns, service, port string, check func(context.Context, string) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	endpoints := kubectlContext(ctx, ns, "get", "endpointslices", "-l", "kubernetes.io/service-name="+service,
-		"-o", "jsonpath={.items[*].endpoints[?(@.conditions.ready==true)].addresses[*]}")
-	endpoints.Stderr = os.Stderr
-	ready, err := endpoints.Output()
-	if err != nil {
-		return fmt.Errorf("get endpoints for %s: %w", service, err)
-	}
-	if len(ready) == 0 {
-		return fmt.Errorf("no ready endpoints for %s", service)
-	}
-
-	// A pod can be Ready before it listens. A refused connection can terminate kubectl, so each attempt owns its forward.
-	cmd := kubectlContext(ctx, ns, "port-forward", "--address=127.0.0.1", "svc/"+service, ":"+port)
-	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	defer func() {
-		cancel()
-		_ = cmd.Wait()
-	}()
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("port-forward %s: %w", service, err)
-	}
-	var local int
-	if _, err := fmt.Sscanf(line, "Forwarding from 127.0.0.1:%d", &local); err != nil {
-		return fmt.Errorf("unexpected port-forward output %q", line)
-	}
-	return check(ctx, fmt.Sprintf("http://127.0.0.1:%d", local))
-}
-
 func eventuallyForward(t *testing.T, ns, service, port string, check func(context.Context, string) error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	for {
-		err := checkForward(ctx, ns, service, port, check)
-		if err == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("waiting for %s:%s: %v", service, port, err)
-		case <-time.After(3 * time.Second):
-		}
-	}
+	portforward.Eventually(t, 3*time.Minute, ns, "svc/"+service, []string{port}, func(ctx context.Context, urls map[string]string) error {
+		return check(ctx, urls[port])
+	})
 }
 
 var client = &http.Client{Timeout: 5 * time.Second}

@@ -3,7 +3,6 @@
 package samples_test
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yp05327/teachart/tests/internal/portforward"
 )
 
 type runtime struct {
@@ -40,14 +41,8 @@ func (s sample) verify(t *testing.T, kind bool) {
 		count = 2
 	}
 	web := r.instances(t, s.image, count)
-	var base string
 	for _, instance := range web {
-		base = r.endpoint(t, instance, s.port)
-		management := base
-		if s.id == "keycloak" {
-			management = r.endpoint(t, instance, "9000")
-		}
-		eventually(t, 8*time.Minute, func() error { return s.checkWeb(base, management) })
+		r.verifyWeb(t, instance)
 		t.Logf("%s passed readiness and administrator login", instance)
 		if s.id == "gitea-ha" {
 			eventually(t, time.Minute, func() error {
@@ -67,7 +62,7 @@ func (s sample) verify(t *testing.T, kind bool) {
 		}
 	}
 	if s.id == "gitea-ha" {
-		r.checkHA(t, web, base)
+		r.checkHA(t, web)
 	}
 }
 
@@ -101,44 +96,37 @@ func (r runtime) instances(t *testing.T, image string, expected int) []string {
 	return ids
 }
 
-func (r runtime) endpoint(t *testing.T, id, port string) string {
+func (r runtime) verifyWeb(t *testing.T, id string) {
 	t.Helper()
-	if !r.kind {
-		ports := run(t, r.dir, "docker", "port", id, port+"/tcp")
-		first, _, _ := strings.Cut(ports, "\n")
-		_, hostPort, err := net.SplitHostPort(first)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return "http://127.0.0.1:" + hostPort
+	const timeout = 8 * time.Minute
+	ports := []string{r.port}
+	management := r.port
+	if r.id == "keycloak" {
+		management = "9000"
+		ports = append(ports, management)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, "kubectl", r.kube("port-forward", "--address=127.0.0.1", "pod/"+id, ":"+port)...)
-	out, err := cmd.StdoutPipe()
+	if r.kind {
+		portforward.Eventually(t, timeout, r.project, "pod/"+id, ports, func(_ context.Context, urls map[string]string) error {
+			return r.checkWeb(urls[r.port], urls[management])
+		})
+		return
+	}
+	urls := make(map[string]string, len(ports))
+	for _, port := range ports {
+		urls[port] = r.dockerEndpoint(t, id, port)
+	}
+	eventually(t, timeout, func() error { return r.checkWeb(urls[r.port], urls[management]) })
+}
+
+func (r runtime) dockerEndpoint(t *testing.T, id, port string) string {
+	t.Helper()
+	ports := run(t, r.dir, "docker", "port", id, port+"/tcp")
+	first, _, _ := strings.Cut(ports, "\n")
+	_, hostPort, err := net.SplitHostPort(first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		if err := cmd.Wait(); err != nil && t.Failed() {
-			t.Logf("port-forward %s: %s", id, stderr.String())
-		}
-	})
-	scanner := bufio.NewScanner(out)
-	if scanner.Scan() {
-		addr, _, ok := strings.Cut(strings.TrimPrefix(scanner.Text(), "Forwarding from "), " -> ")
-		if ok && strings.HasPrefix(addr, "127.0.0.1:") {
-			return "http://" + addr
-		}
-	}
-	t.Fatalf("could not forward %s port %s", id, port)
-	return ""
+	return "http://127.0.0.1:" + hostPort
 }
 
 func (r runtime) exec(id string, args ...string) (string, error) {
@@ -151,7 +139,7 @@ func (r runtime) exec(id string, args ...string) (string, error) {
 const replication = `export PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:?missing PostgreSQL administrator password}"
 exec psql -XAtw -h 127.0.0.1 -U postgres -d postgres -c "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming' AND NOT pg_is_in_recovery()"`
 
-func (r runtime) checkHA(t *testing.T, web []string, survivorURL string) {
+func (r runtime) checkHA(t *testing.T, web []string) {
 	db := r.instances(t, "postgresql-repmgr:", 3)
 	eventually(t, 5*time.Minute, func() error {
 		for _, id := range db {
@@ -180,11 +168,14 @@ func (r runtime) checkHA(t *testing.T, web []string, survivorURL string) {
 	t.Log("Valkey cluster_state:ok")
 	if r.kind {
 		run(t, r.dir, "kubectl", r.kube("delete", "pod", web[0], "--timeout=2m")...)
+		portforward.Eventually(t, time.Minute, r.project, "pod/"+web[1], []string{r.port}, func(_ context.Context, urls map[string]string) error {
+			return giteaPage(urls[r.port])
+		})
 	} else {
 		run(t, r.dir, "docker", "stop", web[0])
-	}
-	if err := giteaPage(survivorURL); err != nil {
-		t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], err)
+		if err := giteaPage(r.dockerEndpoint(t, web[1], r.port)); err != nil {
+			t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], err)
+		}
 	}
 	t.Logf("%s still serves Gitea after stopping %s", web[1], web[0])
 }
