@@ -4,12 +4,14 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/options"
 	"go.szostok.io/version"
+	"gopkg.in/yaml.v3"
 )
 
 func NewVersionCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
@@ -20,41 +22,40 @@ func NewVersionCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 		Short: "print the version information",
 		Args:  NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runVersion(ctx, versionOptions)
+			return runVersion(cmd.OutOrStdout(), versionOptions)
 		},
 	}
 
 	flags := cmd.Flags()
 	flags.BoolVar(&versionOptions.Short, "short", false, "only print version number")
-	flags.StringVar(&versionOptions.Format, "format", "text", "format for version string, can be text/json/yaml. default is `text`")
+	flags.StringVar(&versionOptions.Format, "format", "text", "output format (text|json|yaml)")
 
 	return cmd
 }
 
-func runVersion(ctx context.Context, opts *options.VersionOptions) error {
-	versionInfo := version.Get()
+func runVersion(out io.Writer, opts *options.VersionOptions) error {
+	if opts.Format != "text" && opts.Format != "json" && opts.Format != "yaml" {
+		return fmt.Errorf("invalid version format %q (expected text|json|yaml)", opts.Format)
+	}
+
+	info := version.Get()
+	// Go 1.24+ derives a module version from local VCS data even without our build flags.
+	if info.BuildDate == "N/A" && info.GitCommit != "N/A" {
+		info.Version = "(devel)"
+	}
+	if opts.Short {
+		_, err := fmt.Fprintln(out, info.Version)
+		return err
+	}
 
 	switch opts.Format {
 	case "json":
-		json, err := versionInfo.MarshalJSON()
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(os.Stdout, "%v\n", json)
-		return err
+		return json.NewEncoder(out).Encode(info)
 	case "yaml":
-		yaml, err := versionInfo.MarshalYAML()
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(os.Stdout, yaml)
-		return err
+		return yaml.NewEncoder(out).Encode(info)
 	default:
-		if opts.Short {
-			fmt.Println(versionInfo.Version)
-		} else {
-			fmt.Printf("%#v\n", versionInfo)
-		}
+		_, err := fmt.Fprintf(out, "teachart version %s\ncommit: %s\nbuild date: %s\ncommit date: %s\ngo version: %s\nplatform: %s\n",
+			info.Version, info.GitCommit, info.BuildDate, info.CommitDate, info.GoVersion, info.Platform)
+		return err
 	}
-	return nil
 }

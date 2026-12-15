@@ -1,7 +1,7 @@
 
 GO ?= go
 
-TAG  ?= $(shell git describe --tags --abbrev=0 HEAD)
+TAG ?= $(shell git describe --tags --always --dirty)
 DATE_FMT = +"%Y-%m-%dT%H:%M:%S%z"
 BUILD_DATE ?= $(shell date "$(DATE_FMT)")
 
@@ -10,7 +10,7 @@ VERSION_LDFLAGS=\
   -X go.szostok.io/version.buildDate=$(BUILD_DATE) \
   -X go.szostok.io/version.commit=$(shell git rev-parse --short HEAD) \
   -X go.szostok.io/version.commitDate=$(shell git log -1 --date=format:"%Y-%m-%dT%H:%M:%S%z" --format=%cd) \
-  -X go.szostok.io/version.dirtyBuild=false
+  -X go.szostok.io/version.dirtyBuild=$(if $(shell git status --porcelain),true,false)
 
 COBRA_CLI_PACKAGE ?= github.com/spf13/cobra-cli@v1.3.0
 GOLANGCI_LINT_PACKAGE ?= github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
