@@ -20,7 +20,6 @@ GOVULNCHECK_PACKAGE ?= golang.org/x/vuln/cmd/govulncheck@v1.11.0
 TEST_TAGS ?=
 GOTESTFLAGS ?=
 
-# Stable releases checked 2026-12-16. The node digest comes from the kind release notes.
 KIND_VERSION := v0.33.0
 KUBECTL_VERSION := v1.37.4
 HELM_VERSION := v4.3.3
