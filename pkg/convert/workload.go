@@ -56,7 +56,7 @@ func (c *converter) convertWorkloads() error {
 		var previous *workload
 		for i := range count {
 			pod := *w
-			pod.podID = w.namespace + "/" + w.kind + "/" + w.name
+			pod.podID = w.workloadID
 			if count > 1 {
 				pod.podID += "/" + strconv.Itoa(i)
 				pod.split = true
@@ -210,6 +210,11 @@ func (c *converter) convertWorkload(w *workload) error {
 		}
 		w.allServices = append(w.allServices, n.name)
 		c.services[n.name] = svc
+		identity := ServiceIdentity{Workload: w.workloadID, Container: n.container.Name, Init: n.init}
+		if w.split {
+			identity.Ordinal = intPtr(w.ordinal)
+		}
+		c.serviceIdentities[n.name] = identity
 	}
 	return nil
 }

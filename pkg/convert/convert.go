@@ -34,6 +34,8 @@ type Options struct {
 	Namespace string
 	// PublishAll also publishes ClusterIP Services as port:targetPort.
 	PublishAll bool
+	// PreviousVolumeOwners maps Compose volume names to owner keys from the previous release.
+	PreviousVolumeOwners map[string]string
 }
 
 type WarningKind int
@@ -57,10 +59,21 @@ type File struct {
 	Mode    os.FileMode
 }
 
+type ServiceIdentity struct {
+	// Workload is namespace/kind/name. Ordinal is nil unless the workload was expanded.
+	Workload  string
+	Ordinal   *int
+	Container string
+	Init      bool
+}
+
 type Result struct {
 	Project  *types.Project
 	Files    []File
 	Warnings []Warning
+	// VolumeOwners retains previous names even when their volumes are absent from Project.
+	VolumeOwners      map[string]string
+	ServiceIdentities map[string]ServiceIdentity
 }
 
 // Convert maps all documents of inputs to a compose project and validates it
@@ -86,9 +99,11 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 	c.reportSkipped()
 
 	result := &Result{
-		Project:  c.project(),
-		Files:    c.sortedFiles(),
-		Warnings: c.warnings,
+		Project:           c.project(),
+		Files:             c.sortedFiles(),
+		Warnings:          c.warnings,
+		VolumeOwners:      c.volumeOwners(),
+		ServiceIdentities: c.serviceIdentities,
 	}
 	content, err := result.MarshalYAML()
 	if err != nil {

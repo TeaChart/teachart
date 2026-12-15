@@ -4,6 +4,7 @@ package convert
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"sort"
@@ -59,7 +60,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 				return err
 			}
 		case volume.PersistentVolumeClaim != nil:
-			c.mountPersistentVolumeClaim(svc, volume.PersistentVolumeClaim.ClaimName, mount)
+			c.mountPersistentVolumeClaim(svc, w.namespace, volume.PersistentVolumeClaim.ClaimName, mount)
 		case volume.EmptyDir != nil:
 			c.mountEmptyDir(svc, w, volume, mount, mounts[volume.Name] > 1)
 		case volume.HostPath != nil:
@@ -81,23 +82,52 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 	return nil
 }
 
+func (c *converter) volumeOwners() map[string]string {
+	owners := map[string]string{}
+	maps.Copy(owners, c.opts.PreviousVolumeOwners)
+	for name := range c.volumes {
+		owners[name] = c.reservedVolumes[name]
+	}
+	return owners
+}
+
+func (c *converter) reservePVC(namespace, claim string) string {
+	if namespace == "" {
+		namespace = c.namespace()
+	}
+	owner := namespace + "/PersistentVolumeClaim/" + claim
+	if _, taken := c.reservedVolumes[claim]; !taken && c.volumeNames[owner] == "" {
+		c.reservedVolumes[claim] = owner
+		c.volumeNames[owner] = claim
+	}
+	return owner
+}
+
 func (c *converter) claimTemplateVolume(w *workload, template string) string {
 	// Ordinal zero must keep the single-replica volume across scale changes.
 	name := template
 	if w.ordinal > 0 {
 		name = template + "-" + w.name
-	} else if c.reservedVolumes[name] {
+	} else if _, taken := c.reservedVolumes[name]; taken {
 		name = template + "-" + w.stateful.Name
 	}
-	return c.reserveVolume(name)
+	owner := fmt.Sprintf("%s/%d/%s", w.workloadID, w.ordinal, template)
+	return c.reserveVolume(name, owner)
 }
 
-func (c *converter) reserveVolume(base string) string {
+func (c *converter) reserveVolume(base, owner string) string {
+	if name, ok := c.volumeNames[owner]; ok {
+		return name
+	}
 	name := base
-	for i := 1; c.reservedVolumes[name]; i++ {
+	for i := 1; ; i++ {
+		if _, taken := c.reservedVolumes[name]; !taken {
+			break
+		}
 		name = fmt.Sprintf("%s-%d", base, i)
 	}
-	c.reservedVolumes[name] = true
+	c.reservedVolumes[name] = owner
+	c.volumeNames[owner] = name
 	return name
 }
 
@@ -114,14 +144,16 @@ func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mo
 	})
 }
 
-func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, claim string, mount corev1.VolumeMount) {
+func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, namespace, claim string, mount corev1.VolumeMount) {
 	if mount.SubPath != "" {
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on a persistent volume claim is not supported", mount.Name, svc.Name)
 		return
 	}
-	c.mountNamedVolume(svc, claim, mount)
-	if spec, ok := c.claims[claim]; ok {
-		c.volumes[claim] = claimVolume(spec)
+	owner := c.reservePVC(namespace, claim)
+	name := c.reserveVolume(claim, owner)
+	c.mountNamedVolume(svc, name, mount)
+	if spec, ok := c.claims[owner]; ok {
+		c.volumes[name] = claimVolume(spec)
 	}
 }
 
@@ -137,7 +169,8 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 	case shared:
 		name, ok := w.sharedVolumes[volume.Name]
 		if !ok {
-			name = c.reserveVolume(w.name + "-" + volume.Name)
+			owner := w.namespace + "/" + w.kind + "/" + w.name + "/emptyDir/" + volume.Name
+			name = c.reserveVolume(w.name+"-"+volume.Name, owner)
 			w.sharedVolumes[volume.Name] = name
 			if memory {
 				c.warn(WarningNotice, "emptyDir %s of %s %s is shared by several containers; medium Memory is dropped because tmpfs cannot be shared", volume.Name, w.kind, w.name)

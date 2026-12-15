@@ -33,6 +33,7 @@ type skipGroup struct {
 type workload struct {
 	claimVolumes  map[string]string
 	sharedVolumes map[string]string
+	workloadID    string
 	podID         string
 	podName       string
 	ipService     string
@@ -70,32 +71,42 @@ type converter struct {
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
 
-	services        map[string]*types.ServiceConfig
-	volumes         types.Volumes
-	configs         types.Configs
-	secretsC        types.Secrets
-	files           map[string]File
-	reservedVolumes map[string]bool
+	services          map[string]*types.ServiceConfig
+	volumes           types.Volumes
+	configs           types.Configs
+	secretsC          types.Secrets
+	files             map[string]File
+	reservedVolumes   map[string]string
+	volumeNames       map[string]string
+	serviceIdentities map[string]ServiceIdentity
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
 }
 
 func newConverter(opts Options) *converter {
-	return &converter{
-		opts:            opts,
-		claims:          map[string]corev1.PersistentVolumeClaimSpec{},
-		onPodIP:         map[string][]func(string){},
-		configMaps:      map[string]corev1.ConfigMap{},
-		secrets:         map[string]corev1.Secret{},
-		services:        map[string]*types.ServiceConfig{},
-		volumes:         types.Volumes{},
-		configs:         types.Configs{},
-		secretsC:        types.Secrets{},
-		files:           map[string]File{},
-		reservedVolumes: map[string]bool{},
-		skipped:         map[skipGroup][]string{},
+	c := &converter{
+		opts:              opts,
+		claims:            map[string]corev1.PersistentVolumeClaimSpec{},
+		onPodIP:           map[string][]func(string){},
+		configMaps:        map[string]corev1.ConfigMap{},
+		secrets:           map[string]corev1.Secret{},
+		services:          map[string]*types.ServiceConfig{},
+		volumes:           types.Volumes{},
+		configs:           types.Configs{},
+		secretsC:          types.Secrets{},
+		files:             map[string]File{},
+		reservedVolumes:   map[string]string{},
+		volumeNames:       map[string]string{},
+		serviceIdentities: map[string]ServiceIdentity{},
+		skipped:           map[skipGroup][]string{},
 	}
+	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
+		owner := opts.PreviousVolumeOwners[name]
+		c.reservedVolumes[name] = owner
+		c.volumeNames[owner] = name
+	}
+	return c
 }
 
 func (c *converter) warn(kind WarningKind, format string, args ...any) {
@@ -204,8 +215,8 @@ func (c *converter) collect(obj object) error {
 		if err := obj.decode(&pvc); err != nil {
 			return err
 		}
-		c.claims[pvc.Name] = pvc.Spec
-		c.reservedVolumes[pvc.Name] = true
+		owner := c.reservePVC(pvc.Namespace, pvc.Name)
+		c.claims[owner] = pvc.Spec
 	case "Deployment":
 		var d appsv1.Deployment
 		if err := obj.decode(&d); err != nil {
@@ -251,7 +262,7 @@ func (c *converter) collect(obj object) error {
 	if w != nil {
 		for _, volume := range w.pod.Volumes {
 			if pvc := volume.PersistentVolumeClaim; pvc != nil {
-				c.reservedVolumes[pvc.ClaimName] = true
+				c.reservePVC(obj.meta.Namespace, pvc.ClaimName)
 			}
 		}
 		w.kind, w.name = obj.kind, obj.meta.Name
@@ -259,6 +270,7 @@ func (c *converter) collect(obj object) error {
 		if w.namespace == "" {
 			w.namespace = c.namespace()
 		}
+		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name
 		w.rawSpec, _ = obj.raw["spec"].(map[string]any)
 		c.workloads = append(c.workloads, w)
 	}
