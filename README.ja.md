@@ -2,12 +2,50 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 
-TeaChart は、Helm チャートと同じような仕組みで Docker コンテナを管理するツールです。
-Docker コンテナの管理には、通常 [docker compose](https://github.com/docker/compose) を使います。
-しかし、多数のコンテナを扱う大規模なシステムでは、設定ファイルの保守に手間がかかります。
-TeaChart を使うと、この手間を減らせます。
-[Helm Chart](https://github.com/helm/helm) のレンダリングエンジンで設定ファイルを自動生成します。
+TeaChart は、アプリケーションを [Docker Compose](https://github.com/docker/compose) で再利用できるチャートにまとめるツールです。
+
 本プロジェクトは開発中のため、今後、互換性のない変更が入ることがあります。
+
+## なぜ TeaChart が必要か
+
+Kubernetes では、リソースを YAML マニフェストで記述します。各チームは同じ [Helm](https://github.com/helm/helm) チャートから、それぞれの環境に合ったマニフェストを生成できます。
+Docker Compose にとっての TeaChart は、Kubernetes にとっての Helm に相当します。Compose ファイルは個々のデプロイの構成を記述し、チャートはそのファイルを生成するテンプレートとデフォルト値をひとまとめにします。
+
+- **パラメーター化。** Compose は `${VAR}`、`${VAR:-default}`、`profiles`、`include`、`extends` に対応していますが、汎用的なテンプレート機能はありません。TeaChart では Helm の条件分岐、ループ、再利用可能なヘルパーテンプレートで、サービスを丸ごと構成に含めるかどうかを切り替えたり、似た設定を繰り返し生成したりできます。
+- **環境ごとの設定。** コピーした Compose ファイルを直接編集すると、配布元の変更を取り込みにくくなります。TeaChart では作者がテンプレートを管理し、利用者は互換性のあるチャートを再インストールするときに `-f` で自分の `values.yaml` を再利用できます。
+- **入力の検証。** Compose の環境変数には、アプリケーション設定を検証するスキーマが組み込まれていません。チャートでは `values.yaml` にデフォルト値を記載し、必要に応じて `values.schema.json` でレンダリング前に型の誤りを検出できます。
+- **関連ファイル。** Compose は設定ファイルやスクリプトをマウントできます。TeaChart は同じ値を使って Compose ファイル、アプリケーションの設定ファイル、初期化スクリプトをレンダリングします。
+- **配布とインストール。** Compose は利用者が用意したプロジェクトからサービスを起動します。TeaChart では `teachart repo add` で Git リポジトリを追加し、`teachart lint` でチャートを検査し、`teachart template` で結果をプレビューできます。`teachart install` でサービスを起動すると、`NOTES.txt` があれば案内が表示されます。削除には `teachart uninstall` を使います。
+- **Helm チャートの再利用。** Compose は Helm チャートを直接読み込めません。Kubernetes クラスターがなくても、`teachart convert` で Compose プロジェクトを生成したり、`teachart install` で直接起動したりできます。
+
+| Docker Compose | TeaChart |
+| --- | --- |
+| 変数の展開、プロファイル、ファイルの再利用 | 条件分岐、ループ、ヘルパーテンプレート |
+| 直接編集または上書き用ファイル | 共有テンプレートと利用者の設定を分離 |
+| 環境変数 | 明示されたデフォルト値と任意のスキーマ検証 |
+| 既存のファイルをマウント | 設定ファイルとスクリプトをまとめてレンダリング |
+| 用意したプロジェクトを起動 | チャートの取得、検査、プレビュー、インストール、アンインストール |
+| Compose プロジェクトを入力に使用 | 標準の Helm チャートにも対応 |
+
+### 例：1 つの Gitea チャートで 2 通りのデータベース構成を使う
+
+Compose でデータベースを切り替える方法の一つは、上書き用のファイルを用意することです。同じ `gitea` チャートを使う場合は、2 つの `values.yaml` を使い分けます。
+
+付属の PostgreSQL サービスを使う場合は、次のように設定します。
+
+```yaml
+postgresql:
+  enabled: true
+```
+
+外部の PostgreSQL を使う場合は、`gitea.config` のデータベース設定に種類、ホスト（例 `db.example.org:5432`）、データベース名、認証情報を指定します。次の設定は付属のサービスを無効にするだけです。
+
+```yaml
+postgresql:
+  enabled: false
+```
+
+**TeaChart が不要な場合** 自分のマシンだけで 1 つか 2 つのサービスを動かし、構成をほかの人と共有する予定がなければ、Compose だけを使うほうが簡単です。
 
 ## インストール
 
