@@ -52,7 +52,7 @@ func validRelease(revision int) *Release {
 	now := time.Now().UTC()
 	return &Release{
 		Project: "demo", Revision: revision, InstalledAt: now, UpdatedAt: now,
-		Chart: Chart{Ref: "demo", Source: "git", Name: "demo", ChartVersion: "1.0.0", ChartType: "auto", DetectedType: "teachart"},
+		Chart: Chart{Ref: "demo", Source: "git", ResolvedCommit: "abcdef", Name: "demo", ChartVersion: "1.0.0", ChartType: "auto", DetectedType: "teachart"},
 	}
 }
 
@@ -78,12 +78,39 @@ func TestReadOptionalValues(t *testing.T) {
 	for _, suffix := range []string{"", `,"values":null`} {
 		data := `{"schemaVersion":1,"project":"demo","revision":1,
 			"installedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
-			"chart":{"ref":"demo","source":"git","name":"demo","chartVersion":"1.0.0",
+			"chart":{"ref":"demo","source":"git","resolvedCommit":"abcdef","name":"demo","chartVersion":"1.0.0",
 			"chartType":"helm","detectedType":"helm"}` + suffix + `}`
 		require.NoError(t, os.WriteFile(Path(dir), []byte(data), 0600))
 		r, err := Read(dir)
 		require.NoError(t, err)
 		require.Nil(t, r.Values)
+	}
+}
+
+func TestReadInvalidRepoURL(t *testing.T) {
+	for _, tc := range []struct{ name, field string }{
+		{"missing", ""},
+		{"empty", `,"repoURL":""`},
+		{"missing scheme", `,"repoURL":"//example.org/charts"`},
+		{"missing host", `,"repoURL":"https:///charts"`},
+		{"port only", `,"repoURL":"https://:443/charts"`},
+		{"invalid escape", `,"repoURL":"https://example.org/%zz?access_token=sample-token"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			data := []byte(`{"schemaVersion":1,"project":"demo","revision":1,
+				"installedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
+				"chart":{"ref":"demo","source":"repo","name":"demo","chartVersion":"1.0.0",
+				"chartType":"auto","detectedType":"helm"` + tc.field + `}}`)
+			require.NoError(t, os.WriteFile(Path(dir), data, 0600))
+			_, err := Read(dir)
+			require.ErrorContains(t, err, Path(dir))
+			require.ErrorContains(t, err, "chart.repoURL")
+			require.NotContains(t, err.Error(), "sample-token")
+			after, err := os.ReadFile(Path(dir))
+			require.NoError(t, err)
+			require.Equal(t, data, after)
+		})
 	}
 }
 
@@ -97,6 +124,8 @@ func TestReadIncompleteRelease(t *testing.T) {
 		{"installedAt", func(r *Release) { r.InstalledAt = time.Time{} }},
 		{"updatedAt", func(r *Release) { r.UpdatedAt = time.Time{} }},
 		{"chart.ref", func(r *Release) { r.Chart.Ref = "" }},
+		{"chart.ref", func(r *Release) { r.Chart.Source = "local" }},
+		{"chart.resolvedCommit", func(r *Release) { r.Chart.ResolvedCommit = "" }},
 		{"chart.source", func(r *Release) { r.Chart.Source = "unknown" }},
 		{"chart.name", func(r *Release) { r.Chart.Name = "" }},
 		{"chart.chartVersion", func(r *Release) { r.Chart.ChartVersion = " " }},

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,11 +121,24 @@ func (r *Release) validate() error {
 		return errors.New("chart.detectedType must be helm or teachart")
 	}
 	switch r.Chart.Source {
-	case "git", "local", "repo", "oci":
-		return nil
+	case "repo":
+		u, err := url.Parse(r.Chart.RepoURL)
+		if err != nil || u.Scheme == "" || u.Hostname() == "" {
+			return errors.New("chart.repoURL must be a URL with a scheme and host for repo sources")
+		}
+	case "git":
+		if strings.TrimSpace(r.Chart.ResolvedCommit) == "" {
+			return errors.New("chart.resolvedCommit is required for git sources")
+		}
+	case "local":
+		if !filepath.IsAbs(r.Chart.Ref) {
+			return errors.New("chart.ref must be an absolute path for local sources")
+		}
+	case "oci":
 	default:
 		return errors.New("chart.source must be git, local, repo or oci")
 	}
+	return nil
 }
 
 func normalizeNumbers(value any) (any, error) {

@@ -75,6 +75,8 @@ func TestUpgradeReleaseRejectsSourceChange(t *testing.T) {
 			chart := release.Chart{Ref: "demo", Name: "demo", Source: source, ChartType: "auto"}
 			if source == "repo" {
 				chart.RepoURL = "https://example.org/charts"
+			} else {
+				chart.ResolvedCommit = "abcdef"
 			}
 			checkRejectedUpgrade(t, chart, "chart source changed: recorded "+source+", resolved local")
 		})
@@ -85,6 +87,14 @@ func TestUpgradeReleaseRejectsNonGitCommit(t *testing.T) {
 	for _, source := range []string{"local", "repo", "oci"} {
 		t.Run(source, func(t *testing.T) {
 			chart := release.Chart{Ref: "demo", Name: "demo", Source: source, ChartType: "auto", Version: "1.2.3"}
+			switch source {
+			case "local":
+				chart.Ref = t.TempDir()
+			case "repo":
+				chart.RepoURL = "https://example.org/charts"
+			case "oci":
+				chart.Ref = "oci://example.org/charts/demo"
+			}
 			checkRejectedUpgrade(t, chart, "--commit requires a git chart source", "--commit", "abc123")
 		})
 	}
