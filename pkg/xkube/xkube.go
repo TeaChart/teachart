@@ -43,6 +43,8 @@ type InheritedEnv struct {
 }
 
 type Container struct {
+	Pod     string         `json:"pod,omitempty"`
+	Index   int            `json:"index"`
 	Primary bool           `json:"primary,omitempty"`
 	EnvFrom []InheritedEnv `json:"envFrom,omitempty"`
 	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
@@ -265,6 +267,9 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 	path := "services." + name + "." + Key
 	if err := decode(path, ext, &w); err != nil {
 		return w, err
+	}
+	if w.Container.Index < 0 {
+		return w, fmt.Errorf("%s.container.index: expected non-negative index", path)
 	}
 	seen := map[string]bool{}
 	for i, e := range w.Container.EnvFrom {

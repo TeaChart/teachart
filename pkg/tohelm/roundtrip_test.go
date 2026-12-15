@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 )
 
 func produce(t *testing.T, manifest string) *types.Project {
@@ -38,8 +40,135 @@ func produceFixture(t *testing.T, name string) *types.Project {
 	return produce(t, string(data))
 }
 
+func TestRoundTripGroupedSelectors(t *testing.T) {
+	p := produceFixture(t, "grouped.yaml")
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r, "services.frontend-web.replicas=3", "services.frontend-audit.replicas=9",
+		"services.frontend-metrics.image.tag=2", "services.frontend-audit.env.LOG=debug", "services.frontend-metrics.resources.limits.cpu=50m")
+	front := decode[apps.Deployment](t, docs, "Deployment/frontend-web").Spec
+	back := decode[apps.Deployment](t, docs, "Deployment/backend").Spec
+	require.NotContains(t, docs, "Deployment/frontend-metrics")
+	require.NotContains(t, docs, "Deployment/frontend-audit")
+	require.EqualValues(t, 3, *front.Replicas)
+	require.Len(t, front.Template.Spec.InitContainers, 1)
+	containers := front.Template.Spec.Containers
+	require.Len(t, containers, 3)
+	require.Equal(t, "nginx:1", containers[0].Image)
+	require.Empty(t, containers[0].Ports)
+	require.Equal(t, "exporter:2", containers[1].Image)
+	require.Equal(t, "50m", containers[1].Resources.Limits.Cpu().String())
+	require.EqualValues(t, 9090, containers[1].Ports[0].ContainerPort)
+	require.Equal(t, "logger:1", containers[2].Image)
+	require.Equal(t, []core.EnvVar{{Name: "LOG", Value: "debug"}}, containers[2].Env)
+	shared := decode[core.Service](t, docs, "Service/shared").Spec
+	selector := labels.SelectorFromSet(shared.Selector)
+	require.True(t, selector.Matches(labels.Set(front.Template.Labels)))
+	require.True(t, selector.Matches(labels.Set(back.Template.Labels)))
+	frontend := decode[core.Service](t, docs, "Service/frontend").Spec
+	selector = labels.SelectorFromSet(frontend.Selector)
+	require.True(t, selector.Matches(labels.Set(front.Template.Labels)))
+	require.False(t, selector.Matches(labels.Set(back.Template.Labels)))
+	require.Len(t, frontend.Ports, 2)
+	require.EqualValues(t, 8080, frontend.Ports[0].TargetPort.IntVal)
+	require.EqualValues(t, 9090, frontend.Ports[1].TargetPort.IntVal)
+}
+
+func TestRoundTripGroupedReplicas(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  serviceName: peers
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers:
+        - {name: server, image: db:1}
+        - {name: agent, image: agent:2}
+`)
+	p.Extensions = types.Extensions{xkube.Key: object{"services": []object{
+		{"name": "peers", "selector": []string{"db-1-agent"}, "ports": []object{{"port": 80}}},
+	}}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	sts := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec
+	require.EqualValues(t, 2, *sts.Replicas)
+	containers := sts.Template.Spec.Containers
+	require.Len(t, containers, 2)
+	require.Equal(t, "db:1", containers[0].Image)
+	require.Equal(t, "agent:2", containers[1].Image)
+	s := decode[core.Service](t, docs, "Service/peers")
+	require.True(t, labels.SelectorFromSet(s.Spec.Selector).Matches(labels.Set(sts.Template.Labels)))
+}
+
+func TestRoundTripInheritedLiterals(t *testing.T) {
+	r, err := Convert(produceFixture(t, "inherited.yaml"), "")
+	require.NoError(t, err)
+	var previous []byte
+	for _, override := range []bool{false, true} {
+		var args []string
+		text, shadow := "$(HOST)", "$(TEXT)-new"
+		if override {
+			args = []string{"services.literals-inherited.env.TEXT=$(NEW)", "services.literals-shadow.env.TEXT=$(NEW)"}
+			text, shadow = "$(NEW)", "$$(NEW)"
+		}
+		docs := render(t, r, args...)
+		containers := decode[apps.Deployment](t, docs, "Deployment/literals-inherited").Spec.Template.Spec.Containers
+		require.Len(t, containers, 3)
+		require.Empty(t, containers[0].Env)
+		require.Len(t, containers[0].EnvFrom, 1)
+		name := containers[0].EnvFrom[0].SecretRef.Name
+		require.Equal(t, "literals-inherited-literals-inherited-inherited-env", name)
+		secret := decode[core.Secret](t, docs, "Secret/"+name)
+		require.Equal(t, map[string]string{"TEXT": text, "COST": "$$5", "HOST": "local"}, secret.StringData)
+		require.Equal(t, []core.EnvVar{
+			{Name: "A", Value: "$$(HOST)"}, {Name: "B", Value: "$$(TEXT) $$$$5"},
+			{Name: "COPY", Value: "$(A)-$(B)"}, {Name: "A", Value: "final"}, {Name: "B", Value: "final"}, {Name: "C", Value: "$$$$5"},
+		}, containers[1].Env)
+		require.Equal(t, []core.EnvVar{{Name: "OLD", Value: "$(TEXT)"}, {Name: "TEXT", Value: shadow}}, containers[2].Env)
+		original := decode[core.Secret](t, docs, "Secret/"+containers[2].EnvFrom[0].SecretRef.Name)
+		require.Equal(t, "$(HOST)", original.StringData["TEXT"])
+		current, err := json.Marshal(containers[2])
+		require.NoError(t, err)
+		if override {
+			meta, err := strategicpatch.NewPatchMetaFromStruct(core.Container{})
+			require.NoError(t, err)
+			patch, err := strategicpatch.CreateThreeWayMergePatch(previous, current, previous, meta, true)
+			require.NoError(t, err)
+			updated, err := strategicpatch.StrategicMergePatch(previous, patch, core.Container{})
+			require.NoError(t, err)
+			require.JSONEq(t, string(current), string(updated))
+		}
+		previous = current
+	}
+}
+
+func TestComposeLiteralDollars(t *testing.T) {
+	v := "$(HOST) $$5"
+	p := &types.Project{Name: "demo", Services: types.Services{"app": {Image: "app", Environment: types.MappingWithEquals{"TEXT": &v}}}}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r, "services.app.env.EXTRA=$(TEXT)")
+	c := decode[apps.Deployment](t, docs, "Deployment/app").Spec.Template.Spec.Containers[0]
+	require.Equal(t, []core.EnvVar{{Name: "EXTRA", Value: "$$(TEXT)"}, {Name: "TEXT", Value: "$$(HOST) $$$$5"}}, c.Env)
+}
+
+func legacyFixture(t *testing.T, name string) *types.Project {
+	t.Helper()
+	p := produceFixture(t, name)
+	for _, svc := range p.Services {
+		c := svc.Extensions[xkube.Key].(object)["container"].(object)
+		delete(c, "pod")
+		delete(c, "index")
+	}
+	return p
+}
+
 func TestRoundTripPortlessTargets(t *testing.T) {
-	p := produceFixture(t, "portless.yaml")
+	p := legacyFixture(t, "portless.yaml")
 	for _, key := range []string{"multi-server", "multi-helper"} {
 		w, err := xkube.DecodeService(key, p.Services[key].Extensions)
 		require.NoError(t, err)
@@ -70,7 +199,7 @@ func TestRoundTripPortlessTargets(t *testing.T) {
 }
 
 func TestDeclaredTargetTakesPrecedenceOverPrimary(t *testing.T) {
-	p := produceFixture(t, "portless.yaml")
+	p := legacyFixture(t, "portless.yaml")
 	helper := p.Services["multi-helper"].Extensions[xkube.Key].(object)["container"].(object)
 	helper["ports"] = []object{{"containerPort": 9090}}
 	r, err := Convert(p, "")
@@ -84,7 +213,7 @@ func TestDeclaredTargetTakesPrecedenceOverPrimary(t *testing.T) {
 }
 
 func TestPortlessSelectorWithoutContainerOrder(t *testing.T) {
-	p := produceFixture(t, "portless.yaml")
+	p := legacyFixture(t, "portless.yaml")
 	for key, svc := range p.Services {
 		delete(svc.Extensions[xkube.Key].(object)["container"].(object), "primary")
 		svc.Ports = nil
@@ -106,7 +235,7 @@ func TestPortlessSelectorWithoutContainerOrder(t *testing.T) {
 }
 
 func TestRoundTripSidecarSelectors(t *testing.T) {
-	p := produceFixture(t, "sidecar.yaml")
+	p := legacyFixture(t, "sidecar.yaml")
 	for _, declared := range []bool{false, true} {
 		sidecar := p.Services["web-busybox"]
 		ext := sidecar.Extensions[xkube.Key].(object)
@@ -141,19 +270,24 @@ func TestRoundTripEnvFromAndOverrides(t *testing.T) {
 		t.Helper()
 		r, err := Convert(p, "")
 		require.NoError(t, err)
-		web := decode[apps.Deployment](t, render(t, r, overrides...), "Deployment/web-nginx")
-		env := web.Spec.Template.Spec.Containers[0].Env
+		docs := render(t, r, overrides...)
+		web := decode[apps.Deployment](t, docs, "Deployment/web-nginx")
+		c := web.Spec.Template.Spec.Containers[0]
+		require.Len(t, c.EnvFrom, 1)
+		secret := decode[core.Secret](t, docs, "Secret/"+c.EnvFrom[0].SecretRef.Name)
+		require.Equal(t, map[string]string{"REGION": "east"}, secret.StringData)
+		env := c.Env
 		names := []string{}
 		for _, e := range env {
 			names = append(names, e.Name)
 		}
-		require.Equal(t, []string{"REGION", "POD_NAME", "ADDRESS", "NEXT", "ADDED"}, names)
+		require.Equal(t, []string{"POD_NAME", "ADDRESS", "NEXT", "ADDED"}, names)
 		return env
 	}
 	env := environment()
-	require.Equal(t, "metadata.name", env[1].ValueFrom.FieldRef.FieldPath)
-	require.Equal(t, "$(REGION)-$(POD_NAME)", env[2].Value)
-	resolved := map[string]string{}
+	require.Equal(t, "metadata.name", env[0].ValueFrom.FieldRef.FieldPath)
+	require.Equal(t, "$(REGION)-$(POD_NAME)", env[1].Value)
+	resolved := map[string]string{"REGION": "east"}
 	for _, e := range env {
 		value := e.Value
 		if e.ValueFrom != nil {
@@ -165,15 +299,15 @@ func TestRoundTripEnvFromAndOverrides(t *testing.T) {
 		resolved[e.Name] = value
 	}
 	require.Equal(t, "east-web-123.svc", resolved["NEXT"])
-	env = environment("services.web-nginx.env.ADDRESS=changed")
-	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "changed"}, env[2])
+	env = environment("services.web-nginx.env.ADDRESS=$(REGION)")
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "$$(REGION)"}, env[1])
 	svc.Extensions[xkube.Key].(object)["environment"] = object{"POD_NAME": "fixed", "ADDRESS": "custom"}
 	env = environment()
-	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "fixed"}, env[1])
-	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "custom"}, env[2])
+	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "fixed"}, env[0])
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "custom"}, env[1])
 	env = environment("services.web-nginx.env.POD_NAME=override", "services.web-nginx.env.ADDRESS=")
-	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "override"}, env[1])
-	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: ""}, env[2])
+	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "override"}, env[0])
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: ""}, env[1])
 }
 
 func TestRoundTripEnvShadowing(t *testing.T) {
@@ -189,19 +323,18 @@ func TestRoundTripEnvShadowing(t *testing.T) {
 				t.Helper()
 				r, err := Convert(p, "")
 				require.NoError(t, err)
-				web := decode[apps.Deployment](t, render(t, r, overrides...), "Deployment/app")
-				env := web.Spec.Template.Spec.Containers[0].Env
-				require.Len(t, env, 11)
-				require.ElementsMatch(t, []core.EnvVar{
-					{Name: "HOST", Value: "some-host"}, {Name: "REGION", Value: "east"},
-					{Name: "TEXT", Value: "$$(HOST)"}, {Name: "COST", Value: "$$1 $$$$"},
-				}, env[:4])
+				docs := render(t, r, overrides...)
+				web := decode[apps.Deployment](t, docs, "Deployment/app")
+				c := web.Spec.Template.Spec.Containers[0]
+				require.Len(t, c.EnvFrom, 1)
+				secret := decode[core.Secret](t, docs, "Secret/"+c.EnvFrom[0].SecretRef.Name)
+				require.Equal(t, map[string]string{"HOST": "some-host", "REGION": "east", "TEXT": "$(HOST)", "COST": "$1 $$"}, secret.StringData)
 				require.Equal(t, []core.EnvVar{
 					{Name: "ADDRESS", Value: "$(REGION)"}, {Name: "REGION", Value: finalRegion},
 					{Name: "VERSION", Value: "first"}, {Name: "COPY", Value: "$(VERSION)"},
 					{Name: "VERSION", Value: finalVersion}, {Name: "AFTER", Value: "$(REGION)-$(VERSION)"},
 					{Name: "ADDED", Value: "added"},
-				}, env[4:])
+				}, c.Env)
 			}
 			check(region, "second")
 			app.Extensions[xkube.Key].(object)["environment"] = object{"REGION": "extension", "VERSION": "new"}

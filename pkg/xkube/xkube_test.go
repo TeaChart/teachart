@@ -29,6 +29,15 @@ func TestInheritedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "envFrom[1].name")
 }
 
+func TestPodIdentity(t *testing.T) {
+	for field, invalid := range map[string][]any{"pod": {true, 1, nil}, "index": {"1", -1, 1.5, nil}} {
+		for _, value := range invalid {
+			_, err := DecodeService("web", map[string]any{Key: map[string]any{"container": map[string]any{field: value}}})
+			require.ErrorContains(t, err, "services.web.x-kubernetes.container."+field)
+		}
+	}
+}
+
 func TestContainerPrimary(t *testing.T) {
 	for _, primary := range []bool{true, false} {
 		w, err := DecodeService("web", map[string]any{Key: map[string]any{"container": map[string]any{"primary": primary}}})

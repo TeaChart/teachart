@@ -112,24 +112,19 @@ func (b *builder) checkReference(u *unit, kind, path string, entry object) {
 	}
 }
 
-func dynamicEnv(e object) bool {
+func verbatimEnv(e object) bool {
 	value, _ := e["value"].(string)
 	from, _ := e["valueFrom"].(object)
-	return strings.Contains(value, "$(") || from["fieldRef"] != nil || from["resourceFieldRef"] != nil
+	return strings.Contains(value, "$") || from["fieldRef"] != nil || from["resourceFieldRef"] != nil
 }
 
-func (u *unit) orderedEnv() ([]object, map[string]int) {
-	c := u.ext.Container
-	entries := make([]object, 0, len(c.EnvFrom)+len(c.Env))
-	for _, v := range c.EnvFrom {
-		entries = append(entries, object{"name": v.Name, "value": v.Value})
-	}
-	entries = append(entries, c.Env...)
+func (u *unit) lastEnv() map[string]int {
+	entries := u.ext.Container.Env
 	last := make(map[string]int, len(entries))
 	for i, e := range entries {
 		last[e["name"].(string)] = i
 	}
-	return entries, last
+	return last
 }
 
 func serviceValues(u *unit) object {
@@ -151,10 +146,16 @@ func serviceValues(u *unit) object {
 			env[k] = *v
 		}
 	}
-	entries, last := u.orderedEnv()
+	last := u.lastEnv()
+	for _, v := range u.ext.Container.EnvFrom {
+		_, shadowed := last[v.Name]
+		if _, ok := env[v.Name]; !ok && !shadowed {
+			env[v.Name] = v.Value
+		}
+	}
 	for name, i := range last {
-		e := entries[i]
-		if i >= len(u.ext.Container.EnvFrom) && dynamicEnv(e) {
+		e := u.ext.Container.Env[i]
+		if verbatimEnv(e) {
 			delete(env, name)
 		} else if _, ok := env[name]; !ok && e["valueFrom"] == nil {
 			env[name], _ = e["value"].(string)
@@ -257,47 +258,61 @@ func (b *builder) probes(u *unit, c object) {
 	}
 }
 
+func (b *builder) inheritedEnv(workload, u *unit, last map[string]int) string {
+	name := dns(workload.name + "-" + u.name + "-inherited-env")
+	var secret strings.Builder
+	fmt.Fprintf(&secret, "---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\nstringData:\n", name)
+	for _, v := range u.ext.Container.EnvFrom {
+		if _, shadowed := last[v.Name]; shadowed {
+			secret.WriteString(indent(2, b.yaml(map[string]string{v.Name: v.Value})))
+		} else {
+			fmt.Fprintf(&secret, "  %q: {{ index .Values.services %q \"env\" %q | quote }}\n", v.Name, u.key, v.Name)
+		}
+	}
+	b.Files["templates/"+name+".secret.yaml"] = secret.String()
+	return name
+}
+
 // Earlier definitions can feed later expressions. Only the last occurrence
 // of each name represents the effective value editable in values.yaml.
-func (b *builder) environment(u *unit) string {
+func (b *builder) environment(u *unit, last map[string]int) string {
 	var entries, keys strings.Builder
-	ordered, last := u.orderedEnv()
-	for i, e := range ordered {
+	for _, v := range u.ext.Container.EnvFrom {
+		fmt.Fprintf(&keys, " %q", v.Name)
+	}
+	for i, e := range u.ext.Container.Env {
 		name := e["name"].(string)
-		inherited := i < len(u.ext.Container.EnvFrom)
 		if last[name] != i {
-			if inherited {
-				e["value"] = strings.ReplaceAll(e["value"].(string), "$", "$$")
-			}
 			entries.WriteString(indent(2, b.yaml([]object{e})))
 			continue
 		}
 		fmt.Fprintf(&keys, " %q", name)
-		escape := ""
-		if inherited {
-			escape = ` | toString | replace "$" "$$"`
-		}
 		fmt.Fprintf(&entries, `  {{- if hasKey $v.env %q }}
   - name: {{ %q | quote }}
-    value: {{ index $v.env %q%s | quote }}
-`, name, name, name, escape)
-		if !inherited && dynamicEnv(e) {
+    value: {{ index $v.env %q | toString | replace "$" "$$" | quote }}
+`, name, name, name)
+		if verbatimEnv(e) {
 			entries.WriteString("  {{- else }}\n")
 			entries.WriteString(indent(2, b.yaml([]object{e})))
 		}
 		entries.WriteString("  {{- end }}\n")
 	}
-	return fmt.Sprintf(`{{- if or $v.env %t }}
+	return fmt.Sprintf(`{{- $extra := omit $v.env%s }}
+{{- if or $extra %t }}
 env:
-%s  {{- range $name, $value := omit $v.env%s }}
+%s  {{- range $name, $value := $extra }}
   - name: {{ $name | quote }}
-    value: {{ $value | quote }}
+    value: {{ $value | toString | replace "$" "$$" | quote }}
   {{- end }}
-{{- end }}`, entries.Len() > 0, entries.String(), keys.String())
+{{- end }}`, keys.String(), entries.Len() > 0, entries.String())
 }
 
-func (b *builder) container(u *unit) {
+func (b *builder) container(workload, u *unit) {
 	c := object{"name": u.name}
+	last := u.lastEnv()
+	if len(u.ext.Container.EnvFrom) > 0 {
+		c["envFrom"] = []object{{"secretRef": object{"name": b.inheritedEnv(workload, u, last)}}}
+	}
 	s := u.svc
 	if u.ext.Container.Command != nil {
 		c["command"] = u.ext.Container.Command
@@ -332,7 +347,7 @@ imagePullPolicy: {{ $v.image.pullPolicy }}
 resources: {{- toYaml $v.resources | nindent 2 }}
 %s
 {{- end }}
-`, u.name, u.key, b.yaml(c), b.environment(u))
+`, u.name, u.key, b.yaml(c), b.environment(u, last))
 }
 
 func (b *builder) workload(u *unit) error {
@@ -345,7 +360,7 @@ func (b *builder) workload(u *unit) error {
 			containers.WriteString("      initContainers:\n")
 		}
 		if c.used <= 1 || b.Files[c.file()] == "" {
-			b.container(c)
+			b.container(u, c)
 		}
 		mounts, err := b.mounts(pod, c)
 		if err != nil {

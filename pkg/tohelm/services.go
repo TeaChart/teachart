@@ -165,11 +165,18 @@ func (u *unit) publishes(p xkube.Port) bool {
 
 func (b *builder) selectEndpoints(selected []*unit, service xkube.Service) map[*unit]bool {
 	endpoints := map[*unit]bool{}
-	if len(service.Ports) == 0 {
-		for _, u := range selected {
+	var legacy []*unit
+	for _, u := range selected {
+		if u.ext.Container.Pod != "" || len(service.Ports) == 0 {
 			endpoints[u] = true
+		} else {
+			legacy = append(legacy, u)
 		}
 	}
+	if len(legacy) == 0 {
+		return endpoints
+	}
+	selected = legacy
 	for _, p := range service.Ports {
 		match := func(accept func(*unit) bool) bool {
 			found := false

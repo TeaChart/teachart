@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -155,6 +156,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 
 func (b *builder) plan() error {
 	names := map[string]string{}
+	pods := map[string][]*unit{}
 	groups := map[string][]*unit{}
 	keys := slices.Sorted(maps.Keys(b.project.Services))
 	for _, key := range keys {
@@ -176,9 +178,30 @@ func (b *builder) plan() error {
 		if u.name != name {
 			b.warn(convert.WarningNotice, "renamed %s to %s, environment references to %s are unchanged", name, u.name, name)
 		}
-		if ext.StatefulSet != nil {
-			groups[name] = append(groups[name], u)
-			if len(groups[name]) > 1 {
+		if pod := ext.Container.Pod; pod != "" && !u.once() {
+			pods[pod] = append(pods[pod], u)
+		}
+	}
+	for _, members := range pods {
+		slices.SortStableFunc(members, func(a, b *unit) int {
+			return cmp.Compare(a.ext.Container.Index, b.ext.Container.Index)
+		})
+		if i := slices.IndexFunc(members, (*unit).hasPrimary); i > 0 && members[i].ext.Container.Index == members[0].ext.Container.Index {
+			members[0], members[i] = members[i], members[0]
+		}
+		members[0].sidecars = members[1:]
+		for _, c := range members[1:] {
+			b.units[c.key] = members[0]
+		}
+	}
+	for _, key := range keys {
+		u := b.units[key]
+		if u.key != key {
+			continue
+		}
+		if s := u.ext.StatefulSet; s != nil {
+			groups[s.Name] = append(groups[s.Name], u)
+			if len(groups[s.Name]) > 1 {
 				continue
 			}
 		}
@@ -188,9 +211,7 @@ func (b *builder) plan() error {
 		names[u.name] = key
 	}
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
-		if err := b.mergeGroup(groups[name], names); err != nil {
-			return err
-		}
+		b.mergeGroup(groups[name])
 	}
 	for _, key := range keys {
 		u := b.units[key]
@@ -201,6 +222,14 @@ func (b *builder) plan() error {
 			return err
 		}
 		b.services[key] = serviceValues(u)
+		for _, c := range u.sidecars {
+			c.name = dns(c.key)
+			if other, ok := names[c.name]; ok {
+				return fmt.Errorf("services %s and %s both map to %s", other, c.key, c.name)
+			}
+			names[c.name] = c.key
+			b.services[c.key] = serviceValues(c)
+		}
 	}
 	for _, key := range keys {
 		u := b.units[key]
@@ -221,7 +250,7 @@ func (b *builder) plan() error {
 	return nil
 }
 
-func (b *builder) mergeGroup(group []*unit, names map[string]string) error {
+func (b *builder) mergeGroup(group []*unit) {
 	slices.SortStableFunc(group, func(a, c *unit) int { return a.ext.StatefulSet.Ordinal - c.ext.StatefulSet.Ordinal })
 	first := group[0]
 	s := first.ext.StatefulSet
@@ -236,15 +265,12 @@ func (b *builder) mergeGroup(group []*unit, names map[string]string) error {
 			count++
 		}
 		if ordinal == s.Ordinal && u != first {
-			u.name = dns(u.key)
-			if other, ok := names[u.name]; ok {
-				return fmt.Errorf("services %s and %s both map to %s", other, u.key, u.name)
-			}
-			names[u.name] = u.key
 			first.sidecars = append(first.sidecars, u)
-			b.services[u.key] = serviceValues(u)
 		}
 		b.units[u.key] = first
+		for _, c := range u.sidecars {
+			b.units[c.key] = first
+		}
 		// Each expanded pod depends on its own copy of the same init services.
 		prefix := fmt.Sprintf("%s-%d-init-", s.Name, ordinal)
 		for dep := range u.svc.DependsOn {
@@ -257,7 +283,7 @@ func (b *builder) mergeGroup(group []*unit, names map[string]string) error {
 		}
 	}
 	if s.Replicas == 0 && count == 1 && first.svc.GetScale() == 0 {
-		return nil
+		return
 	}
 	if count != s.Replicas {
 		b.warn(convert.WarningNotice, "StatefulSet %s: ignored replicas=%d, found %d distinct ordinals", s.Name, s.Replicas, count)
@@ -266,7 +292,6 @@ func (b *builder) mergeGroup(group []*unit, names map[string]string) error {
 		}
 	}
 	s.Replicas = count
-	return nil
 }
 
 func (b *builder) dependencies(root *unit) error {
