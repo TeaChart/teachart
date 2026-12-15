@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"github.com/compose-spec/compose-go/v2/cli"
-	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -110,10 +109,10 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 			}
 		}
 		// run compose config
-		client, err := compose.NewClient(nil, &compose_cmd.ProjectOptions{
-			ProjectName: "teachart-lint",
-			ConfigPaths: renderEngine.GetConfigPaths(files),
-		})
+		projectOptions := opts.GetProjectOptions()
+		projectOptions.ProjectName = "teachart-lint"
+		projectOptions.ConfigPaths = renderEngine.GetConfigPaths(files)
+		client, err := compose.NewClient(nil, projectOptions)
 		if err != nil {
 			return nil, errors.Wrap(err, "Create compose client error")
 		}

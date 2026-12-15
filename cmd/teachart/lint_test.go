@@ -53,6 +53,23 @@ func TestLintMixedCharts(t *testing.T) {
 	assert.Contains(t, out.String(), "2 chart(s) linted, 1 chart(s) failed")
 }
 
+func TestLintResolvesEnvFileFromProjectDir(t *testing.T) {
+	chart, project := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("name: demo\nversion: 0.1.0\n"), 0644))
+	const config = `services:
+  app:
+    image: busybox
+    env_file: ./app.env
+`
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "templates", "compose.yaml"), []byte(config), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "app.env"), []byte("LINT_SOURCE=from-project-dir\n"), 0644))
+
+	out, err := executeRoot(t, "lint", chart, "--project-directory", project)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "from-project-dir")
+}
+
 func TestLintUsesSystemTempDir(t *testing.T) {
 	chart, err := filepath.Abs("../../tests/data/chart")
 	require.NoError(t, err)
