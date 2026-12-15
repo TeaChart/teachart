@@ -47,6 +47,7 @@ func NewRootCmd(ctx context.Context, globalOptions *options.GlobalOptions) (*cob
 		NewInitCmd(ctx, globalOptions),
 		NewTemplateCmd(ctx, globalOptions),
 		NewConvertCmd(ctx, globalOptions),
+		NewShowCmd(ctx, globalOptions),
 		NewLintCmd(ctx, globalOptions),
 
 		NewRepoCmd(ctx, globalOptions),
