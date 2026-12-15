@@ -75,11 +75,11 @@ env: [{name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu}}}]`,
 	}
 }
 
-func TestEnvFromBeforeOriginalEnvironment(t *testing.T) {
+func TestInheritedLiteralsAndOriginalEnvironment(t *testing.T) {
 	const settings = `apiVersion: v1
 kind: ConfigMap
 metadata: {name: settings}
-data: {REGION: east, POD_NAME: ignored, STAGE: old}`
+data: {REGION: east, HOST: example, STAGE: old, TEXT: '$(HOST)', PRICE: '$$5 $$(HOST)'}`
 	const overrides = `apiVersion: v1
 kind: ConfigMap
 metadata: {name: overrides}
@@ -98,21 +98,37 @@ stringData: {ZONE: primary}`
     prefix: APP_
   env:
   - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
-  - {name: ADDRESS, value: '$(REGION)-$(POD_NAME)'}`
+  - {name: ADDRESS, value: '$(REGION)'}
+  - {name: ENDPOINT, value: '$(REGION)-$(POD_NAME)'}
+  - {name: REGION, value: west}
+  - {name: COPY, value: '$(TEXT) $(PRICE) $$(HOST)'}
+  - {name: REGION, value: '$(REGION)-final'}`
 	r := convertManifest(t, joinDocs(settings, overrides, secret, workloadManifest("apps/v1", "Deployment", "app", "replicas: 2", pod)))
 	project := reloadCompose(t, r)
 	for _, name := range []string{"app-0", "app-1"} {
 		svc := project.Services[name]
-		assert.Equal(t, "east-"+name, *svc.Environment["ADDRESS"])
+		assert.Equal(t, "east", *svc.Environment["ADDRESS"])
+		assert.Equal(t, "east-"+name, *svc.Environment["ENDPOINT"])
+		assert.Equal(t, "west-final", *svc.Environment["REGION"])
+		assert.Equal(t, "$(HOST)", *svc.Environment["TEXT"])
+		assert.Equal(t, "$(HOST) $$5 $$(HOST) $(HOST)", *svc.Environment["COPY"])
 		assert.Equal(t, "live", *svc.Environment["STAGE"])
 		ext := svc.Extensions[kubeKey].(map[string]any)
 		assert.Equal(t, parseYAML(t, `ports: []
-env:
+envFrom:
+- {name: HOST, value: example}
+- {name: PRICE, value: '$$5 $$(HOST)'}
 - {name: REGION, value: east}
 - {name: STAGE, value: live}
+- {name: TEXT, value: '$(HOST)'}
 - {name: APP_ZONE, value: primary}
+env:
 - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
-- {name: ADDRESS, value: '$(REGION)-$(POD_NAME)'}`), ext["container"])
+- {name: ADDRESS, value: '$(REGION)'}
+- {name: ENDPOINT, value: '$(REGION)-$(POD_NAME)'}
+- {name: REGION, value: west}
+- {name: COPY, value: '$(TEXT) $(PRICE) $$(HOST)'}
+- {name: REGION, value: '$(REGION)-final'}`), ext["container"])
 	}
 }
 

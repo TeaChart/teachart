@@ -131,24 +131,17 @@ func containerMetadata(ctr corev1.Container, raw map[string]any, inherited []cor
 	if !preserveExpressions(ctr) {
 		return m
 	}
-	for _, key := range []string{"command", "args"} {
+	for _, key := range []string{"env", "command", "args"} {
 		if list, ok := raw[key].([]any); ok {
 			m[key] = list
 		}
 	}
-	explicit := map[string]bool{}
-	for _, v := range ctr.Env {
-		explicit[v.Name] = true
-	}
-	original, present := raw["env"].([]any)
-	env := make([]any, 0, len(inherited)+len(original))
-	for _, v := range inherited {
-		if !explicit[v.Name] {
-			env = append(env, map[string]any{"name": v.Name, "value": v.Value})
+	if len(ctr.EnvFrom) > 0 {
+		envFrom := make([]any, 0, len(inherited))
+		for _, v := range inherited {
+			envFrom = append(envFrom, map[string]any{"name": v.Name, "value": v.Value})
 		}
-	}
-	if present || len(env) > 0 {
-		m["env"] = append(env, original...)
+		m["envFrom"] = envFrom
 	}
 	return m
 }
