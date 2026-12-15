@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
@@ -37,6 +38,13 @@ func (c *Client) Init(url string) error {
 }
 
 func (c *Client) ValidateChart() error {
+	entries, err := os.ReadDir(c.path)
+	if err != nil {
+		return fmt.Errorf("%w: Chart.yaml: %w", ErrNotChart, err)
+	}
+	if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return entry.Name() == "Chart.yaml" }) {
+		return fmt.Errorf("%w: Chart.yaml not found", ErrNotChart)
+	}
 	data, err := os.ReadFile(filepath.Join(c.path, "Chart.yaml"))
 	if err != nil {
 		return fmt.Errorf("%w: Chart.yaml: %w", ErrNotChart, err)

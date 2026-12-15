@@ -291,6 +291,17 @@ func TestRepoNestedTags(t *testing.T) {
 	require.ErrorContains(t, f.checkout("demo", "blob", ""), "does not point to a commit")
 }
 
+func TestRepoRejectsLowercaseChartFilename(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "chart.yaml"), []byte("name: demo"), 0644))
+	f.git("add", "chart.yaml")
+	f.commit("")
+	_, err := f.run("add", "demo", f.url)
+	require.ErrorIs(t, err, repo.ErrNotChart)
+	require.ErrorContains(t, err, "Chart.yaml")
+	require.NoDirExists(t, filepath.Join(f.global.GetRepoRootDir(), "demo"))
+}
+
 func TestRepoRollback(t *testing.T) {
 	f := newRepoFixture(t, "master")
 	f.commit("")
