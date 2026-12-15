@@ -137,7 +137,6 @@ func serviceValues(u *unit) object {
 			env[k] = *v
 		}
 	}
-	maps.Copy(env, u.ext.Environment)
 	for _, e := range u.ext.Container.Env {
 		name := e["name"].(string)
 		if dynamicEnv(e) {
@@ -146,6 +145,7 @@ func serviceValues(u *unit) object {
 			env[name], _ = e["value"].(string)
 		}
 	}
+	maps.Copy(env, u.ext.Environment)
 	replicas := svc.GetScale()
 	if s := u.ext.StatefulSet; s != nil {
 		replicas = s.Replicas
@@ -249,15 +249,15 @@ func (b *builder) environment(u *unit) string {
 	for _, e := range u.ext.Container.Env {
 		name := e["name"].(string)
 		fmt.Fprintf(&keys, " %q", name)
-		if dynamicEnv(e) {
-			entries.WriteString(indent(2, b.yaml([]object{e})))
-			continue
-		}
 		fmt.Fprintf(&entries, `  {{- if hasKey $v.env %q }}
   - name: {{ %q | quote }}
     value: {{ index $v.env %q | quote }}
-  {{- end }}
 `, name, name, name)
+		if dynamicEnv(e) {
+			entries.WriteString("  {{- else }}\n")
+			entries.WriteString(indent(2, b.yaml([]object{e})))
+		}
+		entries.WriteString("  {{- end }}\n")
 	}
 	return fmt.Sprintf(`{{- if or $v.env %t }}
 env:
@@ -287,12 +287,12 @@ func (b *builder) container(u *unit) {
 	if sec := b.security(u); len(sec) > 0 {
 		c["securityContext"] = sec
 	}
-	if u.ext.Container.Ports != nil {
-		c["ports"] = u.ext.Container.Ports
-	} else if len(u.ports) > 0 {
-		c["ports"] = u.ports
-	}
 	if u.used == 0 {
+		if len(u.ext.Container.Ports) > 0 {
+			c["ports"] = u.ext.Container.Ports
+		} else if u.ext.Container.Ports == nil && len(u.ports) > 0 {
+			c["ports"] = u.ports
+		}
 		b.probes(u, c)
 	}
 	b.Files[u.file()] += fmt.Sprintf(`{{ define "teachart.container.%s" -}}

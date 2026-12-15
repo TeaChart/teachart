@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -115,6 +116,37 @@ func (u *unit) containerPort(p xkube.Port) {
 	u.ports = append(u.ports, port)
 }
 
+func (u *unit) ownsTarget(p xkube.Port) bool {
+	name, named := p.TargetPort.(string)
+	number := int64(p.Port)
+	if target, ok := p.TargetPort.(int64); ok {
+		number = target
+	}
+	protocol := cmp.Or(p.Protocol, "TCP")
+	for _, port := range u.ext.Container.Ports {
+		if protocol != cmp.Or(string(port.Protocol), "TCP") {
+			continue
+		}
+		if named && port.Name == name || !named && int64(port.ContainerPort) == number {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *unit) serves(ports []xkube.Port) bool {
+	// Older projects omit port metadata. An explicit empty list rules out this container.
+	if len(ports) == 0 || u.ext.Container.Ports == nil || slices.ContainsFunc(ports, u.ownsTarget) {
+		return true
+	}
+	for _, sidecar := range u.sidecars {
+		if slices.ContainsFunc(ports, sidecar.ownsTarget) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *builder) addServices() error {
 	manifestServices := map[string]bool{}
 	for _, m := range b.top.Manifests {
@@ -180,14 +212,21 @@ func (b *builder) addServices() error {
 		if len(selected) > 0 {
 			label := "teachart.io/" + dns(s.Name)
 			selector[label] = "true"
+			var owner *unit
 			for _, u := range selected {
+				if !u.serves(s.Ports) {
+					continue
+				}
+				if owner == nil {
+					owner = u
+				}
 				u.labels[label] = "true"
 				for _, p := range s.Ports {
 					u.containerPort(p)
 				}
 			}
-			if !assigned[selected[0].key] {
-				key = selected[0].key
+			if owner != nil && !assigned[owner.key] {
+				key = owner.key
 			}
 		}
 		if assigned[key] {

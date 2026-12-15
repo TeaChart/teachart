@@ -189,6 +189,35 @@ func TestConvertCompose(t *testing.T) {
 	assert.FileExists(t, filepath.Join(lastLine(out), "compose.yaml"))
 }
 
+func TestConvertInitContainerPorts(t *testing.T) {
+	const compose = `services:
+  app:
+    image: example/app
+    depends_on: [setup]
+  setup:
+    image: example/setup
+    restart: 'no'
+    x-kubernetes:
+      container:
+        ports: [{name: unused, containerPort: 3456}]
+`
+	dir := t.TempDir()
+	input := filepath.Join(dir, "input.yaml")
+	output := filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(input, []byte(compose), 0600))
+	args := []string{"convert", input, "-p", "demo", "-o", output}
+	_, _, err := runTeachart(t, append(args, "--strict")...)
+	require.ErrorContains(t, err, "setup: skipped ports on initContainer")
+	require.NoDirExists(t, output)
+	_, warnings, err := runTeachart(t, args...)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(warnings, "setup: skipped ports on initContainer"))
+	manifest, _, err := runTeachart(t, "template", output, "-p", "demo", "--show-manifests")
+	require.NoError(t, err)
+	require.Contains(t, manifest, "initContainers:")
+	require.NotContains(t, manifest, "ports:")
+}
+
 func TestConvertStrictNestedFields(t *testing.T) {
 	const compose = `services:
   app:

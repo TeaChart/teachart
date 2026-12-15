@@ -214,7 +214,7 @@ func (b *builder) plan() error {
 		if u.used > 1 {
 			b.warn(convert.WarningNotice, "%s runs as an initContainer in %d pods and will execute multiple times", key, u.used)
 		}
-		if len(u.svc.Ports)+len(u.svc.Expose)+len(u.ext.Ports) > 0 {
+		if len(u.svc.Ports)+len(u.svc.Expose)+len(u.ext.Ports)+len(u.ext.Container.Ports) > 0 {
 			b.warn(convert.WarningSkip, "%s: skipped ports on initContainer", key)
 		}
 	}

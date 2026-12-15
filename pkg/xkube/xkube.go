@@ -42,7 +42,7 @@ type Container struct {
 	Env     []map[string]any       `json:"env,omitempty"`
 	Command []string               `json:"command,omitempty"`
 	Args    []string               `json:"args,omitempty"`
-	Ports   []corev1.ContainerPort `json:"ports,omitempty"`
+	Ports   []corev1.ContainerPort `json:"ports,omitzero"`
 }
 
 type Workload struct {

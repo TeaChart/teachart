@@ -6,7 +6,16 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
+
+func TestContainerPortPresence(t *testing.T) {
+	for _, ports := range [][]corev1.ContainerPort{nil, {}} {
+		w, err := DecodeService("web", map[string]any{Key: Workload{Container: Container{Ports: ports}}})
+		require.NoError(t, err)
+		require.Equal(t, ports, w.Container.Ports)
+	}
+}
 
 func TestStrictService(t *testing.T) {
 	for field, raw := range map[string]any{

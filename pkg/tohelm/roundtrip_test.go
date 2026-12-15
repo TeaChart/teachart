@@ -15,11 +15,12 @@ import (
 	"github.com/yp05327/teachart/pkg/xkube"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 func produce(t *testing.T, manifest string) *types.Project {
 	t.Helper()
-	r, err := convert.Convert([]convert.Input{{Name: "ha.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns"})
+	r, err := convert.Convert([]convert.Input{{Name: "input.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns"})
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, r.Write(dir))
@@ -30,15 +31,86 @@ func produce(t *testing.T, manifest string) *types.Project {
 	return p
 }
 
-func haProject(t *testing.T) *types.Project {
+func produceFixture(t *testing.T, name string) *types.Project {
 	t.Helper()
-	data, err := os.ReadFile("testdata/ha.yaml")
+	data, err := os.ReadFile(filepath.Join("testdata", name))
 	require.NoError(t, err)
 	return produce(t, string(data))
 }
 
+func TestRoundTripSidecarSelectors(t *testing.T) {
+	p := produceFixture(t, "sidecar.yaml")
+	for _, declared := range []bool{false, true} {
+		sidecar := p.Services["web-busybox"]
+		ext := sidecar.Extensions[xkube.Key].(object)
+		if declared {
+			ext["container"] = object{"ports": []object{{"name": "metrics", "containerPort": 8080, "protocol": "UDP"}}}
+		}
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		docs := render(t, r)
+		web := decode[apps.Deployment](t, docs, "Deployment/web-nginx").Spec.Template
+		busy := decode[apps.Deployment](t, docs, "Deployment/web-busybox").Spec.Template
+		if declared {
+			require.Len(t, busy.Spec.Containers[0].Ports, 1)
+		} else {
+			require.Empty(t, busy.Spec.Containers[0].Ports)
+		}
+		for _, name := range []string{"named", "numeric"} {
+			svc := decode[core.Service](t, docs, "Service/"+name)
+			selector := labels.SelectorFromSet(svc.Spec.Selector)
+			require.True(t, selector.Matches(labels.Set(web.Labels)), name)
+			require.False(t, selector.Matches(labels.Set(busy.Labels)), name)
+		}
+	}
+}
+
+func TestRoundTripEnvFromAndOverrides(t *testing.T) {
+	p := produceFixture(t, "sidecar.yaml")
+	svc := p.Services["web-nginx"]
+	extra := "extra"
+	svc.Environment["ADDED"] = &extra
+	environment := func(overrides ...string) []core.EnvVar {
+		t.Helper()
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		web := decode[apps.Deployment](t, render(t, r, overrides...), "Deployment/web-nginx")
+		env := web.Spec.Template.Spec.Containers[0].Env
+		names := []string{}
+		for _, e := range env {
+			names = append(names, e.Name)
+		}
+		require.Equal(t, []string{"REGION", "POD_NAME", "ADDRESS", "NEXT", "ADDED"}, names)
+		return env
+	}
+	env := environment()
+	require.Equal(t, "metadata.name", env[1].ValueFrom.FieldRef.FieldPath)
+	require.Equal(t, "$(REGION)-$(POD_NAME)", env[2].Value)
+	resolved := map[string]string{}
+	for _, e := range env {
+		value := e.Value
+		if e.ValueFrom != nil {
+			value = "web-123"
+		}
+		for name, v := range resolved {
+			value = strings.ReplaceAll(value, "$("+name+")", v)
+		}
+		resolved[e.Name] = value
+	}
+	require.Equal(t, "east-web-123.svc", resolved["NEXT"])
+	env = environment("services.web-nginx.env.ADDRESS=changed")
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "changed"}, env[2])
+	svc.Extensions[xkube.Key].(object)["environment"] = object{"POD_NAME": "fixed", "ADDRESS": "custom"}
+	env = environment()
+	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "fixed"}, env[1])
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: "custom"}, env[2])
+	env = environment("services.web-nginx.env.POD_NAME=override", "services.web-nginx.env.ADDRESS=")
+	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "override"}, env[1])
+	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: ""}, env[2])
+}
+
 func TestRoundTripIdentity(t *testing.T) {
-	p := haProject(t)
+	p := produceFixture(t, "ha.yaml")
 	svc := p.Services["db-0"]
 	require.Equal(t, "db-0.svc", *svc.Environment["ADDRESS"])
 	require.Equal(t, "compose-ns", *svc.Environment["NS"])
@@ -86,7 +158,7 @@ func TestRoundTripIdentity(t *testing.T) {
 }
 
 func TestRoundTripUnmatchedService(t *testing.T) {
-	p := haProject(t)
+	p := produceFixture(t, "ha.yaml")
 	ext := p.Extensions[xkube.Key].(map[string]any)
 	for _, legacy := range []bool{false, true} {
 		if legacy {
@@ -103,7 +175,7 @@ func TestRoundTripUnmatchedService(t *testing.T) {
 }
 
 func TestRoundTripFileModes(t *testing.T) {
-	r, err := Convert(haProject(t), "")
+	r, err := Convert(produceFixture(t, "ha.yaml"), "")
 	require.NoError(t, err)
 	docs := render(t, r)
 	pod := decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec.Template.Spec
