@@ -420,12 +420,20 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
 | 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
 | 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
-| 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret `<workload>-<container>-inherited-env`，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
+| 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
 | 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None` |
 | 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
+
+为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
+哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
+teachart 会按需截短前缀，使 Secret 全名不超过 63 个字符，并去掉前缀末尾的连字符。
+
+Helm 渲染该 Pod 继承环境变量所用的 Secret 清单，并将清单列表编码为 JSON。
+Pod 模板的 `checksum/inherited-env` 注解保存这段 JSON 的 SHA-256 校验和。
+在 Helm 升级时修改继承值会改变校验和，触发工作负载更新，使新 Pod 读取新值。
 
 ### 使用 kind 测试
 

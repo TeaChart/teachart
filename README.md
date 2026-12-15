@@ -422,12 +422,21 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
 | Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
 | Same `container` | To preserve `$(VAR)` expressions or downward API references, teachart saves the original `command`, `args` and explicit `env` entries in declaration order, including duplicate names. It stores resolved `configMapKeyRef` and `secretKeyRef` values as literals. Overrides from `x-kubernetes.environment` or Helm values replace only the last definition of each name |
-| Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a generated Secret named `<workload>-<container>-inherited-env` and references it through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
+| Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
 | Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
 | Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None` |
 | Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
+
+To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
+The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
+To keep the Secret name within 63 characters, teachart shortens the prefix as needed, then trims any trailing hyphens.
+
+Helm renders the Secret manifests for the pod's inherited variables and encodes the list as JSON.
+The pod template's `checksum/inherited-env` annotation holds the SHA-256 checksum of that JSON.
+Changing an inherited value during a Helm upgrade changes the checksum,
+triggering a rollout so new pods pick up the value.
 
 ### Testing with kind
 
