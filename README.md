@@ -287,7 +287,7 @@ services:
   web:
     image: {{ .Values.image | quote }}
     volumes:
-      - "{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro"
+      - '{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro'
     command: ["/start.sh"]
     ports:
       - "127.0.0.1:8080:8080"
