@@ -8,7 +8,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -19,6 +21,57 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepoOwnerCleanup(t *testing.T) {
+	root := t.TempDir()
+	m := NewManager(root, "")
+	require.NoError(t, os.Mkdir(filepath.Join(root, "demo"), 0755))
+	exited := exec.Command("git", "version")
+	require.NoError(t, exited.Run())
+	dead := strconv.Itoa(exited.ProcessState.Pid())
+	for _, prefix := range []string{".tmp-demo-", ".old-.tmp-demo-"} {
+		for _, tc := range []struct {
+			suffix, marker string
+			age            time.Duration
+			keep           bool
+		}{
+			{"dead", dead, 0, false},
+			{"live", strconv.Itoa(os.Getpid()), 2 * time.Hour, true},
+			{"new", "", 0, true},
+			{"stale", "", 2 * time.Minute, false},
+			{"partial", "invalid", 0, true},
+			{"invalid", "invalid", 2 * time.Minute, false},
+		} {
+			path := filepath.Join(root, prefix+tc.suffix)
+			require.NoError(t, os.Mkdir(path, 0755))
+			if tc.marker != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(path, ownerFile), []byte(tc.marker), 0600))
+			}
+			stamp := time.Now().Add(-tc.age)
+			require.NoError(t, os.Chtimes(path, stamp, stamp))
+			_, err := m.Add(t.Context(), "demo", "file:///unused", AddOptions{})
+			require.ErrorIs(t, err, ErrRepoExists)
+			if tc.keep {
+				require.DirExists(t, path)
+			} else {
+				require.NoDirExists(t, path)
+			}
+		}
+	}
+}
+
+func TestRepoCaseDetection(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Repos")
+	require.NoError(t, os.Mkdir(root, 0755))
+	m := NewManager(root, "")
+	err := os.Mkdir(filepath.Join(parent, "rEPOS"), 0755)
+	if err != nil {
+		require.ErrorIs(t, err, os.ErrExist)
+	}
+	require.Equal(t, err != nil, m.caseInsensitive())
+	require.Equal(t, runtime.GOOS == "windows" || runtime.GOOS == "darwin", NewManager(filepath.Join(parent, "123"), "").caseInsensitive())
+}
 
 func TestRepoTempOwnership(t *testing.T) {
 	for _, prefix := range []string{".tmp-", ".old-.tmp-"} {
@@ -37,7 +90,8 @@ func TestRepoTempOwnership(t *testing.T) {
 }
 
 func TestRepoRemoveMixedCaseBackup(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "repos")
+	require.NoError(t, os.Mkdir(root, 0755))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "demo"), 0755))
 	backup := filepath.Join(root, ".old-.tmp-Demo-123")
 	require.NoError(t, os.Mkdir(backup, 0755))

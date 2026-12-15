@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -125,17 +128,21 @@ func (m *Manager) List() ([]*Client, error) {
 
 func (m *Manager) caseInsensitive() bool {
 	fallback := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
-	f, err := os.CreateTemp(m.rootDir, ".case-*")
+	dir, base := filepath.Split(filepath.Clean(m.rootDir))
+	swapped := strings.Map(func(r rune) rune {
+		if unicode.IsUpper(r) {
+			return unicode.ToLower(r)
+		}
+		return unicode.ToUpper(r)
+	}, base)
+	if swapped == base {
+		return fallback
+	}
+	info, err := os.Stat(m.rootDir)
 	if err != nil {
 		return fallback
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	info, err := f.Stat()
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return fallback
-	}
-	upper := strings.ToUpper(filepath.Base(f.Name()))
-	other, err := os.Stat(filepath.Join(m.rootDir, upper))
+	other, err := os.Stat(filepath.Join(dir, swapped))
 	if errors.Is(err, os.ErrNotExist) {
 		return false
 	}
@@ -143,6 +150,33 @@ func (m *Manager) caseInsensitive() bool {
 		return fallback
 	}
 	return os.SameFile(info, other)
+}
+
+const ownerFile = ".teachart-owner"
+
+func markOwner(path string) error {
+	return os.WriteFile(filepath.Join(path, ownerFile), []byte(strconv.Itoa(os.Getpid())), 0600)
+}
+
+func ownerRunning(path string) (running, marked bool) {
+	data, err := os.ReadFile(filepath.Join(path, ownerFile))
+	if err != nil {
+		return false, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return false, false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return errors.Is(err, os.ErrPermission), true
+	}
+	defer func() { _ = p.Release() }()
+	if runtime.GOOS == "windows" {
+		return true, true
+	}
+	err = p.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission), true
 }
 
 func matchRepoTemp(dir, name string, ignoreCase bool) (owned, backup bool) {
@@ -171,7 +205,7 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 		return false, err
 	}
 	ignoreCase := m.caseInsensitive()
-	cutoff := time.Now().Add(-time.Hour)
+	cutoff := time.Now().Add(-time.Minute)
 	var newest string
 	var newestTime time.Time
 	for _, entry := range entries {
@@ -187,19 +221,23 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 			return false, err
 		}
 		path := filepath.Join(m.rootDir, entry.Name())
+		running, marked := ownerRunning(path)
 		if backup && current == nil {
 			child, err := os.Lstat(filepath.Join(path, "repo"))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return false, err
 			}
 			if err == nil && child.IsDir() {
+				if running {
+					return false, fmt.Errorf("repo %q is being replaced", dest.Name())
+				}
 				if newest == "" || info.ModTime().After(newestTime) {
 					newest, newestTime = path, info.ModTime()
 				}
 				continue
 			}
 		}
-		if info.ModTime().Before(cutoff) {
+		if !running && (marked || info.ModTime().Before(cutoff)) {
 			if err := os.RemoveAll(path); err != nil {
 				return false, err
 			}
@@ -211,7 +249,7 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	if err := os.Rename(filepath.Join(newest, "repo"), dest.Path()); err != nil {
 		return false, err
 	}
-	_ = os.Remove(newest)
+	_ = os.RemoveAll(newest)
 	return true, nil
 }
 
@@ -235,11 +273,16 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 		return "", err
 	}
 	defer func() {
+		cleanupErr := os.RemoveAll(tmp)
 		if err != nil {
-			err = errors.Join(err, os.RemoveAll(tmp))
+			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	c := NewClient(tmp, NewClientOptions{RemoteName: m.remoteName})
+	if err := markOwner(tmp); err != nil {
+		return "", err
+	}
+	// Keep the owner marker outside the checkout so it cannot collide with chart files.
+	c := NewClient(filepath.Join(tmp, "repo"), NewClientOptions{RemoteName: m.remoteName})
 	if err := c.Init(url); err != nil {
 		return "", err
 	}
@@ -257,26 +300,28 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 		return "", err
 	}
 	if !exists {
-		return version, os.Rename(tmp, dest.Path())
+		return version, os.Rename(c.Path(), dest.Path())
 	}
 	return version, replaceRepo(tmp, dest.Path())
 }
 
 func replaceRepo(tmp, dest string) error {
-	// Renaming an old checkout preserves its mtime. A fresh parent protects the backup from concurrent cleanup.
 	backup := filepath.Join(filepath.Dir(tmp), ".old-"+filepath.Base(tmp))
 	if err := os.Mkdir(backup, 0700); err != nil {
 		return err
 	}
+	if err := markOwner(backup); err != nil {
+		return errors.Join(err, os.RemoveAll(backup))
+	}
 	old := filepath.Join(backup, "repo")
 	if err := os.Rename(dest, old); err != nil {
-		return errors.Join(err, os.Remove(backup))
+		return errors.Join(err, os.RemoveAll(backup))
 	}
-	if err := os.Rename(tmp, dest); err != nil {
+	if err := os.Rename(filepath.Join(tmp, "repo"), dest); err != nil {
 		if restoreErr := os.Rename(old, dest); restoreErr != nil {
 			return errors.Join(err, restoreErr)
 		}
-		return errors.Join(err, os.Remove(backup))
+		return errors.Join(err, os.RemoveAll(backup))
 	}
 	_ = os.RemoveAll(backup)
 	return nil

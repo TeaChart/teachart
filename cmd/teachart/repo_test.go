@@ -326,6 +326,8 @@ func TestRepoVersions(t *testing.T) {
 	f.commit("name: tip")
 	require.Contains(t, f.success("add", "demo", f.url), "checked out v2")
 	require.Equal(t, "name: two", f.chart("demo"))
+	require.ErrorContains(t, f.checkout("demo", "V1", ""), "V1")
+	require.Equal(t, "name: two", f.chart("demo"))
 	require.ErrorContains(t, f.checkout("demo", "", id[:7]), "full")
 	require.NoError(t, f.checkout("demo", "missing", id))
 	require.Equal(t, "name: middle", f.chart("demo"))

@@ -12,6 +12,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 )
 
@@ -71,8 +72,23 @@ func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, 
 	if err := ref.Validate(); err != nil {
 		return "", fmt.Errorf("invalid tag %q: %w", opts.Version, err)
 	}
-	_, err := c.gitRepo.Reference(ref, true)
-	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+	// Loose ref paths can match a different tag on case-insensitive filesystems.
+	tags, err := c.gitRepo.Tags()
+	if err != nil {
+		return "", err
+	}
+	found := false
+	err = tags.ForEach(func(tag *plumbing.Reference) error {
+		if tag.Name() == ref {
+			found = true
+			return storer.ErrStop
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
 		err = c.fetch(ctx, auth, opts.Debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
 		if err != nil {
 			return "", fmt.Errorf("fetch tag %q: %w", opts.Version, err)
