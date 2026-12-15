@@ -6,44 +6,48 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	helm_engine "helm.sh/helm/v3/pkg/engine"
 )
 
 type Helm struct {
-	engine *helm_engine.Engine
-	chart  *chart.Chart
+	engine          *helm_engine.Engine
+	chart           *chart.Chart
+	hasDependencies bool
 
 	teachart *values.TeaChart
 }
 
-func New(chartDir string, teachart *values.TeaChart, strict bool) (*Helm, error) {
-	chart, err := loader.Load(chartDir)
+func New(chartDir string, teachart *values.TeaChart, strict bool, deps helmchart.Dependencies) (*Helm, error) {
+	chart, err := deps.LoadTeaChart(chartDir)
 	if err != nil {
 		return nil, err
 	}
 	teachart.Metadata = chart.Metadata
 
-	// TODO support Dependencies
-
 	return &Helm{
 		engine: &helm_engine.Engine{
 			Strict: strict,
 		},
-		chart:    chart,
-		teachart: teachart,
+		chart:           chart,
+		hasDependencies: len(chart.Dependencies()) > 0,
+		teachart:        teachart,
 	}, nil
 }
 
 func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Values, error) {
+	if err := chartutil.ProcessDependenciesWithMerge(h.chart, userValues); err != nil {
+		return nil, err
+	}
 	top := map[string]interface{}{}
 	values, err := chartutil.CoalesceValues(h.chart, userValues)
 	if err != nil {
@@ -58,16 +62,56 @@ func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Val
 	return top, nil
 }
 
+func foldedPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		key := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			key = min(key, next)
+		}
+		return key
+	}, path)
+}
+
 func (h *Helm) save(files map[string]string) error {
+	type template struct {
+		source   string
+		chartDir string
+	}
+	outputs := make(map[string]template, len(files))
+	folded := make(map[string]template)
+	conflict := func(path, chartDir string) (template, bool) {
+		if other, ok := outputs[path]; ok || !h.hasDependencies {
+			return other, ok
+		}
+		other, ok := folded[foldedPath(path)]
+		return other, ok && other.chartDir != chartDir
+	}
 	for fileName, content := range files {
 		if len(content) == 0 {
 			continue
 		}
 
-		path := h.getSavePath(fileName)
+		chartDir, path := h.saveDestination(fileName)
 		if strings.EqualFold(path, release.Path(h.teachart.TempDir)) {
 			return fmt.Errorf("template %s conflicts with the release record", fileName)
 		}
+		if other, ok := conflict(path, chartDir); ok {
+			return fmt.Errorf("templates %q and %q both write to %q", other.source, fileName, path)
+		}
+		output := template{source: fileName, chartDir: chartDir}
+		outputs[path] = output
+		if h.hasDependencies {
+			folded[foldedPath(path)] = output
+		}
+	}
+	for path, output := range outputs {
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if other, ok := conflict(dir, output.chartDir); ok {
+				return fmt.Errorf("templates %q and %q require %q as both a file and a directory", other.source, output.source, dir)
+			}
+		}
+	}
+	for path, output := range outputs {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
@@ -75,7 +119,7 @@ func (h *Helm) save(files map[string]string) error {
 		if filepath.Ext(path) == ".sh" {
 			perm = 0755
 		}
-		if err := os.WriteFile(path, []byte(content), perm); err != nil {
+		if err := os.WriteFile(path, []byte(files[output.source]), perm); err != nil {
 			return err
 		}
 	}
@@ -84,20 +128,36 @@ func (h *Helm) save(files map[string]string) error {
 
 func (h *Helm) GetConfigPaths(files map[string]string) []string {
 	paths := make([]string, 0, len(files))
+	var children []string
+	prefix := h.chart.Name() + "/charts/"
 	for fileName, data := range files {
 		if len(data) == 0 {
 			continue
 		}
-		path := h.getSavePath(fileName)
+		_, path := h.saveDestination(fileName)
 		ext := filepath.Ext(path)
 		if ext == ".yaml" || ext == ".yml" {
-			paths = append(paths, path)
+			if strings.HasPrefix(fileName, prefix) {
+				children = append(children, path)
+			} else {
+				paths = append(paths, path)
+			}
 		}
 	}
-	return paths
+	if h.hasDependencies {
+		slices.Sort(paths)
+		slices.Sort(children)
+	}
+	return append(paths, children...)
 }
 
-func (h *Helm) getSavePath(fileName string) string {
-	relPath := strings.TrimPrefix(fileName, path.Join(h.chart.Name(), "templates")+"/")
-	return filepath.Join(h.teachart.TempDir, relPath)
+func (h *Helm) saveDestination(fileName string) (chartDir, path string) {
+	rel := strings.TrimPrefix(fileName, h.chart.Name()+"/")
+	dir := h.teachart.TempDir
+	for strings.HasPrefix(rel, "charts/") {
+		name, rest, _ := strings.Cut(strings.TrimPrefix(rel, "charts/"), "/")
+		dir = filepath.Join(dir, "charts", name)
+		rel = rest
+	}
+	return dir, filepath.Join(dir, strings.TrimPrefix(rel, "templates/"))
 }

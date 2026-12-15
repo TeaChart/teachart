@@ -1,0 +1,12 @@
+name: parent
+version: 1.0.0
+dependencies:
+  - name: sub
+    repository: file://../sub
+    alias: primary
+    condition: primary.enabled
+    import-values: [data]
+  - name: sub
+    repository: file://../sub
+    alias: secondary
+    tags: [replicas]

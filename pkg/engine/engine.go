@@ -4,6 +4,7 @@ package engine
 
 import (
 	"github.com/yp05327/teachart/pkg/engine/helm"
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/values"
 	helm_values "helm.sh/helm/v3/pkg/cli/values"
 )
@@ -14,6 +15,6 @@ type RenderEngine interface {
 	GetConfigPaths(files map[string]string) []string
 }
 
-func NewRenderEngine(chartDir string, teachart *values.TeaChart, strict bool) (RenderEngine, error) {
-	return helm.New(chartDir, teachart, strict)
+func NewRenderEngine(chartDir string, teachart *values.TeaChart, strict bool, deps helmchart.Dependencies) (RenderEngine, error) {
+	return helm.New(chartDir, teachart, strict, deps)
 }

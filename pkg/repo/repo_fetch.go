@@ -31,15 +31,8 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(c.path, ".git", "refs")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err := c.validateTags(refs); err != nil {
 		return err
-	}
-	if caseInsensitive(dir, entries) {
-		if err := c.checkTagCollisions(refs); err != nil {
-			return err
-		}
 	}
 	main := config.RefSpec("+refs/heads/main:" + c.remoteMain().String())
 	const tags config.RefSpec = "+refs/tags/*:refs/tags/*"
@@ -54,6 +47,15 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 		return ErrNoVersion
 	}
 	return err
+}
+
+func (c *Client) validateTags(refs []*plumbing.Reference) error {
+	dir := filepath.Join(c.path, ".git", "refs")
+	entries, err := os.ReadDir(dir)
+	if err != nil || !caseInsensitive(dir, entries) {
+		return err
+	}
+	return c.checkTagCollisions(refs)
 }
 
 func (c *Client) checkTagCollisions(refs []*plumbing.Reference) error {
@@ -99,6 +101,31 @@ func (c *Client) advertisedRefs(ctx context.Context, auth transport.AuthMethod) 
 		return nil, err
 	}
 	return remote.ListContext(ctx, &git.ListOptions{Auth: auth})
+}
+
+func (c *Client) remoteLatestTag(ctx context.Context, auth transport.AuthMethod) (plumbing.ReferenceName, error) {
+	refs, err := c.advertisedRefs(ctx, auth)
+	if err != nil {
+		return "", err
+	}
+	if err := c.validateTags(refs); err != nil {
+		return "", err
+	}
+	var tags []*plumbing.Reference
+	for _, ref := range refs {
+		if ref.Name().IsTag() {
+			tags = append(tags, ref)
+		}
+	}
+	if len(tags) == 0 {
+		return "", git.ErrTagNotFound
+	}
+	if err := c.fetch(ctx, auth, false, "+refs/tags/*:refs/tags/*"); err != nil {
+		return "", err
+	}
+	// Cached tags can outlive their remote refs.
+	name, err := c.latestFrom(storer.NewReferenceSliceIter(tags), plumbing.ZeroHash)
+	return plumbing.NewTagReferenceName(name), err
 }
 
 func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, debug bool, ref plumbing.ReferenceName) error {

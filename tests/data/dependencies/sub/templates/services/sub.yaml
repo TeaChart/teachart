@@ -1,0 +1,5 @@
+services:
+  {{ .Values.service }}:
+    image: {{ .Values.image }}
+    environment:
+      ROOT: {{ .TeaChart.Name }}

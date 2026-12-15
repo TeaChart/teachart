@@ -17,9 +17,26 @@ import (
 
 const maxDependencyDepth = 10
 
+type GitFetcher func(remote, version string) (string, error)
+
+type Dependencies struct {
+	Source   Source
+	FetchGit GitFetcher
+	teachart bool
+}
+
 // Load loads a chart and attaches declared dependencies that are missing from charts/,
 // like `helm dependency build` but in memory: nothing is written next to the chart.
 func Load(chartPath string, s Source) (*chart.Chart, error) {
+	return Dependencies{Source: s}.load(chartPath)
+}
+
+func (d Dependencies) LoadTeaChart(chartPath string) (*chart.Chart, error) {
+	d.teachart = true
+	return d.load(chartPath)
+}
+
+func (d Dependencies) load(chartPath string) (*chart.Chart, error) {
 	ch, err := loader.Load(chartPath)
 	if err != nil {
 		return nil, fmt.Errorf("cannot load chart %s: %w", chartPath, err)
@@ -29,40 +46,122 @@ func Load(chartPath string, s Source) (*chart.Chart, error) {
 	if info, err := os.Stat(chartPath); err == nil && info.IsDir() {
 		baseDir = chartPath
 	}
-	if err := attachMissingDependencies(ch, baseDir, s, 0); err != nil {
+	if err := d.attachMissingDependencies(ch, baseDir, 0); err != nil {
 		return nil, err
 	}
 	return ch, nil
 }
 
-func attachMissingDependencies(ch *chart.Chart, baseDir string, s Source, depth int) error {
+func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string, depth int) error {
 	if depth > maxDependencyDepth {
 		return fmt.Errorf("chart %q has dependencies nested deeper than %d levels", ch.Name(), maxDependencyDepth)
 	}
+	if d.teachart && depth > 0 {
+		if err := checkTeaChart(ch); err != nil {
+			return err
+		}
+	}
 
-	present := map[string]bool{}
+	var dirs map[*byte]string
+	if d.teachart && baseDir != "" && len(ch.Dependencies()) > 0 {
+		dirs = vendoredDirs(ch, baseDir)
+	}
+	present := map[string]*chart.Chart{}
 	for _, sub := range ch.Dependencies() {
-		present[sub.Name()] = true
+		present[sub.Name()] = sub
+		if d.teachart {
+			subDir := vendoredDir(sub, dirs)
+			if err := d.attachMissingDependencies(sub, subDir, depth+1); err != nil {
+				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
+			}
+		}
 	}
 
 	for _, dep := range ch.Metadata.Dependencies {
-		if present[dep.Name] {
+		sub := present[dep.Name]
+		if sub == nil {
+			var err error
+			sub, err = d.resolve(ch, dep, baseDir, depth)
+			if err != nil {
+				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
+			}
+			// Separate aliased checkouts can have the same chart version but different Git tags.
+			if d.teachart && dep.Alias != "" {
+				sub.Metadata.Name = dep.Alias
+				dep.Name = dep.Alias
+			}
+			ch.AddDependency(sub)
+		}
+		// Helm matches aliases by chart version, even for Git tags and vendored charts.
+		if d.teachart {
+			dep.Version = sub.Metadata.Version
+		}
+	}
+	return nil
+}
+
+func vendoredDir(ch *chart.Chart, dirs map[*byte]string) string {
+	for _, file := range ch.Raw {
+		if file.Name == "Chart.yaml" && len(file.Data) > 0 {
+			return dirs[&file.Data[0]]
+		}
+	}
+	return ""
+}
+
+func vendoredDirs(ch *chart.Chart, baseDir string) map[*byte]string {
+	// Helm shares each unpacked file's byte slice with its parent. Identical metadata can come from different directories.
+	dirs := make(map[*byte]string)
+	for _, file := range ch.Raw {
+		rel, ok := strings.CutPrefix(file.Name, "charts/")
+		if !ok {
 			continue
 		}
-		sub, subDir, err := fetchDependency(dep, lockedVersion(ch, dep), baseDir, s)
-		if err != nil {
-			return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
+		dir, name, _ := strings.Cut(rel, "/")
+		if name == "Chart.yaml" && len(file.Data) > 0 {
+			dirs[&file.Data[0]] = filepath.Join(baseDir, "charts", dir)
 		}
-		if err := attachMissingDependencies(sub, subDir, s, depth+1); err != nil {
-			return err
+	}
+	return dirs
+}
+
+func (d Dependencies) resolve(ch *chart.Chart, dep *chart.Dependency, baseDir string, depth int) (*chart.Chart, error) {
+	sub, dir, err := d.fetchDependency(dep, lockedVersion(ch, dep), baseDir)
+	if err != nil {
+		return nil, err
+	}
+	if d.teachart && sub.Name() != dep.Name {
+		return nil, fmt.Errorf("fetched chart name %q does not match declared name %q", sub.Name(), dep.Name)
+	}
+	return sub, d.attachMissingDependencies(sub, dir, depth+1)
+}
+
+func checkTeaChart(sub *chart.Chart) error {
+	var metadata *chart.File
+	for _, file := range sub.Raw {
+		if file.Name != "Chart.yaml" {
+			continue
 		}
-		ch.AddDependency(sub)
+		if metadata != nil {
+			return fmt.Errorf("duplicate Chart.yaml entries in chart %q", sub.Name())
+		}
+		metadata = file
+	}
+	if metadata == nil {
+		return fmt.Errorf("missing Chart.yaml in chart %q", sub.Name())
+	}
+	kind, err := chartType(metadata.Data)
+	if err != nil {
+		return err
+	}
+	if kind == TypeHelm {
+		return fmt.Errorf("%q is a standard Helm chart, teachart charts can only depend on teachart charts", sub.Name())
 	}
 	return nil
 }
 
 func lockedVersion(ch *chart.Chart, dep *chart.Dependency) string {
-	if ch.Lock == nil {
+	if ch.Lock == nil || strings.HasPrefix(strings.TrimSpace(dep.Repository), "git+") {
 		return dep.Version
 	}
 	for _, locked := range ch.Lock.Dependencies {
@@ -91,12 +190,27 @@ func satisfies(constraint, version string) bool {
 	return c.Check(v)
 }
 
-func fetchDependency(dep *chart.Dependency, version, baseDir string, s Source) (*chart.Chart, string, error) {
+func (d Dependencies) fetchDependency(dep *chart.Dependency, version, baseDir string) (*chart.Chart, string, error) {
 	repository := strings.TrimSpace(dep.Repository)
+	s := d.Source
+	scheme, _, hasScheme := strings.Cut(repository, "://")
+	if d.teachart && hasScheme && (scheme == "http" || scheme == "https" || scheme == "oci") {
+		u, err := url.Parse(repository)
+		if err != nil || u.User != nil {
+			return nil, "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
+		}
+	}
 
 	switch {
 	case repository == "":
 		return nil, "", fmt.Errorf("not found in charts/ and no repository is declared")
+	case d.FetchGit != nil && hasScheme && (scheme == "git+https" || scheme == "git+ssh" || scheme == "git+file"):
+		dir, err := d.FetchGit(strings.TrimPrefix(repository, "git+"), version)
+		if err != nil {
+			return nil, "", err
+		}
+		sub, err := loader.Load(dir)
+		return sub, dir, err
 	case strings.HasPrefix(repository, "file://"):
 		if baseDir == "" {
 			return nil, "", fmt.Errorf("local dependency %q cannot be resolved without a chart directory", repository)
@@ -119,6 +233,9 @@ func fetchDependency(dep *chart.Dependency, version, baseDir string, s Source) (
 			return locateFromRepo(repository, dep.Name, version, username, password)
 		})
 	default:
+		if d.teachart {
+			return nil, "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", scheme)
+		}
 		return nil, "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
 	}
 }

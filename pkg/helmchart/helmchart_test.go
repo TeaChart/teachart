@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/cli/values"
@@ -90,7 +91,7 @@ func TestDetectType(t *testing.T) {
 	}
 }
 
-func writeArchive(t *testing.T, path string, files map[string]string) {
+func writeArchive(t *testing.T, path string, groups ...map[string]string) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -99,13 +100,15 @@ func writeArchive(t *testing.T, path string, files map[string]string) {
 	defer func() { _ = file.Close() }()
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
-	for name, content := range files {
-		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}
-		if err := tw.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tw.Write([]byte(content)); err != nil {
-			t.Fatal(err)
+	for _, files := range groups {
+		for name, content := range files {
+			header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}
+			if err := tw.WriteHeader(header); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -249,6 +252,152 @@ func TestLoadAttachesFileDependencyWithoutWriting(t *testing.T) {
 	if len(rendered.Manifests) != 1 || rendered.Manifests[0].Name != "parent/charts/child/templates/configmap.yaml" {
 		t.Errorf("unexpected manifests: %+v", rendered.Manifests)
 	}
+}
+
+func TestTeaChartVendoredDependencies(t *testing.T) {
+	const sub = "name: sub\nversion: 1.0.0\ndependencies:\n  - name: leaf\n    repository: file://leaf\n"
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml":                      "name: parent\nversion: 1.0.0\ndependencies:\n  - name: sub\n    version: 9.0.0\n    repository: file://missing\n  - name: packed\n",
+		"charts/sub-v1/Chart.yaml":        sub,
+		"charts/sub-v1/leaf/Chart.yaml":   "name: leaf\nversion: 1.0.0\n",
+		"charts/sub-copy/Chart.yaml":      sub,
+		"charts/sub-copy/leaf/Chart.yaml": "name: leaf\nversion: 2.0.0\n",
+	})
+	writeArchive(t, filepath.Join(dir, "charts/packed.tgz"), map[string]string{
+		"packed/Chart.yaml": "name: packed\nversion: 1.0.0\n",
+	})
+	ch, err := (Dependencies{}).LoadTeaChart(dir)
+	require.NoError(t, err)
+	require.Len(t, ch.Dependencies(), 3)
+	var versions []string
+	for _, sub := range ch.Dependencies() {
+		if sub.Name() == "sub" {
+			require.Len(t, sub.Dependencies(), 1)
+			require.Equal(t, "leaf", sub.Dependencies()[0].Name())
+			versions = append(versions, sub.Dependencies()[0].Metadata.Version)
+		}
+	}
+	require.ElementsMatch(t, []string{"1.0.0", "2.0.0"}, versions)
+}
+
+func TestTeaChartRejectsVendoredHelmCharts(t *testing.T) {
+	const parent = "name: parent\nversion: 1.0.0\n"
+	const child = "apiVersion: v1\nname: cache\nversion: 1.0.0\n"
+	for _, tc := range []struct {
+		name    string
+		nested  bool
+		archive bool
+	}{
+		{"directory", false, false},
+		{"archive", false, true},
+		{"nested directory", true, false},
+		{"nested archive", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newChartDir(t, map[string]string{"Chart.yaml": parent})
+			vendor := filepath.Join(dir, "charts")
+			owner := "parent"
+			if tc.nested {
+				owner = "middle"
+				writeFiles(t, vendor, map[string]string{"middle/Chart.yaml": "name: middle\nversion: 1.0.0\n"})
+				vendor = filepath.Join(vendor, "middle", "charts")
+			}
+			files := map[string]string{"cache/Chart.yaml": child}
+			if tc.archive {
+				require.NoError(t, os.MkdirAll(vendor, 0755))
+				writeArchive(t, filepath.Join(vendor, "cache.tgz"), files)
+			} else {
+				writeFiles(t, vendor, files)
+			}
+			_, err := (Dependencies{}).LoadTeaChart(dir)
+			require.ErrorContains(t, err, fmt.Sprintf(`cannot resolve dependency "cache" of chart %q`, owner))
+			require.ErrorContains(t, err, "teachart charts can only depend on teachart charts")
+		})
+	}
+}
+
+func TestTeaChartRejectsDuplicateDependencyMetadata(t *testing.T) {
+	dir := newChartDir(t, map[string]string{"Chart.yaml": "name: parent\nversion: 1.0.0\n"})
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "charts"), 0755))
+	const child = "name: cache\nversion: 1.0.0\n"
+	writeArchive(t, filepath.Join(dir, "charts/cache.tgz"),
+		map[string]string{"cache/Chart.yaml": child},
+		map[string]string{"cache/Chart.yaml": "apiVersion: v2\n" + child},
+	)
+	_, err := (Dependencies{}).LoadTeaChart(dir)
+	require.ErrorContains(t, err, `cannot resolve dependency "cache" of chart "parent"`)
+	require.ErrorContains(t, err, "duplicate Chart.yaml")
+}
+
+func TestTeaChartRejectsMismatchedDependencyName(t *testing.T) {
+	for _, alias := range []string{"", "replica"} {
+		dir := newChartDir(t, map[string]string{
+			"Chart.yaml":       "name: parent\nversion: 1.0.0\ndependencies:\n  - name: cache\n    repository: file://child\n    condition: cache.enabled\n    alias: " + alias + "\n",
+			"values.yaml":      "cache:\n  enabled: false\n",
+			"child/Chart.yaml": "name: unexpected\nversion: 1.0.0\n",
+		})
+		_, err := (Dependencies{}).LoadTeaChart(dir)
+		require.ErrorContains(t, err, `cannot resolve dependency "cache" of chart "parent"`)
+		require.ErrorContains(t, err, `fetched chart name "unexpected"`)
+	}
+}
+
+func TestTeaChartDependencyCycle(t *testing.T) {
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml": "name: loop\nversion: 1.0.0\ndependencies:\n  - name: loop\n    repository: file://.\n",
+	})
+	_, err := (Dependencies{}).LoadTeaChart(dir)
+	require.ErrorContains(t, err, "nested deeper than 10 levels")
+}
+
+func TestGitDependencyIgnoresLock(t *testing.T) {
+	const dependency = "dependencies:\n  - name: child\n    repository: git+ssh://git@example.org/child\n"
+	const parent = "name: parent\nversion: 1.0.0\n"
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml": parent + dependency,
+		"Chart.lock": dependency + "    version: 1.0.0\n",
+	})
+	deps := Dependencies{FetchGit: func(remote, version string) (string, error) {
+		require.Equal(t, "ssh://git@example.org/child", remote)
+		require.Empty(t, version)
+		return newChartDir(t, map[string]string{"Chart.yaml": "name: child\nversion: 2.0.0\n"}), nil
+	}}
+	ch, err := deps.LoadTeaChart(dir)
+	require.NoError(t, err)
+	require.Len(t, ch.Dependencies(), 1)
+	writeFiles(t, dir, map[string]string{"Chart.yaml": "apiVersion: v2\n" + parent + dependency})
+	_, err = Load(dir, Source{})
+	require.ErrorContains(t, err, "is not supported")
+}
+
+func TestTeaChartRepositoryDependency(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HELM_REPOSITORY_CACHE", cache)
+	t.Setenv("HELM_REPOSITORY_CONFIG", filepath.Join(cache, "repositories.yaml"))
+	archive := filepath.Join(t.TempDir(), "child.tgz")
+	writeArchive(t, archive, map[string]string{"child/Chart.yaml": "name: child\nversion: 1.0.0\n"})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/index.yaml" {
+			_, _ = fmt.Fprint(w, "apiVersion: v1\nentries:\n  child:\n    - {name: child, version: 1.0.0, apiVersion: v1, urls: [child.tgz]}\n")
+			return
+		}
+		http.ServeFile(w, r, archive)
+	}))
+	defer server.Close()
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml": "name: parent\nversion: 1.0.0\ndependencies:\n  - name: child\n    version: '>=0.1.0'\n    repository: " + server.URL + "\n",
+	})
+	deps := Dependencies{Source: Source{RepoURL: server.URL, Username: "test", Password: "dummy"}}
+	ch, err := deps.LoadTeaChart(dir)
+	require.NoError(t, err)
+	require.Len(t, ch.Dependencies(), 1)
+	deps.Source.RepoURL = "https://example.org"
+	_, err = deps.LoadTeaChart(dir)
+	require.ErrorContains(t, err, "401")
 }
 
 func TestLoadReportsMissingDependency(t *testing.T) {

@@ -9,9 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
-	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"helm.sh/helm/v3/pkg/cli/values"
@@ -61,9 +59,9 @@ func NewTemplateCmd(ctx context.Context, globalOptions *options.GlobalOptions) *
 }
 
 func runTemplate(cmd *cobra.Command, chart *resolvedChart, opts templateOptions) error {
-	renderEngine, err := engine.NewRenderEngine(chart.path, opts.GetTeaChart(), false)
+	renderEngine, err := chart.teaChartEngine(opts.GetTeaChart(), false)
 	if err != nil {
-		return errors.Wrap(err, "Create helm engine error")
+		return err
 	}
 	files, err := renderEngine.Render(opts.values, opts.save)
 	if err != nil && chart.forced {

@@ -1,0 +1,5 @@
+services:
+  parent:
+    image: busybox
+    environment:
+      PORT: {{ .Values.port | default 80 | quote }}

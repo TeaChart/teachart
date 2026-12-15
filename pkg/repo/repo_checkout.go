@@ -16,9 +16,10 @@ import (
 )
 
 type CheckOutOptions struct {
-	Version string
-	Commit  string
-	Debug   bool
+	Version       string
+	Commit        string
+	Debug         bool
+	RemoteTagOnly bool
 }
 
 func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) error {
@@ -121,6 +122,9 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 
 func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) (plumbing.ReferenceName, error) {
 	if opts.Version == "" || opts.Version == "latest" {
+		if opts.RemoteTagOnly {
+			return c.remoteLatestTag(ctx, auth)
+		}
 		ref, err := c.defaultVersion()
 		if errors.Is(err, plumbing.ErrReferenceNotFound) {
 			if err := c.Sync(ctx, auth); err != nil {
@@ -151,7 +155,7 @@ func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, 
 		}
 		return nil
 	})
-	if err != nil || found {
+	if err != nil || (found && !opts.RemoteTagOnly) {
 		return ref, err
 	}
 	if collision != "" {

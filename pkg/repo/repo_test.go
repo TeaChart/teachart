@@ -29,6 +29,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDependencyAuth(t *testing.T) {
+	auth := &http.BasicAuth{Username: "user"}
+	source := DependencySource{Origin: "https://git.example.org/org/parent", Auth: auth}
+	require.Same(t, auth, source.authFor("https://git.example.org/org/child"))
+	for _, remote := range []string{
+		"https://git.example.org.other.org/child",
+		"https://git.example.org:8443/child",
+		"ssh://git@git.example.org/org/child",
+		"file:///local/child",
+	} {
+		require.Nil(t, source.authFor(remote))
+	}
+	source.Origin = ""
+	require.Nil(t, source.authFor("https://git.example.org/org/child"))
+	_, err := source.Fetch(t.Context(), t.TempDir(), "https://user:test-secret@git.example.org/child", "v1")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "test-secret")
+}
+
 func TestRepoSSHAuthError(t *testing.T) {
 	for _, msg := range []string{
 		"ssh: unable to authenticate, attempted methods [none publickey]",

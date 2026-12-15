@@ -284,6 +284,23 @@ teachart init -n demo
 | `demo/templates/NOTES.txt` | 给用户的使用说明。安装成功后，TeaChart 会显示渲染后的内容。 |
 | `demo/templates/compose.yaml` | Compose 模板，使用 `.Values.image` 指定 `web` 服务的镜像。 |
 
+#### TeaChart 依赖
+
+在 `Chart.yaml` 中声明其他 TeaChart chart。TeaChart 优先使用 `charts/` 中的副本，缺少的依赖只在内存中补齐。
+
+```yaml
+dependencies:
+  - name: cache
+    repository: file://../cache
+    condition: cache.enabled
+  - name: worker
+    repository: git+https://example.org/team/worker.git
+    version: v1
+```
+
+`file://` 路径相对于声明依赖的 chart 目录。Helm 仓库（`http://`、`https://`）和 `oci://` 使用语义化版本约束。
+使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，省略或填写 `latest` 则使用最新标签。Git 依赖忽略 `Chart.lock`。
+
 #### 配置值和模板
 
 例如，要用 BusyBox 提供一个网页，请将 `demo/values.yaml` 中已有的 `image` 设置改为以下内容。
