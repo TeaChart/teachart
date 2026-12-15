@@ -32,6 +32,10 @@ func request(endpoint, user string, form url.Values) ([]byte, error) {
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
+	return doRequest(req)
+}
+
+func doRequest(req *http.Request) ([]byte, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -70,22 +74,48 @@ func (s sample) checkWeb(base, management string) error {
 		if err := health(management+"/health/ready", "status", "UP"); err != nil {
 			return err
 		}
-		body, err := request(base+"/realms/master/protocol/openid-connect/token", "", url.Values{
-			"client_id": {"admin-cli"}, "grant_type": {"password"},
-			"username": {"admin"}, "password": {fixturePassword},
-		})
-		if err != nil {
-			return err
-		}
-		var token struct {
-			Access string `json:"access_token"`
-		}
-		if json.Unmarshal(body, &token) != nil || token.Access == "" {
-			return fmt.Errorf("Keycloak did not issue an administrator token")
-		}
-		return nil
+		return keycloakAdmin(base)
 	}
 	return fmt.Errorf("no web check for %s", s.name)
+}
+
+func keycloakAdmin(base string) error {
+	body, err := request(base+"/realms/master/protocol/openid-connect/token", "", url.Values{
+		"client_id": {"admin-cli"}, "grant_type": {"password"},
+		"username": {"admin"}, "password": {fixturePassword},
+	})
+	if err != nil {
+		return err
+	}
+	var token struct {
+		Access string `json:"access_token"`
+	}
+	if json.Unmarshal(body, &token) != nil || token.Access == "" {
+		return fmt.Errorf("Keycloak did not issue an access token")
+	}
+	req, err := http.NewRequest(http.MethodGet, base+"/admin/realms/master", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token.Access)
+	body, err = doRequest(req)
+	if err != nil {
+		return err
+	}
+	var realm struct {
+		Name string `json:"realm"`
+	}
+	if json.Unmarshal(body, &realm) != nil || realm.Name != "master" {
+		return fmt.Errorf("Keycloak admin API did not return the master realm")
+	}
+	page, err := request(base+"/admin/master/console/", "", nil)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(page), `data-page-id="admin"`) {
+		return fmt.Errorf("missing Keycloak admin console markup")
+	}
+	return nil
 }
 
 func health(endpoint, key, want string) error {

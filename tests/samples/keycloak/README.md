@@ -6,4 +6,4 @@ Use `keycloakx` **7.4.0** from [codecentric](https://codecentric.github.io/helm-
 | --- | --- | --- |
 | [quay.io/keycloak/keycloak](https://quay.io/api/v1/repository/keycloak/keycloak/tag/?specificTag=26.8.3) | `26.8.3` | 2026-12-16 |
 
-The fixture uses `start-dev` with an embedded database, the root HTTP path and a temporary bootstrap administrator. Run `make test-e2e-samples SAMPLES=keycloak` after [setup](../). Both deployments must return `UP` from `/health/ready` on port 9000 and issue an access token for the master realm administrator through `admin-cli` on port 8080.
+The fixture uses `start-dev` with an embedded database, the root HTTP path and a temporary bootstrap administrator. Run `make test-e2e-samples SAMPLES=keycloak` after [setup](../). Both deployments must return `UP` from `/health/ready` on port 9000. On port 8080 the test obtains an `admin-cli` token, uses it to read the master realm at `/admin/realms/master` and checks the admin console markup at `/admin/master/console/`. Both GET requests must return HTTP 200.

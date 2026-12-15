@@ -148,7 +148,7 @@ func (r runtime) exec(id string, args ...string) (string, error) {
 	return command(r.dir, "docker", append([]string{"exec", id}, args...)...)
 }
 
-const replication = `export PGPASSWORD="$(cat "$POSTGRES_POSTGRES_PASSWORD_FILE")"
+const replication = `export PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:?missing PostgreSQL administrator password}"
 exec psql -XAtw -h 127.0.0.1 -U postgres -d postgres -c "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming' AND NOT pg_is_in_recovery()"`
 
 func (r runtime) checkHA(t *testing.T, web []string, survivorURL string) {
