@@ -92,9 +92,18 @@ teachart install REPO_NAME -f PATH_TO_VALUES_YAML
 teachart install REPO_NAME --set xxx.xxx.xxx=xxx
 ```
 
-インストールすると、作業ディレクトリの `.teachart` に Docker Compose の YAML ファイルが生成されます。
-アンインストール時に必要になるので、`.teachart` ディレクトリは削除しないでください。
-チャートをアンインストールするには、次のコマンドを実行します。
+生成された Docker Compose の YAML ファイルが入っている一時ディレクトリ（デフォルトは作業ディレクトリの `.teachart`）は削除しないでください。
+`install` が成功すると、インストール記録も `<一時ディレクトリ>/teachart-release.json`（デフォルトは `.teachart/teachart-release.json`、パーミッションは `0600`）に保存されます。
+記録にはチャート、バージョンまたはコミット、ユーザーが指定した values が含まれます。認証オプションで渡したリポジトリの認証情報は保存されません。
+
+`status` と `upgrade` はこの記録を参照します。次の例では、デプロイの状態を確認してから指定したバージョンにアップグレードします。
+
+``` bash
+teachart status
+teachart upgrade --version 1.2.3
+```
+
+すべてのサービスをアンインストールすると、インストール記録も削除されます。
 
 ``` bash
 teachart uninstall
@@ -117,6 +126,10 @@ teachart uninstall
 | `teachart repo list` | すべてのチャートリポジトリを一覧表示します。 |
 | `teachart repo remove NAME` | チャートリポジトリを削除します。 |
 | `teachart install REPO_NAME` | チャートをインストールします。 |
+| `teachart status` | 現在のプロジェクトのチャート、バージョン、各サービスの状態を表示します。 |
+| `teachart list` (`ls`) | このマシンで TeaChart がデプロイしたプロジェクトを一覧表示します。 |
+| `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。`-f`、`-n`、`--since`、`--until`、`-t`、`--no-color`、`--no-log-prefix` は `docker compose logs` と同じように使えます。 |
+| `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします。省略したオプションはインストール記録の設定を引き継ぎます。`--reset-values` で保存済みの values を破棄できます。`--remove-orphans` のデフォルトは `true` です。 |
 | `teachart uninstall` (`del`, `delete`, `un`) | デプロイしたアプリケーションをアンインストールします。 |
 | `teachart version` | バージョン情報を表示します。 |
 | `teachart help [command]` | 指定したコマンドのヘルプを表示します。 |
