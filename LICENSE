@@ -32,8 +32,8 @@ Excluded Party.
       the name of the Forgejo project, including Codeberg e.V.;
   (c) any fork or derivative project of Forgejo; and
   (d) any person or organization that intends to incorporate any part of the
-      Software into, or use any part of the Software for, any of the
-      parties or projects listed in (a) to (c).
+      Software into, or use any part of the Software for, the Forgejo
+      project or any fork or derivative project of Forgejo.
 
 This exclusion covers every part of the Software, including its source code,
 documentation, Helm chart templates, designs, and any work derived from
