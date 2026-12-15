@@ -112,6 +112,9 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		projectOptions := opts.GetProjectOptions()
 		projectOptions.ProjectName = "teachart-lint"
 		projectOptions.ConfigPaths = renderEngine.GetConfigPaths(files)
+		if len(projectOptions.ConfigPaths) == 0 {
+			return nil, errors.New("chart rendered no non-empty Compose files (.yaml or .yml)")
+		}
 		client, err := compose.NewClient(nil, projectOptions)
 		if err != nil {
 			return nil, errors.Wrap(err, "Create compose client error")
