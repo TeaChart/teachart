@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,6 +24,46 @@ func TestLint(t *testing.T) {
 	c.SetArgs(strings.Split("../../tests/data/chart -f ../../tests/data/values.yaml", " "))
 	assert.NoError(t, c.Execute())
 	assert.Contains(t, out.String(), "1 chart(s) linted, 0 chart(s) failed")
+}
+
+func TestLintDir(t *testing.T) {
+	data, err := filepath.Abs("../../tests/data")
+	require.NoError(t, err)
+	chart := filepath.Join(data, "chart")
+	values := filepath.Join(data, "values.yaml")
+	t.Chdir(t.TempDir())
+
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		paths  []string
+		failed int
+	}{
+		{"dir only", []string{"--dir", chart, "-f", values}, []string{chart}, 0},
+		{"append dir", []string{chart, "--dir", "missing", "-f", values}, []string{chart, "missing"}, 1},
+		{"missing dir", []string{"--dir", "missing"}, []string{"missing"}, 1},
+		{"duplicate", []string{chart, "--dir", chart, "-f", values}, []string{chart, chart}, 0},
+		{"empty dir", []string{"--dir", ""}, []string{"."}, 1},
+		{"no paths", nil, []string{"."}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _, err := runTeachart(t, append([]string{"lint"}, tc.args...)...)
+			if tc.failed > 0 {
+				require.ErrorContains(t, err, fmt.Sprintf("%d of %d", tc.failed, len(tc.paths)))
+			} else {
+				require.NoError(t, err)
+			}
+
+			var paths []string
+			for line := range strings.SplitSeq(out, "\n") {
+				if path, ok := strings.CutPrefix(line, "==> Linting "); ok {
+					paths = append(paths, path)
+				}
+			}
+			assert.Equal(t, tc.paths, paths)
+			assert.Equal(t, fmt.Sprintf("%d chart(s) linted, %d chart(s) failed", len(tc.paths), tc.failed), lastLine(out))
+		})
+	}
 }
 
 func TestLintMissingPath(t *testing.T) {
