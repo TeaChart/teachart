@@ -86,9 +86,12 @@ func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 			content: fmt.Sprintf(app.DefaultValuesFile, opts.Name),
 		},
 		{
-			// NOTES.txt
-			path:    filepath.Join(cdir, app.DefaultNotesFileName),
+			path:    filepath.Join(cdir, app.DefaultTemplatesDir, app.DefaultNotesFileName),
 			content: fmt.Sprintf(app.DefaultNotesFile, opts.Name),
+		},
+		{
+			path:    filepath.Join(cdir, app.DefaultTemplatesDir, app.DefaultComposeFileName),
+			content: app.DefaultComposeFile,
 		},
 	}
 
@@ -103,10 +106,6 @@ func runInit(ctx context.Context, cmd *cobra.Command, opts *initOptions) error {
 		if err := os.WriteFile(file.path, []byte(file.content), 0644); err != nil {
 			return err
 		}
-	}
-	// add the TemplatesDir
-	if err := os.MkdirAll(filepath.Join(cdir, app.DefaultTemplatesDir), 0755); err != nil {
-		return err
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s created\n", opts.Name)

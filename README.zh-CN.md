@@ -267,13 +267,13 @@ teachart init -n demo
 | 路径 | 用途 |
 | --- | --- |
 | `demo/Chart.yaml` | Chart 元数据。`init` 会设置名称和说明，并将 `version` 和 `appVersion` 都初始化为 `0.0.1`。省略 `apiVersion` 即可自动识别为 TeaChart chart。 |
-| `demo/values.yaml` | 模板的默认值。生成的文件中只有注释。 |
-| `demo/NOTES.txt` | 给用户的使用说明。将此文件移到 `templates/` 下，安装完成后就会显示。 |
-| `demo/templates/` | 存放 Compose 文件、脚本和其他模板的空目录。 |
+| `demo/values.yaml` | 模板的默认值。`image` 默认为 `nginx:alpine`。 |
+| `demo/templates/NOTES.txt` | 给用户的使用说明。安装成功后，TeaChart 会显示渲染后的内容。 |
+| `demo/templates/compose.yaml` | Compose 模板，使用 `.Values.image` 指定 `web` 服务的镜像。 |
 
 #### 配置值和模板
 
-例如，要用 BusyBox 提供一个网页，请在 `demo/values.yaml` 中加入以下一行。
+例如，要用 BusyBox 提供一个网页，请将 `demo/values.yaml` 中已有的 `image` 设置改为以下内容。
 
 ``` yaml
 image: busybox:1.37
@@ -299,12 +299,10 @@ TeaChart 使用 Helm 模板引擎。请用 `.TeaChart` 代替 `.Chart`。
 用 `.Values` 读取合并后的值，用 `.Files` 访问 chart 附带的其他文件，用 `.Template` 获取当前模板的名称和基础路径。
 渲染器还定义了 `.Release`、`.Capabilities` 和 `.Subcharts`。TeaChart 没有为 `.Release` 和 `.Capabilities` 赋值，对子 chart 的支持也不完整。
 
-在项目目录中创建脚本目录，并将说明文件移到 `templates/` 下。
-安装成功后，TeaChart 会显示渲染后的 `templates/NOTES.txt`。chart 根目录下的文件不在模板目录中。
+在项目目录中创建存放启动脚本的目录。
 
 ``` bash
 mkdir -p demo/templates/scripts
-mv demo/NOTES.txt demo/templates/NOTES.txt
 ```
 
 将启动脚本保存为 `demo/templates/scripts/start.sh`。
@@ -317,7 +315,8 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-在 `demo/templates/compose.yaml` 中，用 `printf` 将 `.TeaChart.TempDir` 拼入完整的卷挂载配置。
+按以下示例修改生成的 `demo/templates/compose.yaml`，挂载并运行脚本，同时映射端口 8080。
+用 `printf` 将 `.TeaChart.TempDir` 拼入完整的卷挂载配置。
 将结果传给 `quote`，这样 YAML 解析后就能保留路径中的反斜杠、双引号和单引号。
 
 ``` yaml
