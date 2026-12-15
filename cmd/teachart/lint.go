@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"github.com/compose-spec/compose-go/v2/cli"
-	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -95,7 +94,9 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 		logrus.Debugf("Temp directory created:%s", tempDir)
 
 		// render templates
-		renderEngine, err := engine.NewRenderEngine(chartDir, opts.GetTeaChart(), true)
+		teaChart := opts.GetTeaChart()
+		teaChart.TempDir = tempDir
+		renderEngine, err := engine.NewRenderEngine(chartDir, teaChart, true)
 		if err != nil {
 			return nil, errors.Wrap(err, "Create helm engine error")
 		}
@@ -113,10 +114,13 @@ func runLint(ctx context.Context, cmd *cobra.Command, opts lintOptions) error {
 			}
 		}
 		// run compose config
-		client, err := compose.NewClient(nil, &compose_cmd.ProjectOptions{
-			ProjectName: "teachart-lint",
-			ConfigPaths: renderEngine.GetConfigPaths(files),
-		})
+		projectOptions := opts.GetProjectOptions()
+		projectOptions.ProjectName = "teachart-lint"
+		projectOptions.ConfigPaths, err = renderedConfigPaths(renderEngine, files)
+		if err != nil {
+			return nil, err
+		}
+		client, err := compose.NewClient(nil, projectOptions)
 		if err != nil {
 			return nil, errors.Wrap(err, "Create compose client error")
 		}

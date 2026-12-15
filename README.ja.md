@@ -90,7 +90,6 @@ teachart uninstall
 
 | グローバルオプション | 説明 |
 | --- | --- |
-| `--compose-bin string` | Docker Compose の実行ファイルのパスです。デフォルトは `"docker"` です。 |
 | `-q, --quiet` | ログレベルを warn に設定します。 |
 | `--debug` | ログレベルを debug に設定し、--quiet/-q を無効にします。 |
 | `--log-level string` | ログレベルを設定します。デフォルトは "info" です。--debug または --quiet/-q を指定すると無視されます。 |
@@ -256,7 +255,7 @@ TeaChart は Helm のテンプレートエンジンを使います。`.Chart` �
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Helm の `chart.Metadata` を通して参照できる `Chart.yaml` のフィールド。 |
 | `.TeaChart.ProjectName` | Compose のプロジェクト名。デフォルトはプロジェクトディレクトリのパスの最後の要素です。 |
 | `.TeaChart.ProjectDir` | プロジェクトディレクトリ。デフォルトは現在の作業ディレクトリです。 |
-| `.TeaChart.TempDir` | プロジェクトディレクトリに `--temp-dir-name`（デフォルトは `.teachart`）を連結したパス。 |
+| `.TeaChart.TempDir` | プロジェクトディレクトリに `--temp-dir-name`（デフォルトは `.teachart`）を連結したパス。`lint` はシステムの一時ディレクトリを使用します。 |
 | `.TeaChart.IsRoot` | ルートチャートの場合は `true`。 |
 
 マージ後の値は `.Values`、チャートに同梱した追加ファイルは `.Files`、現在のテンプレートの名前とベースパスは `.Template` で参照できます。
@@ -300,7 +299,7 @@ TeaChart は空でないレンダリング結果を、`templates/` からの相�
 - レンダリング後に内容のある `.yaml` と `.yml` ファイルはすべて、設定ファイルとして Docker Compose に渡されます。
 - `.sh` ファイルはモード `0755`、その他のファイルは `0644` で作成します。
 - 共通のテンプレート定義には `_helpers.tpl` など、名前が `_` で始まるファイルを使います。これらの部分テンプレートは個別のファイルとして出力されません。
-- `--temp-dir-name` はデフォルトのままにしてください。変更すると `.TeaChart.TempDir` は変わりますが、TeaChart は引き続き `.teachart/` にファイルを書き込みます。
+- プロジェクト内の別のサブディレクトリに保存するには、`--temp-dir-name .gen` のように単一のディレクトリ名を指定します。アンインストール時にも同じ名前を指定してください。
 
 #### ローカルでチャートを試す
 

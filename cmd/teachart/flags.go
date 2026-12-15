@@ -34,9 +34,9 @@ func addChartFlags(f *pflag.FlagSet, c *options.ChartOptions) {
 }
 
 func addCreateFlags(f *pflag.FlagSet, c *createOptions) {
-	f.StringVar(&c.Pull, "pull", "policy", `Pull image before running ("always"|"missing"|"never")`)
+	f.StringVar(&c.Pull, "pull", "policy", `Image pull policy ("policy" keeps each service's pull_policy, "always", "missing", "never")`)
 	f.BoolVar(&c.removeOrphans, "remove-orphans", false, "Remove containers for services not defined in the Compose file.")
-	f.StringArrayVar(&c.scale, "scale", []string{}, "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present.")
+	f.StringArrayVar(&c.scale, "scale", nil, "Set `SERVICE=NUM` to override the replica count. Can be repeated.")
 	f.BoolVar(&c.forceRecreate, "force-recreate", false, "Recreate containers even if their configuration and image haven't changed.")
 	f.BoolVar(&c.noRecreate, "no-recreate", false, "If containers already exist, don't recreate them. Incompatible with --force-recreate.")
 	f.IntVarP(&c.timeout, "timeout", "t", 0, "Use this timeout in seconds for container shutdown when attached or when containers are already running.")
@@ -46,11 +46,7 @@ func addCreateFlags(f *pflag.FlagSet, c *createOptions) {
 }
 
 func addStartFlags(f *pflag.FlagSet, s *startOptions) {
-	f.BoolVar(&s.noColor, "no-color", false, "Produce monochrome output.")
-	f.BoolVar(&s.noPrefix, "no-log-prefix", false, "Don't print prefix in logs.")
 	f.BoolVar(&s.noStart, "no-start", false, "Don't start the services after creating them.")
-	f.BoolVar(&s.timestamp, "timestamps", false, "Show timestamps.")
-	f.BoolVar(&s.noDeps, "no-deps", false, "Don't start linked services.")
 	f.BoolVar(&s.wait, "wait", false, "Wait for services to be running|healthy. Implies detached mode.")
 	f.IntVar(&s.waitTimeout, "wait-timeout", 0, "Maximum duration to wait for the project to be running|healthy.")
 }

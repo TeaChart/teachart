@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/pkg/errors"
@@ -35,7 +37,6 @@ type installOptions struct {
 
 type createOptions struct {
 	Pull          string
-	pullChanged   bool
 	removeOrphans bool
 	ignoreOrphans bool
 	forceRecreate bool
@@ -46,14 +47,11 @@ type createOptions struct {
 	timeout       int
 	quietPull     bool
 	scale         []string
+	replicas      map[string]int
 }
 
 type startOptions struct {
 	noStart     bool
-	noDeps      bool
-	noColor     bool
-	noPrefix    bool
-	timestamp   bool
 	wait        bool
 	waitTimeout int
 }
@@ -106,7 +104,6 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 		Use:   "install REPO_NAME",
 		Short: "Install a chart",
 		PreRunE: compose_cmd.AdaptCmd(func(ctx context.Context, cmd *cobra.Command, args []string) error {
-			create.pullChanged = cmd.Flags().Changed("pull")
 			create.timeChanged = cmd.Flags().Changed("timeout")
 			return validateFlags(opts)
 		}),
@@ -119,18 +116,11 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 				return runInstallHelm(ctx, cmd, chart, opts)
 			}
 
-			// TODO: support apply services
-			services := []string{}
-
-			client, err := compose.NewClient(services, opts.GetProjectOptions())
-			if err != nil {
-				return errors.Wrap(err, "Create compose client error")
-			}
 			renderEngine, err := engine.NewRenderEngine(chart.path, opts.GetTeaChart(), false)
 			if err != nil {
 				return errors.Wrap(err, "Create helm engine error")
 			}
-			return runInstall(ctx, client, renderEngine, opts, chart.forced)
+			return runInstall(ctx, renderEngine, opts, chart.forced)
 		},
 	}
 	flags := cmd.Flags()
@@ -150,10 +140,56 @@ func validateFlags(opts *installOptions) error {
 	if opts.recreateDeps && opts.noRecreate {
 		return fmt.Errorf("--always-recreate-deps and --no-recreate are incompatible")
 	}
+	if opts.noStart && opts.wait {
+		return fmt.Errorf("--no-start and --wait cannot be used together")
+	}
+	switch opts.Pull {
+	case "policy", "always", "missing", "never":
+	default:
+		return fmt.Errorf("invalid value for --pull: %q (expected policy, always, missing, or never)", opts.Pull)
+	}
+	opts.replicas = make(map[string]int, len(opts.scale))
+	for _, value := range opts.scale {
+		name, count, ok := strings.Cut(value, "=")
+		if !ok || name == "" {
+			return fmt.Errorf("invalid --scale %q: expected SERVICE=NUM", value)
+		}
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --scale %q: NUM must be a non-negative integer", value)
+		}
+		opts.replicas[name] = n
+	}
 	return nil
 }
 
-func runInstall(ctx context.Context, client *compose.Client, renderEngine engine.RenderEngine, opts *installOptions, forcedType bool) error {
+func (c *createOptions) adjustProject(project *types.Project) error {
+	for name := range c.replicas {
+		if _, ok := project.Services[name]; !ok {
+			return fmt.Errorf("invalid --scale: unknown service %q", name)
+		}
+	}
+	for name, service := range project.Services {
+		if c.Pull != "policy" {
+			service.PullPolicy = c.Pull
+		}
+		if n, ok := c.replicas[name]; ok {
+			service.SetScale(n)
+		}
+		project.Services[name] = service
+	}
+	return nil
+}
+
+func renderedConfigPaths(renderEngine engine.RenderEngine, files map[string]string) ([]string, error) {
+	paths := renderEngine.GetConfigPaths(files)
+	if len(paths) == 0 {
+		return nil, errors.New("chart rendered no non-empty Compose files (.yaml or .yml)")
+	}
+	return paths, nil
+}
+
+func runInstall(ctx context.Context, renderEngine engine.RenderEngine, opts *installOptions, forcedType bool) error {
 	// render templates
 	files, err := renderEngine.Render(opts.values, true)
 	if err != nil {
@@ -169,8 +205,15 @@ func runInstall(ctx context.Context, client *compose.Client, renderEngine engine
 		}
 	}
 
-	// set config paths
-	client.ConfigPaths = renderEngine.GetConfigPaths(files)
+	projectOptions := opts.GetProjectOptions()
+	projectOptions.ConfigPaths, err = renderedConfigPaths(renderEngine, files)
+	if err != nil {
+		return err
+	}
+	client, err := compose.NewClient(nil, projectOptions)
+	if err != nil {
+		return errors.Wrap(err, "Create compose client error")
+	}
 
 	if err := composeUp(ctx, client, opts); err != nil {
 		return err
@@ -243,7 +286,12 @@ func composeUp(ctx context.Context, client *compose.Client, opts *installOptions
 		Wait:        opts.wait,
 		WaitTimeout: opts.GetWaitTimeOut(),
 	}
-	if err := client.Up(ctx, create, start); err != nil {
+	if err := client.Up(ctx, compose.UpOptions{
+		Create:        create,
+		Start:         start,
+		NoStart:       opts.noStart,
+		AdjustProject: opts.adjustProject,
+	}); err != nil {
 		return errors.Wrap(err, "Execute docker compose up error")
 	}
 	return nil

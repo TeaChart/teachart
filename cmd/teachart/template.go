@@ -25,7 +25,6 @@ type templateOptions struct {
 	showManifests bool
 	save          bool
 	values        values.Options
-	debug         bool
 }
 
 func NewTemplateCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
@@ -34,7 +33,6 @@ func NewTemplateCmd(ctx context.Context, globalOptions *options.GlobalOptions) *
 		ChartOptions:  &options.ChartOptions{},
 		helm:          &helmOptions{},
 		values:        values.Options{},
-		debug:         globalOptions.Debug,
 	}
 
 	cmd := &cobra.Command{
