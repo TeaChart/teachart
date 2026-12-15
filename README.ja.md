@@ -419,7 +419,8 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
-| 同じサービス | `container` は downward API 参照を含む Kubernetes の `env` を宣言順に保持し、`$(VAR)` 式を含む元の `command` と `args`、`containerPort`、`name`、`protocol` を持つ `ports` も保存。再変換で動的な式や名前付きポートを復元 |
+| `services.<name>.x-kubernetes.container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は Pod の最初の通常コンテナに対応する Compose サービスを示す。Service が数値で指定した転送先ポートをどのコンテナも宣言していない場合、teachart はこのサービスに転送する |
+| 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` リストを保存。`env` は同名の項目も含めて宣言順を維持する。`envFrom` は継承した値を解決し、名前とリテラル値の組として保存。再変換時には `env` より先にこれらの値を復元する。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定 |
 | トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |
