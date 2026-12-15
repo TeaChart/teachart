@@ -2,12 +2,50 @@
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-TeaChart is a tool for managing docker containers like Helm Chart.
-As usual, we use [docker compose](https://github.com/docker/compose) to manage our docker containers.
-But for some big systems which have lots of containers, we devote our energy in maintaining config files.
-Then TeaChart can help to do this.
-TeaChart uses [Helm Chart](https://github.com/helm/helm)'s render engine to generate config files automatically.
+TeaChart packages applications as reusable charts for [Docker Compose](https://github.com/docker/compose).
+
 This project is WIP. May have breaking changes in the future.
+
+## Why TeaChart?
+
+Kubernetes manifests describe resources in YAML. A [Helm](https://github.com/helm/helm) chart lets many teams generate those manifests for their own environments.
+TeaChart does for Docker Compose what Helm does for Kubernetes. A Compose file describes one deployment, and a chart packages the templates and defaults that generate it.
+
+- **Parameterization.** Compose supports `${VAR}`, `${VAR:-default}`, `profiles`, `include` and `extends`, but lacks general template logic. TeaChart uses Helm conditions, loops and reusable template helpers to switch entire services on or off and generate repeated configuration.
+- **Local settings.** Editing a copied Compose file makes upstream changes harder to merge. With TeaChart, the author maintains the templates and you can use `-f` to reuse your own `values.yaml` when reinstalling a compatible chart.
+- **Input validation.** Compose environment variables have no built-in schema for application settings. A chart lists defaults in `values.yaml` and can use `values.schema.json` to catch type errors before rendering.
+- **Supporting files.** Compose can mount configuration files and scripts. TeaChart renders those files, including initialization scripts, from the same values as the Compose file.
+- **Distribution and installation.** Compose starts services from a project you supply. With TeaChart, add a Git repository with `teachart repo add`, check the chart with `teachart lint`, preview it with `teachart template`, then run `teachart install` to start it and print any `NOTES.txt` instructions. Use `teachart uninstall` to remove the deployment.
+- **Helm charts.** Compose cannot read a Helm chart directly. Use `teachart convert` to generate a Compose project or `teachart install` to run it without a Kubernetes cluster.
+
+| Docker Compose | TeaChart |
+| --- | --- |
+| Variable substitution, profiles and file reuse | Conditions, loops and template helpers |
+| Local edits or override files | Shared templates and separate user values |
+| Environment variables | Documented defaults and optional schema validation |
+| Mount existing files | Render configuration and scripts together |
+| Start a supplied project | Fetch, check, preview, install and uninstall charts |
+| Compose project as input | Standard Helm charts also accepted |
+
+### Example: one Gitea chart, two databases
+
+With Compose, you might use an override file to switch databases. With the same `gitea` chart, choose between two `values.yaml` files.
+
+For a bundled PostgreSQL service, use this setting.
+
+```yaml
+postgresql:
+  enabled: true
+```
+
+For external PostgreSQL, use the database section of `gitea.config` to specify the database type, host (for example, `db.example.org:5432`), database name and credentials. The following setting only disables the bundled service.
+
+```yaml
+postgresql:
+  enabled: false
+```
+
+**When you don't need TeaChart.** If you run one or two services only on your own machine and don't plan to share the setup, plain Compose is simpler.
 
 ## Install
 

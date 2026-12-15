@@ -2,12 +2,50 @@
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md)
 
-TeaChart 是一个用类似 Helm Chart 的方式管理 Docker 容器的工具。
-我们通常用 [docker compose](https://github.com/docker/compose) 管理 Docker 容器。
-大型系统的容器数量多，维护配置文件往往要花费大量精力。
-TeaChart 可以减轻这项负担。
-它使用 [Helm Chart](https://github.com/helm/helm) 的渲染引擎自动生成配置文件。
+TeaChart 把应用打包成可在 [Docker Compose](https://github.com/docker/compose) 上复用的 chart。
+
 本项目仍在开发中，未来可能会有不兼容的变更。
+
+## 为什么需要 TeaChart？
+
+Kubernetes 用 YAML 清单描述资源。不同团队可以用同一个 [Helm](https://github.com/helm/helm) chart 生成适合各自环境的清单。
+TeaChart 之于 Docker Compose，就像 Helm 之于 Kubernetes。Compose 文件描述一次部署，chart 则把生成这份文件的模板和默认值打包在一起。
+
+- **参数化。** Compose 支持 `${VAR}`、`${VAR:-default}`、`profiles`、`include` 和 `extends`，但缺少通用的模板逻辑。TeaChart 利用 Helm 的条件、循环和可复用的辅助模板，按需启停整个服务或生成多份相似的配置。
+- **本地配置。** 直接修改复制来的 Compose 文件，日后就很难合并上游的改动。使用 TeaChart 时，作者维护模板，你在重新安装兼容的 chart 时可以用 `-f` 沿用自己的 `values.yaml`。
+- **输入校验。** Compose 的环境变量没有内置的应用配置校验规则。chart 在 `values.yaml` 中列出默认值，还可以用 `values.schema.json` 在渲染前检查类型错误。
+- **配套文件。** Compose 可以挂载配置文件和脚本。TeaChart 用同一组参数渲染 Compose 文件、应用配置和初始化脚本。
+- **分发与安装。** Compose 根据你提供的项目启动服务。使用 TeaChart 时，先用 `teachart repo add` 添加 Git 仓库，用 `teachart lint` 检查 chart，用 `teachart template` 预览，再运行 `teachart install` 启动服务并显示 `NOTES.txt` 中的说明（如有）。用 `teachart uninstall` 即可卸载。
+- **复用 Helm chart。** Compose 无法直接读取 Helm chart。用 `teachart convert` 可以生成 Compose 项目，也可以用 `teachart install` 直接运行，无需 Kubernetes 集群。
+
+| Docker Compose | TeaChart |
+| --- | --- |
+| 变量替换、profiles 和文件复用 | 条件、循环和辅助模板 |
+| 本地修改或使用覆盖文件 | 共享模板与用户配置分开维护 |
+| 环境变量 | 明确的默认值和可选的 schema 校验 |
+| 挂载已有文件 | 一起渲染配置文件和脚本 |
+| 启动已有项目 | 获取、检查、预览、安装和卸载 chart |
+| 以 Compose 项目作为输入 | 也支持标准 Helm chart |
+
+### 示例：一个 Gitea chart，两种数据库配置
+
+用 Compose 切换数据库时，可以另写一份覆盖文件。用同一个 `gitea` chart 时，只需在两份 `values.yaml` 之间选择。
+
+要使用内置 PostgreSQL 服务，请启用以下设置。
+
+```yaml
+postgresql:
+  enabled: true
+```
+
+要使用外部 PostgreSQL，请在 `gitea.config` 的数据库配置中填写数据库类型、主机地址（如 `db.example.org:5432`）、数据库名和登录凭据。以下设置只负责关闭内置服务。
+
+```yaml
+postgresql:
+  enabled: false
+```
+
+**什么时候不需要 TeaChart？** 如果只在自己的机器上跑一两个服务，也不打算把部署配置分享给别人，直接用 Compose 更简单。
 
 ## 安装
 
