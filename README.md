@@ -310,10 +310,17 @@ teachart lint ./mychart -p demo
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
 | Secret mounted as volume | compose `secrets`, decoded and written under `files/` with mode 0600, mounted at the original path |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | Named volume `<pvc name>` |
-| emptyDir | Named volume if shared, otherwise an anonymous volume or tmpfs for `medium: Memory` |
+| `emptyDir` | Named volume if shared with another container or the permissions helper. Otherwise an anonymous volume, or tmpfs for `medium: Memory` |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
+
+For pods with `emptyDir` mounts, teachart adds a one-shot Compose service if the pod sets `fsGroup` or any
+regular or init container has a nonzero `runAsUser` (including one inherited from the pod).
+The helper `<service>-volume-permissions` uses the first regular container's service name, with a numeric suffix
+if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` on the `emptyDir` mounts
+to emulate Kubernetes permissions. All containers in the pod wait for it to succeed.
+The helper carries `x-kubernetes.composeOnly: true`.
 
 #### Replicas and environment variables
 
@@ -386,7 +393,9 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`, `expose` | Same-name ClusterIP Service using container ports. A host port in 30000–32767 sets `nodePort` and switches to NodePort. Other host ports are discarded |
 | `healthcheck` (`CMD` or `CMD-SHELL`) | Exec liveness and readiness probes, using `/bin/sh -c` for shell commands. Interval, timeout, start period and retries set period, timeout, initial delay and failure threshold |
 | `deploy.resources.limits` / `reservations` | CPU and memory `resources.limits` / `requests` |
-| Named volume | PVC with the Compose volume key normalized to a DNS label (`db_data` becomes `db-data`). The default access mode is `ReadWriteOnce`. Conversion fails if two keys produce the same PVC name |
+| Anonymous volume | A separate `emptyDir` for each mount, with a notice |
+| Named volume shared with the generated permissions helper | Restored as an `emptyDir` shared within the pod. Keep the `depends_on` entry pointing to the helper so teachart can identify the volume |
+| Ordinary named volume | PVC with the Compose volume key normalized to a DNS label (`db_data` becomes `db-data`). The default access mode is `ReadWriteOnce`. Conversion fails if two keys produce the same PVC name |
 | Bind mount of a project file or a TeaChart render file or directory | Read-only ConfigMap at the same target, one key per file |
 | Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
 | Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
@@ -419,6 +428,7 @@ x-kubernetes:
 | Location | Fields and behavior |
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
+| Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
 | Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
@@ -524,7 +534,8 @@ for each affected image from the sample tables.
 | `depends_on` targeting a long-running service | Skip the dependency. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
 | Shared one-shot dependency | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently |
 | No `ports`, `expose` or extension ports | Notice. No automatic Service |
-| `/var/run/docker.sock`, anonymous volumes, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |
+| Anonymous volumes | Notice. `<service>: mapped anonymous volume at <path> to emptyDir` means the volume lasts for the lifetime of the pod. This mapping passes `--strict` |
+| `/var/run/docker.sock`, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |
 | External or environment-backed files (`configs` / `secrets`) | Skip the file. Ordinary service `env_file` values are loaded. Files or generated ConfigMap/Secret payloads over 1 MiB cause an error |
 | Outside bind path or nonempty project directory | Notice. Mount the node path read-only or create a PVC without copying directory contents, respectively |
 | Stale `statefulSet` metadata | Notice. Renumber gaps from zero, ignore missing replicas and replace `replicas` with the count of distinct remaining ordinals |

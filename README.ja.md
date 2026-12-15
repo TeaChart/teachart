@@ -310,10 +310,16 @@ teachart lint ./mychart -p demo
 | ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
 | ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下にモード 0600 で書き込み、元のパスにマウント |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 名前付きボリューム `<pvc name>` |
-| emptyDir | 共有時は名前付きボリューム、それ以外は匿名ボリューム（`medium: Memory` の場合は tmpfs） |
+| `emptyDir` | 他のコンテナや権限設定用のヘルパーと共有する場合は名前付きボリューム、それ以外は匿名ボリューム（`medium: Memory` の場合は tmpfs） |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
+
+`emptyDir` をマウントする Pod に `fsGroup` が設定されている場合、または通常コンテナか初期化コンテナのいずれかで
+`runAsUser` が 0 以外の場合（Pod から継承した値を含む）、teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。
+`<service>` には最初の通常コンテナのサービス名を使い、名前が重複する場合は末尾に番号を付けます。
+このヘルパーは `alpine:3.25.0` 上で root として `emptyDir` のマウント先に `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
+Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
 
 #### レプリカと環境変数
 
@@ -386,7 +392,9 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`、`expose` | コンテナポートを使う同名の ClusterIP Service。ホストポートが 30000–32767 なら `nodePort` に設定して NodePort に変更。それ以外のホストポートは破棄 |
 | `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
 | `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
-| 名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗 |
+| 匿名ボリューム | マウントごとに個別の `emptyDir` を作成して通知 |
+| 自動生成された権限設定用ヘルパーと共有する名前付きボリューム | Pod 内で共有する `emptyDir` として復元。teachart が対象のボリュームを識別できるように、ヘルパーを依存先とする `depends_on` 項目を残す |
+| 通常の名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗 |
 | プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
@@ -419,6 +427,7 @@ x-kubernetes:
 | 場所 | フィールドと動作 |
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
+| 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | `services.<name>.x-kubernetes.container` | `pod` は元の Pod を識別する。Helm に戻す際、teachart は `pod` が同じ常駐 Compose サービスを複数のコンテナを持つ一つのワークロードにまとめ、0 から始まる `index` で元のコンテナ順を復元する |
 | 同じ `container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は最初の通常コンテナを示す。Service の転送先は復元された Pod になる。`pod` がない旧形式のプロジェクトでは、数値で指定した転送先ポートをどのコンテナも宣言していない場合、最初の通常コンテナに対応するサービスを使う |
@@ -523,7 +532,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。変換時に見つからない依存先は通知して無視。循環依存はエラー |
 | 複数のサービスが同じ一度限りの処理に依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略 |
 | `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
-| `/var/run/docker.sock`、匿名ボリューム、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |
+| 匿名ボリューム | `<service>: mapped anonymous volume at <path> to emptyDir` と通知。ボリュームの寿命は Pod と同じ。この変換は `--strict` でも成功する |
+| `/var/run/docker.sock`、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |
 | 外部ファイルや環境変数から取得するファイル（`configs` / `secrets`） | ファイルをスキップ。通常のサービスの `env_file` は読み込む。ファイルや生成した ConfigMap/Secret のデータが 1 MiB を超えるとエラー |
 | プロジェクト外のバインド元やプロジェクト内の空でないディレクトリ | 通知。前者はノード上のパスを読み取り専用でマウントし、後者は内容をコピーせず PVC を作成 |
 | 古い `statefulSet` メタデータ | 通知。序数に欠番があれば 0 から振り直し、欠落したレプリカを無視して残った序数の種類数を `replicas` に設定 |

@@ -310,10 +310,15 @@ teachart lint ./mychart -p demo
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
 | 作为卷挂载的 Secret | Compose `secrets`。解码后以 0600 权限写入 `files/`，挂载到原路径 |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 命名卷 `<pvc name>` |
-| emptyDir | 共享时使用命名卷，否则使用匿名卷（`medium: Memory` 时为 tmpfs） |
+| `emptyDir` | 与其他容器或权限设置服务共享时使用命名卷，否则使用匿名卷（`medium: Memory` 时为 tmpfs） |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
+
+对于挂载了 `emptyDir` 的 Pod，如果设置了 `fsGroup`，或任一普通容器或初始化容器的 `runAsUser` 非零（包括从 Pod 继承的值），
+teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
+该服务使用 `alpine:3.25.0` 镜像，以 root 身份对 `emptyDir` 挂载点执行 `chmod 0777`，模拟 Kubernetes 的目录权限。
+Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
 
 #### 副本和环境变量
 
@@ -384,7 +389,9 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `ports`、`expose` | 同名 ClusterIP Service，使用容器端口。宿主机端口在 30000–32767 时写入 `nodePort` 并改用 NodePort。其他宿主机端口丢弃 |
 | `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
 | `deploy.resources.limits` / `reservations` | CPU 和内存的 `resources.limits` / `requests` |
-| 命名卷 | 将 Compose 卷的键名规范化为 DNS 标签后用作 PVC 名（`db_data` 变为 `db-data`）。默认访问模式为 `ReadWriteOnce`。两个键名规范化后得到相同的 PVC 名时，转换失败 |
+| 匿名卷 | 每个挂载点生成一个独立的 `emptyDir`，并显示提示 |
+| 与自动生成的权限设置服务共享的命名卷 | 还原为 Pod 内共享的 `emptyDir`。请保留指向权限设置服务的 `depends_on` 条目，以便 teachart 识别这些卷 |
+| 普通命名卷 | 将 Compose 卷的键名规范化为 DNS 标签后用作 PVC 名（`db_data` 变为 `db-data`）。默认访问模式为 `ReadWriteOnce`。两个键名规范化后得到相同的 PVC 名时，转换失败 |
 | 绑定挂载项目内文件或 TeaChart 渲染目录中的文件、目录 | 只读 ConfigMap，挂载到原目标路径，每个文件一个键 |
 | 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
 | 项目外的绑定挂载，如 `/etc/localtime` | 节点上的只读 `hostPath`，并显示提示。跳过 Docker 套接字挂载 |
@@ -417,6 +424,7 @@ x-kubernetes:
 | 位置 | 字段及行为 |
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
+| 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
 | 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
@@ -520,7 +528,8 @@ make test-e2e-kind
 | 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
 | 多个服务依赖同一个一次性服务 | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示 |
 | 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
-| `/var/run/docker.sock`、匿名卷、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |
+| 匿名卷 | 提示 `<service>: mapped anonymous volume at <path> to emptyDir`。卷的生命周期与 Pod 相同。此映射可通过 `--strict` 检查 |
+| `/var/run/docker.sock`、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |
 | 外部文件或来自环境变量的文件（`configs` / `secrets`） | 跳过该文件。正常加载服务的 `env_file`。文件或生成的 ConfigMap/Secret 数据超过 1 MiB 时报错 |
 | 项目外绑定路径或项目内非空目录 | 提示。前者只读挂载节点路径，后者创建 PVC 且不复制目录内容 |
 | 过时的 `statefulSet` 元数据 | 提示。序号不连续时从零重新编号，忽略缺失的副本，按剩余不同序号的数量重设 `replicas` |
