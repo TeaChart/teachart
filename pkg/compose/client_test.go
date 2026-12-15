@@ -21,18 +21,28 @@ func (r *recordingCompose) Ps(_ context.Context, project string, opts api.PsOpti
 	if project != "demo" || !opts.All || len(opts.Services) != 0 {
 		return nil, errors.New("expected all containers in demo")
 	}
-	return []api.ContainerSummary{{Service: "web", State: "running"}, {Service: "db", State: "exited"}}, nil
+	return []api.ContainerSummary{
+		{Service: "web", State: "running", Labels: map[string]string{api.OneoffLabel: "False"}},
+		{Service: "db", State: "exited", Labels: map[string]string{api.OneoffLabel: "False"}},
+		{Service: "runner", State: "running", Labels: map[string]string{api.OneoffLabel: "True"}},
+		{Service: "job", State: "exited", Labels: map[string]string{api.OneoffLabel: "True"}},
+		{Service: "unlabeled"},
+	}, nil
 }
 
 func TestContainerServices(t *testing.T) {
 	client := &Client{
 		ProjectOptions: &compose_cmd.ProjectOptions{ProjectName: "demo"},
 		composeService: &recordingCompose{},
-		services:       []string{"web"},
+		services:       []string{"web", "runner"},
 	}
-	services, err := client.ContainerServices(t.Context())
+	services, err := client.ContainerServices(t.Context(), false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"web", "db"}, services)
+
+	all, err := client.ContainerServices(t.Context(), true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"web", "db", "runner", "job", "unlabeled"}, all)
 }
 
 func TestSelectedServices(t *testing.T) {

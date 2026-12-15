@@ -84,8 +84,9 @@ func (o *downOptions) toDownOptions() api.DownOptions {
 }
 
 func runUninstall(ctx context.Context, client *compose.Client, opts *uninstallOptions, services []string) error {
+	down := opts.toDownOptions()
 	if len(services) > 0 {
-		installed, err := client.ContainerServices(ctx)
+		installed, err := client.ContainerServices(ctx, down.RemoveOrphans)
 		if err != nil {
 			return err
 		}
@@ -93,14 +94,14 @@ func runUninstall(ctx context.Context, client *compose.Client, opts *uninstallOp
 			return err
 		}
 	}
-	if err := client.Down(ctx, opts.toDownOptions()); err != nil {
+	if err := client.Down(ctx, down); err != nil {
 		return errors.Wrap(err, "Uninstall error")
 	}
 
 	var remaining []string
 	if opts.cleanTemp && len(services) > 0 {
 		var err error
-		remaining, err = client.ContainerServices(ctx)
+		remaining, err = client.ContainerServices(ctx, true)
 		if err != nil {
 			return err
 		}
