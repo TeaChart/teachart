@@ -2,14 +2,14 @@
 GO ?= go
 
 TAG ?= $(shell git describe --tags --always --dirty)
-DATE_FMT = +"%Y-%m-%dT%H:%M:%S%z"
-BUILD_DATE ?= $(shell date "$(DATE_FMT)")
+DATE_FMT = %Y-%m-%dT%H:%M:%SZ
+BUILD_DATE ?= $(shell date -u +$(DATE_FMT))
 
 VERSION_LDFLAGS=\
   -X go.szostok.io/version.version=$(TAG) \
   -X go.szostok.io/version.buildDate=$(BUILD_DATE) \
   -X go.szostok.io/version.commit=$(shell git rev-parse --short HEAD) \
-  -X go.szostok.io/version.commitDate=$(shell git log -1 --date=format:"%Y-%m-%dT%H:%M:%S%z" --format=%cd) \
+  -X go.szostok.io/version.commitDate=$(shell TZ=UTC git log -1 --date=format-local:$(DATE_FMT) --format=%cd) \
   -X go.szostok.io/version.dirtyBuild=$(if $(shell git status --porcelain),true,false)
 
 COBRA_CLI_PACKAGE ?= github.com/spf13/cobra-cli@v1.3.0

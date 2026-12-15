@@ -15,6 +15,10 @@ import (
 )
 
 func NewVersionCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
+	return newVersionCmd(globalOptions, *version.Get())
+}
+
+func newVersionCmd(globalOptions *options.GlobalOptions, info version.Info) *cobra.Command {
 	versionOptions := options.NewVersionOptions(globalOptions)
 
 	cmd := &cobra.Command{
@@ -22,7 +26,7 @@ func NewVersionCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 		Short: "print the version information",
 		Args:  NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runVersion(cmd.OutOrStdout(), versionOptions)
+			return runVersion(cmd.OutOrStdout(), versionOptions, info)
 		},
 	}
 
@@ -33,12 +37,11 @@ func NewVersionCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 	return cmd
 }
 
-func runVersion(out io.Writer, opts *options.VersionOptions) error {
+func runVersion(out io.Writer, opts *options.VersionOptions, info version.Info) error {
 	if opts.Format != "text" && opts.Format != "json" && opts.Format != "yaml" {
 		return fmt.Errorf("invalid version format %q (expected text|json|yaml)", opts.Format)
 	}
 
-	info := version.Get()
 	// Go 1.24+ derives a module version from local VCS data even without our build flags.
 	if info.BuildDate == "N/A" && info.GitCommit != "N/A" {
 		info.Version = "(devel)"
@@ -50,9 +53,9 @@ func runVersion(out io.Writer, opts *options.VersionOptions) error {
 
 	switch opts.Format {
 	case "json":
-		return json.NewEncoder(out).Encode(info)
+		return json.NewEncoder(out).Encode(&info)
 	case "yaml":
-		return yaml.NewEncoder(out).Encode(info)
+		return yaml.NewEncoder(out).Encode(&info)
 	default:
 		_, err := fmt.Fprintf(out, "teachart version %s\ncommit: %s\nbuild date: %s\ncommit date: %s\ngo version: %s\nplatform: %s\n",
 			info.Version, info.GitCommit, info.BuildDate, info.CommitDate, info.GoVersion, info.Platform)

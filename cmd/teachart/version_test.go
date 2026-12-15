@@ -14,9 +14,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func executeVersion(t *testing.T, args ...string) (string, error) {
+func releaseVersionInfo() version.Info {
+	return version.Info{
+		Version:    "v0.1.0-rc.1",
+		GitCommit:  "ac4be03",
+		BuildDate:  "2026-12-15T19:28:00Z",
+		CommitDate: "2026-12-15T19:27:22Z",
+		GoVersion:  "go1.27.0",
+		Platform:   "linux/amd64",
+	}
+}
+
+func executeVersion(t *testing.T, info version.Info, args ...string) (string, error) {
 	t.Helper()
-	cmd := NewVersionCmd(t.Context(), options.NewGlobalOptions(t.TempDir()))
+	cmd := newVersionCmd(options.NewGlobalOptions(t.TempDir()), info)
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	var out bytes.Buffer
@@ -27,9 +38,9 @@ func executeVersion(t *testing.T, args ...string) (string, error) {
 }
 
 func TestVersionText(t *testing.T) {
-	out, err := executeVersion(t)
+	info := releaseVersionInfo()
+	out, err := executeVersion(t, info)
 	require.NoError(t, err)
-	info := version.Get()
 	require.Equal(t, []string{
 		"teachart version " + info.Version,
 		"commit: " + info.GitCommit,
@@ -42,17 +53,30 @@ func TestVersionText(t *testing.T) {
 }
 
 func TestVersionShort(t *testing.T) {
+	info := releaseVersionInfo()
 	for _, args := range [][]string{{"--short"}, {"--short", "--format", "json"}, {"--short", "--format", "yaml"}} {
-		out, err := executeVersion(t, args...)
+		out, err := executeVersion(t, info, args...)
 		require.NoError(t, err)
-		require.Equal(t, version.Get().Version+"\n", out)
+		require.Equal(t, "v0.1.0-rc.1\n", out)
 	}
 }
 
+func TestVersionDevelopment(t *testing.T) {
+	info := version.Info{
+		Version:   "v0.0.0-20261215192722-ac4be034278c",
+		GitCommit: "ac4be034278cc0d869903e938888f5d4387fba83",
+		BuildDate: "N/A",
+	}
+	out, err := executeVersion(t, info, "--short")
+	require.NoError(t, err)
+	require.Equal(t, "(devel)\n", out)
+}
+
 func TestVersionFormats(t *testing.T) {
+	info := releaseVersionInfo()
 	for _, format := range []string{"json", "yaml"} {
 		t.Run(format, func(t *testing.T) {
-			out, err := executeVersion(t, "--format", format)
+			out, err := executeVersion(t, info, "--format", format)
 			require.NoError(t, err)
 			var fields map[string]any
 			if format == "json" {
@@ -60,7 +84,6 @@ func TestVersionFormats(t *testing.T) {
 			} else {
 				require.NoError(t, yaml.Unmarshal([]byte(out), &fields))
 			}
-			info := version.Get()
 			require.Equal(t, info.Version, fields["version"])
 			require.Equal(t, info.GitCommit, fields["gitCommit"])
 			require.Equal(t, info.BuildDate, fields["buildDate"])
@@ -73,7 +96,7 @@ func TestVersionFormats(t *testing.T) {
 
 func TestVersionInvalidFormat(t *testing.T) {
 	for _, args := range [][]string{{"--format", "xml"}, {"--short", "--format", "xml"}} {
-		out, err := executeVersion(t, args...)
+		out, err := executeVersion(t, releaseVersionInfo(), args...)
 		require.ErrorContains(t, err, "text|json|yaml")
 		require.Empty(t, out)
 	}

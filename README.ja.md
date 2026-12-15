@@ -503,7 +503,7 @@ git push origin v0.1.0-rc.1
 `teachart version` は先頭行に `teachart version <tag>`（先頭の `v` を含む）を表示し、続いてコミット、ビルド日時、コミット日時、Go バージョン、プラットフォームを 1 行ずつ表示します。
 `--format` には `text`（デフォルト）、`json`、`yaml` を指定できます。`--short` は形式を指定してもバージョンだけを出力します。
 `make build` は `git describe --tags --always --dirty` を使います。到達可能なタグがない場合はコミットの短縮ハッシュを表示し、ローカルに変更がある場合は `-dirty` が付きます。
-`go build` だけでビルドすると、Go が埋め込んだモジュールのバージョン（Git から生成した疑似バージョンなど）が表示されます。埋め込まれていない場合は `(devel)` になります。
+Makefile のリンカーフラグを指定せずに `go build` を実行すると、`teachart version` には `(devel)` と表示されます。
 
 ``` bash
 teachart version

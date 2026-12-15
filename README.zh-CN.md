@@ -503,7 +503,7 @@ git push origin v0.1.0-rc.1
 `teachart version` 首行显示 `teachart version <tag>`（保留开头的 `v`），随后逐行显示提交、构建日期、提交日期、Go 版本和平台。
 `--format` 支持 `text`（默认）、`json` 和 `yaml`。即使指定了格式，`--short` 也只输出版本号。
 `make build` 使用 `git describe --tags --always --dirty`。没有可达的标签时显示提交的短哈希，本地有改动时附加 `-dirty`。
-直接运行 `go build` 时，如果 Go 嵌入了模块版本（例如根据 Git 提交生成的伪版本号），则显示该版本，否则显示 `(devel)`。
+直接运行 `go build`，不传入 Makefile 中的链接器参数时，`teachart version` 显示 `(devel)`。
 
 ``` bash
 teachart version

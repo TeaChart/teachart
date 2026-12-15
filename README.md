@@ -503,7 +503,7 @@ Publishing the same tag again fails. To publish it again, first delete the GitHu
 `teachart version` starts with `teachart version <tag>` (including `v`), followed by commit, build date, commit date, Go version and platform on separate lines.
 `--format` accepts `text` (default), `json` or `yaml`. `--short` prints just the version even when a format is specified.
 `make build` uses `git describe --tags --always --dirty`. With no reachable tag it shows the short commit hash, with `-dirty` for local changes.
-A plain `go build` falls back to `(devel)` unless Go embeds a module version, such as a Git-derived pseudo-version.
+If you run `go build` without the Makefile's linker flags, `teachart version` shows `(devel)`.
 
 ``` bash
 teachart version
