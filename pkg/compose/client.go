@@ -68,7 +68,14 @@ func (c *Client) toProject(ctx context.Context, pofs []cli.ProjectOptionsFn) (*t
 	return project, err
 }
 
-func (c *Client) Up(ctx context.Context, createOpts api.CreateOptions, startOpts api.StartOptions) error {
+type UpOptions struct {
+	Create        api.CreateOptions
+	Start         api.StartOptions
+	NoStart       bool
+	AdjustProject func(*types.Project) error
+}
+
+func (c *Client) Up(ctx context.Context, opts UpOptions) error {
 	project, err := c.toProject(ctx, []cli.ProjectOptionsFn{
 		cli.WithResolvedPaths(true),
 		cli.WithDiscardEnvFile,
@@ -77,13 +84,24 @@ func (c *Client) Up(ctx context.Context, createOpts api.CreateOptions, startOpts
 		return err
 	}
 
-	startOpts.Project = project
-	startOpts.Services = c.services
-	createOpts.Services = c.services
+	return c.upProject(ctx, project, opts)
+}
 
+func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpOptions) error {
+	if opts.AdjustProject != nil {
+		if err := opts.AdjustProject(project); err != nil {
+			return err
+		}
+	}
+	opts.Create.Services = c.services
+	if opts.NoStart {
+		return c.composeService.Create(ctx, project, opts.Create)
+	}
+	opts.Start.Project = project
+	opts.Start.Services = c.services
 	return c.composeService.Up(ctx, project, api.UpOptions{
-		Create: createOpts,
-		Start:  startOpts,
+		Create: opts.Create,
+		Start:  opts.Start,
 	})
 }
 

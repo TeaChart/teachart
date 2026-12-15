@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
@@ -71,9 +72,21 @@ func NewUninstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) 
 	return cmd
 }
 
+func (o *downOptions) toDownOptions() api.DownOptions {
+	down := api.DownOptions{
+		RemoveOrphans: o.removeOrphans,
+		Volumes:       o.volumes,
+		Images:        api.ImagePruneMode(o.images),
+	}
+	if o.timeChanged {
+		timeout := time.Duration(o.timeout) * time.Second
+		down.Timeout = &timeout
+	}
+	return down
+}
+
 func runUninstall(ctx context.Context, client *compose.Client, opts *uninstallOptions) error {
-	down := api.DownOptions{}
-	if err := client.Down(ctx, down); err != nil {
+	if err := client.Down(ctx, opts.toDownOptions()); err != nil {
 		return errors.Wrap(err, "Uninstall error")
 	}
 
