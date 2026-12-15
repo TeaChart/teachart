@@ -310,7 +310,7 @@ teachart lint ./mychart -p demo
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
 | 作为卷挂载的 Secret | Compose `secrets`。解码后以 0600 权限写入 `files/`，挂载到原路径 |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 命名卷 `<pvc name>` |
-| `emptyDir` | 与其他容器或权限设置服务共享时使用命名卷，否则使用匿名卷（`medium: Memory` 时为 tmpfs） |
+| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |

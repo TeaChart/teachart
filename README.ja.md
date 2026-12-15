@@ -310,7 +310,7 @@ teachart lint ./mychart -p demo
 | ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
 | ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下にモード 0600 で書き込み、元のパスにマウント |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 名前付きボリューム `<pvc name>` |
-| `emptyDir` | 他のコンテナや権限設定用のヘルパーと共有する場合は名前付きボリューム、それ以外は匿名ボリューム（`medium: Memory` の場合は tmpfs） |
+| `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`medium: Memory` はコンテナ間で共有しない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |

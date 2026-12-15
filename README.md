@@ -310,7 +310,7 @@ teachart lint ./mychart -p demo
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
 | Secret mounted as volume | compose `secrets`, decoded and written under `files/` with mode 0600, mounted at the original path |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | Named volume `<pvc name>` |
-| `emptyDir` | Named volume if shared with another container or the permissions helper. Otherwise an anonymous volume, or tmpfs for `medium: Memory` |
+| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |

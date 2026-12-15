@@ -76,23 +76,30 @@ func (c *converter) addVolumePermissions(w *workload) {
 	w.allServices = append(w.allServices, name)
 }
 
-func countVolumeMounts(pod corev1.PodSpec) map[string]int {
-	counts := map[string]int{}
+type volumeUsage struct {
+	mounts, containers int
+}
+
+func countVolumeMounts(pod corev1.PodSpec) map[string]volumeUsage {
+	counts := map[string]volumeUsage{}
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for _, ctr := range containers {
 			seen := map[string]bool{}
 			for _, mount := range ctr.VolumeMounts {
+				usage := counts[mount.Name]
+				usage.mounts++
 				if !seen[mount.Name] {
-					counts[mount.Name]++
+					usage.containers++
 					seen[mount.Name] = true
 				}
+				counts[mount.Name] = usage
 			}
 		}
 	}
 	return counts
 }
 
-func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[string]int) error {
+func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[string]volumeUsage) error {
 	podVolumes := map[string]corev1.Volume{}
 	for _, volume := range w.pod.Volumes {
 		podVolumes[volume.Name] = volume
@@ -121,7 +128,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 		case volume.PersistentVolumeClaim != nil:
 			c.mountPersistentVolumeClaim(svc, w.namespace, volume.PersistentVolumeClaim.ClaimName, mount)
 		case volume.EmptyDir != nil:
-			c.mountEmptyDir(svc, w, volume, mount, mounts[volume.Name] > 1)
+			c.mountEmptyDir(svc, w, volume, mount, mounts[volume.Name])
 		case volume.HostPath != nil:
 			source := volume.HostPath.Path
 			if mount.SubPath != "" {
@@ -216,28 +223,29 @@ func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, namespa
 	}
 }
 
-func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, shared bool) {
+func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, usage volumeUsage) {
 	if mount.SubPath != "" {
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on an emptyDir is not supported", mount.Name, svc.Name)
 		return
 	}
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	scaled := w.replicas != nil && *w.replicas > 1
-	if scaled && shared {
+	if scaled && usage.containers > 1 {
 		c.warn(WarningNotice, "emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", volume.Name, w.kind, w.name, svc.Name)
 	}
 	switch {
-	case memory && (!shared || scaled):
+	case memory && (usage.containers == 1 || scaled):
 		tmpfs := &types.ServiceVolumeTmpfs{Mode: 0o1777}
 		if limit := volume.EmptyDir.SizeLimit; limit != nil {
 			tmpfs.Size = types.UnitBytes(limit.Value())
 		}
 		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
-			Type:   types.VolumeTypeTmpfs,
-			Target: mount.MountPath,
-			Tmpfs:  tmpfs,
+			Type:     types.VolumeTypeTmpfs,
+			Target:   mount.MountPath,
+			ReadOnly: mount.ReadOnly,
+			Tmpfs:    tmpfs,
 		})
-	case !scaled && (shared || w.nonRoot):
+	case !scaled && (usage.mounts > 1 || w.nonRoot):
 		name, ok := w.sharedVolumes[volume.Name]
 		if !ok {
 			owner := w.podID + "/emptyDir/" + volume.Name

@@ -102,17 +102,23 @@ func TestConvertNonRootMemoryEmptyDir(t *testing.T) {
 containers:
 - name: web
   image: nginx
-  volumeMounts: [{name: cache, mountPath: /cache}]
+  volumeMounts:
+  - {name: cache, mountPath: /cache}
+  - {name: cache, mountPath: /readonly, readOnly: true}
 volumes: [{name: cache, emptyDir: {medium: Memory, sizeLimit: 32Mi}}]`))
 	assert.Empty(t, r.Warnings)
 	p := reloadCompose(t, r)
 	require.Len(t, p.Services, 1)
 	assert.Empty(t, p.Volumes)
-	v := p.Services["web"].Volumes[0]
-	assert.Equal(t, types.VolumeTypeTmpfs, v.Type)
-	require.NotNil(t, v.Tmpfs)
-	assert.Equal(t, uint32(0o1777), v.Tmpfs.Mode)
-	assert.Equal(t, types.UnitBytes(32<<20), v.Tmpfs.Size)
+	mounts := p.Services["web"].Volumes
+	require.Len(t, mounts, 2)
+	for _, v := range mounts {
+		assert.Equal(t, types.VolumeTypeTmpfs, v.Type)
+		assert.Equal(t, v.Target == "/readonly", v.ReadOnly, v.Target)
+		require.NotNil(t, v.Tmpfs)
+		assert.Equal(t, uint32(0o1777), v.Tmpfs.Mode)
+		assert.Equal(t, types.UnitBytes(32<<20), v.Tmpfs.Size)
+	}
 }
 
 func TestConvertVolumePermissionsAcrossContainers(t *testing.T) {

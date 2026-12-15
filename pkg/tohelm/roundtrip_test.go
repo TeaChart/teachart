@@ -42,6 +42,38 @@ func produceFixture(t *testing.T, name string) *types.Project {
 	return produce(t, string(data))
 }
 
+func TestRoundTripEmptyDirAliases(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          image: nginx
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: work, mountPath: /alias, readOnly: true}
+      volumes: [{name: work, emptyDir: {}}]
+`)
+	mounts := p.Services["web"].Volumes
+	require.Len(t, mounts, 2)
+	require.NotEmpty(t, mounts[0].Source)
+	require.Equal(t, mounts[0].Source, mounts[1].Source)
+	require.Len(t, p.Volumes, 1)
+	require.Equal(t, map[string]any{"emptyDir": true}, p.Volumes[mounts[0].Source].Extensions["x-kubernetes"])
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	pod := decode[apps.Deployment](t, render(t, r), "Deployment/web").Spec.Template.Spec
+	require.Len(t, pod.Volumes, 1)
+	require.NotNil(t, pod.Volumes[0].EmptyDir)
+	require.ElementsMatch(t, []core.VolumeMount{
+		{Name: pod.Volumes[0].Name, MountPath: "/work"},
+		{Name: pod.Volumes[0].Name, MountPath: "/alias", ReadOnly: true},
+	}, pod.Containers[0].VolumeMounts)
+}
+
 func TestRoundTripEmptyDirPermissions(t *testing.T) {
 	p := produce(t, `apiVersion: apps/v1
 kind: Deployment
