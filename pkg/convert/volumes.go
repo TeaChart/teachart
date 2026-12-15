@@ -169,7 +169,7 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 	case shared:
 		name, ok := w.sharedVolumes[volume.Name]
 		if !ok {
-			owner := w.namespace + "/" + w.kind + "/" + w.name + "/emptyDir/" + volume.Name
+			owner := w.podID + "/emptyDir/" + volume.Name
 			name = c.reserveVolume(w.name+"-"+volume.Name, owner)
 			w.sharedVolumes[volume.Name] = name
 			if memory {

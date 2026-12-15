@@ -135,6 +135,37 @@ spec: {accessModes: [ReadWriteMany]}`
 	assert.Equal(t, []string{"data-1", "worker-scratch-1"}, sortedKeys(next.Project.Volumes))
 }
 
+func TestUpgradeSeparatesReplicaAndSameNamedWorkloadEmptyDirs(t *testing.T) {
+	const pod = `initContainers:
+- {name: prep, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+containers:
+- {name: app, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+volumes: [{name: work, emptyDir: {}}]`
+	expanded := workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: peers", pod)
+	standalone := workloadManifest("apps/v1", "StatefulSet", "db-0", "replicas: 1\nserviceName: other", pod)
+	first := convertRelease(t, nil, expanded, standalone)
+	upgrade := convertRelease(t, first.VolumeOwners, standalone, expanded)
+	for _, r := range []*Result{first, upgrade} {
+		require.Equal(t, map[string]string{
+			"db-0-work":   "team/StatefulSet/db/0/emptyDir/work",
+			"db-1-work":   "team/StatefulSet/db/1/emptyDir/work",
+			"db-0-work-1": "team/StatefulSet/db-0/emptyDir/work",
+		}, r.VolumeOwners)
+		require.Len(t, r.Project.Volumes, 3)
+		require.Len(t, r.Project.Services, 6)
+		for name, service := range r.Project.Services {
+			id := r.ServiceIdentities[name]
+			want := "db-0-work-1"
+			if id.Workload == "team/StatefulSet/db" {
+				require.NotNil(t, id.Ordinal)
+				want = fmt.Sprintf("db-%d-work", *id.Ordinal)
+			}
+			require.Len(t, service.Volumes, 1)
+			assert.Equal(t, want, service.Volumes[0].Source, name)
+		}
+	}
+}
+
 func TestExpandedDeploymentServiceIdentities(t *testing.T) {
 	r := convertRelease(t, nil, workloadManifest("apps/v1", "Deployment", "api", "replicas: 2", `initContainers:
 - name: bootstrap
@@ -146,8 +177,8 @@ containers:
 - {name: proxy, image: nginx}
 volumes: [{name: scratch, emptyDir: {}}]`))
 	assert.Equal(t, map[string]string{
-		"api-0-scratch": "team/Deployment/api-0/emptyDir/scratch",
-		"api-1-scratch": "team/Deployment/api-1/emptyDir/scratch",
+		"api-0-scratch": "team/Deployment/api/0/emptyDir/scratch",
+		"api-1-scratch": "team/Deployment/api/1/emptyDir/scratch",
 	}, r.VolumeOwners)
 	for i := range 2 {
 		for _, container := range []string{"bootstrap", "server", "proxy"} {
