@@ -280,14 +280,15 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-在 `demo/templates/compose.yaml` 中用 `{{ .TeaChart.TempDir }}` 挂载生成的脚本。
+在 `demo/templates/compose.yaml` 中，用 `printf` 将 `.TeaChart.TempDir` 拼入完整的卷挂载配置。
+将结果传给 `quote`，这样 YAML 解析后就能保留路径中的反斜杠、双引号和单引号。
 
 ``` yaml
 services:
   web:
     image: {{ .Values.image | quote }}
     volumes:
-      - '{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro'
+      - {{ printf "%s/scripts/start.sh:/start.sh:ro" .TeaChart.TempDir | quote }}
     command: ["/start.sh"]
     ports:
       - "127.0.0.1:8080:8080"

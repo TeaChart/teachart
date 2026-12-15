@@ -280,14 +280,15 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-In `demo/templates/compose.yaml`, use `{{ .TeaChart.TempDir }}` to mount the generated script.
+In `demo/templates/compose.yaml`, use `printf` to build the full volume specification from `.TeaChart.TempDir`.
+Pass the result to `quote` so YAML preserves backslashes, double quotes and apostrophes in the path.
 
 ``` yaml
 services:
   web:
     image: {{ .Values.image | quote }}
     volumes:
-      - '{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro'
+      - {{ printf "%s/scripts/start.sh:/start.sh:ro" .TeaChart.TempDir | quote }}
     command: ["/start.sh"]
     ports:
       - "127.0.0.1:8080:8080"

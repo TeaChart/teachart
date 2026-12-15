@@ -280,14 +280,15 @@ echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
 exec httpd -f -p 8080 -h /www
 ```
 
-`demo/templates/compose.yaml` では、`{{ .TeaChart.TempDir }}` を使って生成されたスクリプトをマウントします。
+`demo/templates/compose.yaml` では、`printf` を使って `.TeaChart.TempDir` からボリュームのマウント指定全体を組み立てます。
+その結果を `quote` に渡すと、YAML の解析後もパス内のバックスラッシュ、二重引用符、アポストロフィが保持されます。
 
 ``` yaml
 services:
   web:
     image: {{ .Values.image | quote }}
     volumes:
-      - '{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro'
+      - {{ printf "%s/scripts/start.sh:/start.sh:ro" .TeaChart.TempDir | quote }}
     command: ["/start.sh"]
     ports:
       - "127.0.0.1:8080:8080"
