@@ -25,7 +25,7 @@ func NewLogsCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 			if err != nil {
 				return err
 			}
-			installed, err := client.ContainerServices(ctx, true)
+			installed, err := client.ContainerServices(ctx, false)
 			if err != nil {
 				return err
 			}

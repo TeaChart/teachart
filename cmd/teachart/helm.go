@@ -22,6 +22,8 @@ import (
 )
 
 type helmOptions struct {
+	expectedSource string
+
 	chartType   string
 	namespace   string
 	kubeVersion string
@@ -47,6 +49,7 @@ type resolvedChart struct {
 	path      string
 	chartType helmchart.ChartType
 	source    helmchart.Source
+	kind      helmchart.SourceKind
 	// forced is true when --chart-type was set to helm or teachart.
 	forced bool
 }
@@ -75,11 +78,15 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		return nil, err
 	}
 
+	kind := source.Kind()
+	if h.expectedSource != "" && kind.String() != h.expectedSource {
+		return nil, fmt.Errorf("chart source changed: recorded %s, resolved %s", h.expectedSource, kind)
+	}
 	var path string
 	switch {
-	case source.Kind() == helmchart.SourceGit && chart.Dir != "":
+	case kind == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
-	case source.Kind() == helmchart.SourceGit:
+	case kind == helmchart.SourceGit:
 		path, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
 	default:
 		path, err = helmchart.Locate(ctx, source)
@@ -99,6 +106,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		path:      path,
 		chartType: chartType,
 		source:    source,
+		kind:      kind,
 		forced:    wantedType != helmchart.TypeAuto,
 	}, nil
 }

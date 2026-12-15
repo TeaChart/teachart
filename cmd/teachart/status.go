@@ -48,8 +48,8 @@ func releaseStatus(r *release.Release) string {
 	var b strings.Builder
 	c := r.Chart
 	fmt.Fprintf(&b, "Project: %s\nChart: %s (%s)\nSource: %s\n", r.Project, c.Name, c.DetectedType, c.Ref)
-	if c.RepoURL != "" {
-		fmt.Fprintf(&b, "Repository: %s\n", c.RepoURL)
+	if repoURL, err := publicRepoURL(c.RepoURL); err == nil && repoURL != "" {
+		fmt.Fprintf(&b, "Repository: %s\n", repoURL)
 	}
 	if c.Commit != "" {
 		fmt.Fprintf(&b, "Requested commit: %s\n", c.Commit)

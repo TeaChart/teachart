@@ -29,7 +29,7 @@ func TestReleaseRoundTrip(t *testing.T) {
 		},
 		Helm:     Helm{Namespace: "demo", KubeVersion: "1.30", PublishAll: true, Strict: true},
 		Services: []string{"web", "db"},
-		Values:   map[string]interface{}{"web": map[string]interface{}{"port": float64(3001)}},
+		Values:   map[string]interface{}{"web": map[string]interface{}{"port": int64(3001)}},
 	}
 	require.NoError(t, Write(dir, r))
 	got, err := Read(dir)
@@ -46,6 +46,49 @@ func TestReleaseRoundTrip(t *testing.T) {
 		"helm":{"namespace":"demo","kubeVersion":"1.30","publishAll":true,"strict":true},
 		"services":["web","db"],"values":{"web":{"port":3001}}
 	}`, string(data))
+}
+
+func validRelease(revision int) *Release {
+	return &Release{Project: "demo", Revision: revision, Chart: Chart{Ref: "demo", Source: "git", Name: "demo"}}
+}
+
+func TestReleaseNumberRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	r := validRelease(1)
+	r.Values = map[string]any{
+		"port": int64(3001),
+		"items": []any{
+			map[string]any{"id": int64(9007199254740993), "ratio": 0.75},
+			int64(-7), "123", true, nil,
+		},
+	}
+	require.NoError(t, Write(dir, r))
+	got, err := Read(dir)
+	require.NoError(t, err)
+	require.Equal(t, r.Values, got.Values)
+}
+
+func TestReadIncompleteRelease(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		edit  func(*Release)
+	}{
+		{"project", func(r *Release) { r.Project = "" }},
+		{"revision", func(r *Release) { r.Revision = 0 }},
+		{"chart.ref", func(r *Release) { r.Chart.Ref = "" }},
+		{"chart.source", func(r *Release) { r.Chart.Source = "unknown" }},
+		{"chart.name", func(r *Release) { r.Chart.Name = "" }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			dir := t.TempDir()
+			r := validRelease(1)
+			tc.edit(r)
+			require.NoError(t, Write(dir, r))
+			_, err := Read(dir)
+			require.ErrorContains(t, err, Path(dir))
+			require.ErrorContains(t, err, tc.field)
+		})
+	}
 }
 
 func TestWritePermissions(t *testing.T) {
@@ -66,7 +109,7 @@ func TestWritePermissions(t *testing.T) {
 
 func TestFailedWritePreservesRelease(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, Write(dir, &Release{Revision: 1}))
+	require.NoError(t, Write(dir, validRelease(1)))
 	require.Error(t, Write(dir, &Release{Values: map[string]interface{}{"bad": make(chan int)}}))
 	r, err := Read(dir)
 	require.NoError(t, err)
@@ -88,7 +131,7 @@ func TestRemoveAndReadMissing(t *testing.T) {
 
 func TestReadInvalidRelease(t *testing.T) {
 	dir := t.TempDir()
-	for _, content := range []string{`{bad`, `{"schemaVersion":2}`} {
+	for _, content := range []string{`{bad`, `{"schemaVersion":2}`, `{"schemaVersion":1}`, `{"schemaVersion":1,"project":"demo","revision":1,"chart":{"ref":"demo","name":"demo","source":"git"}} {}`} {
 		require.NoError(t, os.WriteFile(Path(dir), []byte(content), 0600))
 		_, err := Read(dir)
 		require.ErrorContains(t, err, Path(dir))
@@ -101,7 +144,7 @@ func TestReadInvalidRelease(t *testing.T) {
 func TestCleanDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".teachart")
 	require.NoError(t, CleanDir(dir))
-	require.NoError(t, Write(dir, &Release{Revision: 3}))
+	require.NoError(t, Write(dir, validRelease(3)))
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "nested"), 0700))
 	for _, parent := range []string{dir, filepath.Join(dir, "nested")} {
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "compose.yaml"), nil, 0600))

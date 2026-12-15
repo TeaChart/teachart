@@ -3,11 +3,14 @@
 package release
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -66,13 +69,70 @@ func Read(tempDir string) (*Release, error) {
 		return nil, err
 	}
 	var r Release
-	if err := json.Unmarshal(data, &r); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&r); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return nil, fmt.Errorf("decode %s: unexpected trailing data", path)
 	}
 	if r.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("unsupported schemaVersion %d in %s", r.SchemaVersion, path)
 	}
+	if err := r.validate(); err != nil {
+		return nil, fmt.Errorf("invalid release in %s: %w", path, err)
+	}
+	if _, err := normalizeNumbers(r.Values); err != nil {
+		return nil, fmt.Errorf("decode values in %s: %w", path, err)
+	}
 	return &r, nil
+}
+
+func (r *Release) validate() error {
+	switch {
+	case strings.TrimSpace(r.Project) == "":
+		return errors.New("project is required")
+	case r.Revision < 1:
+		return errors.New("revision must be at least 1")
+	case strings.TrimSpace(r.Chart.Ref) == "":
+		return errors.New("chart.ref is required")
+	case strings.TrimSpace(r.Chart.Name) == "":
+		return errors.New("chart.name is required")
+	}
+	switch r.Chart.Source {
+	case "git", "local", "repo", "oci":
+		return nil
+	default:
+		return errors.New("chart.source must be git, local, repo or oci")
+	}
+}
+
+func normalizeNumbers(value any) (any, error) {
+	switch v := value.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, nil
+		}
+		return v.Float64()
+	case map[string]any:
+		for key, item := range v {
+			normalized, err := normalizeNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			v[key] = normalized
+		}
+	case []any:
+		for i, item := range v {
+			normalized, err := normalizeNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = normalized
+		}
+	}
+	return value, nil
 }
 
 func Write(tempDir string, r *Release) error {

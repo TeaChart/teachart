@@ -26,7 +26,9 @@ func NewUpgradeCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 			if err != nil {
 				return err
 			}
-			opts.applyRelease(cmd.Flags(), args, record)
+			if err := opts.applyRelease(cmd.Flags(), args, record); err != nil {
+				return err
+			}
 			return deploy(ctx, cmd, opts, []string{record.Chart.Ref}, record)
 		},
 	}
@@ -37,7 +39,7 @@ func NewUpgradeCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 func addUpgradeFlags(cmd *cobra.Command, opts *installOptions) {
 	f := cmd.Flags()
 	f.StringVarP(&opts.Version, "version", "v", "", "Use this chart version instead of the recorded version or commit")
-	f.StringVar(&opts.Commit, "commit", "", "Use this commit, ignoring --version")
+	f.StringVar(&opts.Commit, "commit", "", "Use this Git commit, ignoring --version (Git sources only)")
 	f.BoolVar(&opts.resetValues, "reset-values", false, "Discard recorded values before applying new values")
 	addAuthFlags(f, opts.ChartOptions)
 	addHelmRenderFlags(f, opts.helm)
@@ -45,11 +47,19 @@ func addUpgradeFlags(cmd *cobra.Command, opts *installOptions) {
 	addDeploymentFlags(cmd, opts)
 }
 
-func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string, r *release.Release) {
+func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string, r *release.Release) error {
+	if flags.Changed("commit") && r.Chart.Source != "git" {
+		return fmt.Errorf("--commit requires a git chart source, recorded source is %s", r.Chart.Source)
+	}
+	repoURL, err := publicRepoURL(r.Chart.RepoURL)
+	if err != nil {
+		return err
+	}
 	if r.Chart.Dir {
 		opts.Dir = r.Chart.Ref
 	}
-	opts.URL = r.Chart.RepoURL
+	opts.URL = repoURL
+	opts.helm.expectedSource = r.Chart.Source
 	opts.helm.chartType = r.Chart.ChartType
 	switch {
 	case flags.Changed("commit"):
@@ -75,4 +85,5 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 	if len(services) > 0 {
 		opts.services = uniqueServices(services)
 	}
+	return nil
 }

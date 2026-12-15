@@ -24,13 +24,13 @@ func upgradeOptionsForTest(t *testing.T, r *release.Release, args ...string) *in
 	cmd := &cobra.Command{}
 	addUpgradeFlags(cmd, opts)
 	require.NoError(t, cmd.ParseFlags(args))
-	opts.applyRelease(cmd.Flags(), cmd.Flags().Args(), r)
+	require.NoError(t, opts.applyRelease(cmd.Flags(), cmd.Flags().Args(), r))
 	return opts
 }
 
 func TestUpgradeReleaseOptions(t *testing.T) {
 	r := &release.Release{
-		Chart:       release.Chart{Ref: "demo", RepoURL: "https://example.org", ChartType: "auto", Version: "latest"},
+		Chart:       release.Chart{Ref: "demo", Source: "git", ChartType: "auto", Version: "latest"},
 		Helm:        release.Helm{Namespace: "ns", KubeVersion: "1.30.0", Strict: true, PublishAll: true},
 		Services:    []string{"web", "db"},
 		Revision:    4,
@@ -57,7 +57,7 @@ func TestUpgradeReleaseOptions(t *testing.T) {
 	assert.Equal(t, r.InstalledAt, next.InstalledAt)
 	assert.Equal(t, now, next.UpdatedAt)
 
-	r.Chart = release.Chart{Commit: "abc123"}
+	r.Chart = release.Chart{Source: "git", Commit: "abc123"}
 	assert.Equal(t, "abc123", upgradeOptionsForTest(t, r).Commit)
 	opts = upgradeOptionsForTest(t, r, "-v", "1.2.3")
 	assert.Empty(t, opts.Commit)
@@ -65,6 +65,66 @@ func TestUpgradeReleaseOptions(t *testing.T) {
 	opts = upgradeOptionsForTest(t, r, "-v", "1.2.3", "--commit", "def456")
 	assert.Empty(t, opts.Version)
 	assert.Equal(t, "def456", opts.Commit)
+}
+
+func TestUpgradeReleaseRejectsSourceChange(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("demo", 0700))
+	for _, source := range []string{"git", "repo"} {
+		t.Run(source, func(t *testing.T) {
+			chart := release.Chart{Ref: "demo", Name: "demo", Source: source, ChartType: "auto"}
+			if source == "repo" {
+				chart.RepoURL = "https://example.org/charts"
+			}
+			checkRejectedUpgrade(t, chart, "chart source changed: recorded "+source+", resolved local")
+		})
+	}
+}
+
+func TestUpgradeReleaseRejectsNonGitCommit(t *testing.T) {
+	for _, source := range []string{"local", "repo", "oci"} {
+		t.Run(source, func(t *testing.T) {
+			chart := release.Chart{Ref: "demo", Name: "demo", Source: source, ChartType: "auto", Version: "1.2.3"}
+			checkRejectedUpgrade(t, chart, "--commit requires a git chart source", "--commit", "abc123")
+		})
+	}
+}
+
+func checkRejectedUpgrade(t *testing.T, chart release.Chart, message string, args ...string) {
+	t.Helper()
+	project := t.TempDir()
+	dir := filepath.Join(project, app.DefaultTempDirName)
+	r := &release.Release{Project: "demo", Revision: 3, Chart: chart}
+	require.NoError(t, release.Write(dir, r))
+	before, err := os.ReadFile(release.Path(dir))
+	require.NoError(t, err)
+	_, err = executeRoot(t, append([]string{"upgrade", "--project-directory", project}, args...)...)
+	require.ErrorContains(t, err, message)
+	after, err := os.ReadFile(release.Path(dir))
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestInstallReleaseRepoURL(t *testing.T) {
+	const raw = "https://sample-user:sample-password@example.org:8443/charts?channel=stable"
+	const clean = "https://example.org:8443/charts?channel=stable"
+	opts := newInstallOptions(&options.GlobalOptions{ProjectName: "demo"})
+	chart := &resolvedChart{source: helmchart.Source{Ref: "demo", RepoURL: raw}, kind: helmchart.SourceRepo}
+	location, err := releaseChart(chart, opts)
+	require.NoError(t, err)
+	location.Name = "demo"
+	dir := t.TempDir()
+	require.NoError(t, release.Write(dir, opts.newRelease(location, nil, nil, time.Now())))
+	r, err := release.Read(dir)
+	require.NoError(t, err)
+	assert.Equal(t, clean, r.Chart.RepoURL)
+	r.Chart.RepoURL = raw
+	assert.Contains(t, releaseStatus(r), clean)
+	assert.NotContains(t, releaseStatus(r), "sample-")
+	upgrade := upgradeOptionsForTest(t, r, "-u", "new-user", "--password", "new-password")
+	assert.Equal(t, clean, upgrade.URL)
+	assert.Equal(t, "new-user", upgrade.UserName)
+	assert.Equal(t, "new-password", upgrade.Password)
 }
 
 func TestUpgradeReleaseValues(t *testing.T) {
@@ -98,7 +158,9 @@ func TestInstallReleaseHelm(t *testing.T) {
 	chart.values, err = opts.userValues(chart.chartType, nil)
 	require.NoError(t, err)
 	dir := g.GetTempDir()
-	require.NoError(t, release.Write(dir, &release.Release{Revision: 7}))
+	require.NoError(t, release.Write(dir, &release.Release{
+		Project: "demo", Revision: 7, Chart: release.Chart{Source: "local", Ref: location.Ref, Name: "helm-chart"},
+	}))
 	stale := filepath.Join(dir, "stale")
 	require.NoError(t, os.WriteFile(stale, nil, 0600))
 	notes, err := prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
@@ -125,18 +187,8 @@ func TestInstallReleaseHelm(t *testing.T) {
 }
 
 func TestUpgradeReleasePreservedOnFailure(t *testing.T) {
-	project := t.TempDir()
-	dir := filepath.Join(project, app.DefaultTempDirName)
 	chart := newLintChart(t, release.FileName, "conflict")
-	r := &release.Release{Revision: 3, Chart: release.Chart{Dir: true, Ref: chart, ChartType: "auto"}}
-	require.NoError(t, release.Write(dir, r))
-	before, err := os.ReadFile(release.Path(dir))
-	require.NoError(t, err)
-	_, err = executeRoot(t, "upgrade", "--project-directory", project)
-	require.ErrorContains(t, err, "conflicts with the release record")
-	after, err := os.ReadFile(release.Path(dir))
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
+	checkRejectedUpgrade(t, release.Chart{Dir: true, Ref: chart, ChartType: "auto", Source: "local", Name: "demo"}, "conflicts with the release record")
 }
 
 func TestUpgradeReleaseTeaChart(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -232,27 +233,34 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	return err
 }
 
+func publicRepoURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("invalid chart repository URL")
+	}
+	u.User = nil
+	return u.String(), nil
+}
+
 func releaseChart(chart *resolvedChart, opts *installOptions) (release.Chart, error) {
+	repoURL, err := publicRepoURL(chart.source.RepoURL)
+	if err != nil {
+		return release.Chart{}, err
+	}
 	c := release.Chart{
 		Ref:          chart.source.Ref,
 		Dir:          opts.Dir != "",
-		RepoURL:      chart.source.RepoURL,
+		Source:       chart.kind.String(),
+		RepoURL:      repoURL,
 		ChartType:    opts.helm.chartType,
 		DetectedType: string(chart.chartType),
 		Version:      opts.Version,
 		Commit:       opts.Commit,
 	}
-	var err error
-	switch chart.source.Kind() {
+	switch chart.kind {
 	case helmchart.SourceLocal:
-		c.Source = "local"
 		c.Ref, err = filepath.Abs(c.Ref)
-	case helmchart.SourceRepo:
-		c.Source = "repo"
-	case helmchart.SourceOCI:
-		c.Source = "oci"
 	case helmchart.SourceGit:
-		c.Source = "git"
 		c.ResolvedCommit, err = repo.NewClient(chart.path, repo.NewClientOptions{}).HeadCommit()
 	}
 	return c, err

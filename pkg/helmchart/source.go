@@ -19,6 +19,21 @@ const (
 	SourceGit
 )
 
+func (kind SourceKind) String() string {
+	switch kind {
+	case SourceLocal:
+		return "local"
+	case SourceRepo:
+		return "repo"
+	case SourceOCI:
+		return "oci"
+	case SourceGit:
+		return "git"
+	default:
+		return "unknown"
+	}
+}
+
 type Source struct {
 	// Ref is the positional argument, or the --dir value.
 	Ref     string
