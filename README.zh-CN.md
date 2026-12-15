@@ -1,0 +1,370 @@
+# TeaChart
+
+[English](README.md) | 简体中文 | [日本語](README.ja.md)
+
+TeaChart 是一个用类似 Helm Chart 的方式管理 Docker 容器的工具。
+我们通常用 [docker compose](https://github.com/docker/compose) 管理 Docker 容器。
+大型系统的容器数量多，维护配置文件往往要花费大量精力。
+TeaChart 可以减轻这项负担。
+它使用 [Helm Chart](https://github.com/helm/helm) 的渲染引擎自动生成配置文件。
+本项目仍在开发中，未来可能会有不兼容的变更。
+
+## 安装
+
+项目仍在开发中，暂时不提供预编译的二进制文件。
+建议使用 [Dev Container](https://code.visualstudio.com/docs/devcontainers/containers)，这样就无需自行搭建构建环境。
+
+在终端运行以下命令构建可执行文件。
+
+``` bash
+make build
+```
+
+最后，将 `teachart` 所在的目录加入 `PATH` 即可使用。
+
+## 使用方法
+
+### 用户指南
+
+首先需要添加仓库。所有仓库都由 `go-git` 管理，
+保存在可执行文件安装目录下的 `repos` 文件夹中。
+
+``` bash
+# add teachart repository, NAME will be the folder name.
+# So disallowed charactors in folder name, can not be used here
+teachart repo add REPO_NAME https://github.com/xxx/xxx
+# if the repo folder already exists, you can add --force/-f flag to overwirte it.
+teachart repo add REPO_NAME https://github.com/xxx/xxx -f
+```
+
+接下来就可以安装刚才添加的仓库中的 chart 了。
+安装前请注意，chart 通常提供许多可配置的值。
+这些值都有默认值，多数情况下需要覆盖其中一些值，
+例如数据库用户名和密码。你可以根据需要编写自己的 `values.yaml`，
+然后用 `--values/-f` 指定该文件。
+
+``` bash
+teachart install REPO_NAME -f PATH_TO_VALUES_YAML
+```
+
+有时 chart 没有提供你想修改的配置项。
+可以用 `--set` 调整 Docker Compose 配置。
+
+``` bash
+teachart install REPO_NAME --set xxx.xxx.xxx=xxx
+```
+
+安装后，TeaChart 会在工作目录下的 `.teachart` 中生成 Docker Compose YAML 文件。
+请保留 `.teachart` 目录，卸载时还会用到它。
+运行以下命令卸载 chart。
+
+``` bash
+teachart uninstall
+```
+
+使用 `-h` 可以查看这里没有列出的其他选项。
+
+#### 命令一览
+
+运行 `teachart <command> -h` 查看所有选项。
+
+| 命令 | 说明 |
+| --- | --- |
+| `teachart init` | 初始化一个 TeaChart chart |
+| `teachart template REPO_NAME` | 在本地渲染模板 |
+| `teachart convert CHART` | 将标准 Helm chart 转换为 Docker Compose 项目 |
+| `teachart lint [PATHS]` | 检查 chart |
+| `teachart repo` | 添加、移除或列出 chart 仓库 |
+| `teachart repo add NAME URL` | 添加 chart 仓库 |
+| `teachart repo list` | 列出所有 chart 仓库 |
+| `teachart repo remove NAME` | 移除 chart 仓库 |
+| `teachart install REPO_NAME` | 安装 chart |
+| `teachart uninstall` (`del`, `delete`, `un`) | 卸载已部署的应用 |
+| `teachart version` | 显示版本信息 |
+| `teachart help [command]` | 查看指定命令的帮助 |
+| `teachart completion` | 为指定的 shell 生成自动补全脚本 |
+| `teachart completion bash` | 为 bash 生成自动补全脚本 |
+| `teachart completion fish` | 为 fish 生成自动补全脚本 |
+| `teachart completion powershell` | 为 PowerShell 生成自动补全脚本 |
+| `teachart completion zsh` | 为 zsh 生成自动补全脚本 |
+
+| 全局选项 | 说明 |
+| --- | --- |
+| `--compose-bin string` | Docker Compose 可执行文件的路径，默认为 `"docker"`。 |
+| `-q, --quiet` | 将日志级别设为 warn。 |
+| `--debug` | 将日志级别设为 debug，同时禁用 --quiet/-q。 |
+| `--log-level string` | 设置日志级别，默认为 "info"。指定 --debug 或 --quiet/-q 时忽略此选项。 |
+| `--project-directory string` | Docker Compose 项目目录。 |
+| `-p, --project-name string` | Docker Compose 项目名称，同时也是 Helm 发布名称。 |
+| `--temp-dir-name string` | 存放生成的 Docker Compose 文件的临时目录，默认为 `".teachart"`。 |
+| `-h, --help` | 显示 teachart 的帮助信息。 |
+
+### 使用标准 Helm chart
+
+除了 TeaChart 自己的 chart，`teachart` 也能使用标准 Helm chart。
+它先用 Helm 引擎渲染 chart，结果与 `helm template` 相同，
+然后将 Kubernetes 资源转换为 Docker Compose 项目。
+只需 Docker，无需安装 `helm` 可执行文件或搭建 Kubernetes 集群。
+
+#### Chart 类型
+
+如果 `Chart.yaml` 包含 `apiVersion` 字段，就会被识别为标准 Helm chart。
+否则会被识别为 TeaChart chart，用法见上文。
+`install`、`template` 和 `convert` 支持用 `--chart-type auto|helm|teachart` 指定类型，默认为 `auto`。
+强制指定了错误的类型时，命令会失败并提示 chart 类型可能有误。
+
+#### Chart 来源
+
+``` bash
+# local directory or .tgz file
+teachart convert ./mychart
+teachart convert ./mychart-0.1.0.tgz
+# Helm repository, --version is a version constraint (latest by default)
+teachart convert --repo https://stefanprodan.github.io/podinfo podinfo --version 6.5.0
+# OCI registry
+teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
+# git repository added by `teachart repo add` (existing behaviour)
+teachart install REPO_NAME
+```
+
+- 如果参数指向本地已有的路径，TeaChart 始终优先使用该路径。
+  要使用同名 Git 仓库，请直接写仓库名，省略 `./`，
+  并确保当前目录下没有同名目录。
+- `--repo` 和 `oci://` 地址不能同时使用。
+- Helm 仓库和 OCI 注册表都可使用 `--username` 和 `--password`。
+  对于 OCI，也会使用 `helm registry login` 或 `docker login` 保存的凭据。
+- 子 chart 依赖从 `charts/` 目录加载。
+  TeaChart 会自动获取已在 `Chart.yaml` 声明但尚未下载的依赖，
+  行为与 `helm dependency build` 相同。`condition` 和 `tags` 的行为与 Helm 相同。
+
+#### 命令
+
+``` bash
+# write compose.yaml and files/ to ./demo-compose (or the directory given by -o)
+teachart convert ./mychart -p demo
+teachart convert ./mychart -p demo -o ./out --force
+# print the compose YAML, or the rendered Kubernetes manifests
+teachart template ./mychart -p demo
+teachart template ./mychart -p demo --show-manifests
+# run and remove the chart as a compose project
+teachart install ./mychart -p demo --publish-all
+teachart uninstall -p demo
+# convert without starting containers, and report everything that is skipped
+teachart lint ./mychart -p demo
+```
+
+- `convert` 会写出 `compose.yaml`，并将其引用的配置和密钥文件写到与 `compose.yaml` 同级的 `files/` 目录中。
+  你可以把整个目录复制到任意位置，运行 `docker compose up` 启动项目。
+  默认输出目录为 `./<release>-compose`。
+  如果目录已存在且非空，命令会失败，除非指定 `--force`。
+  警告写入标准错误，标准输出的最后一行是输出目录。
+- `-p/--project-name` 同时指定 Helm 发布名称和 Compose 项目名称。
+  `--namespace`（默认为 `default`）和 `--kube-version` 分别设置 `.Release.Namespace` 和 `.Capabilities.KubeVersion`。
+- 使用 `--strict` 时，只要有资源或字段被跳过，命令就会以非零状态码退出，不会写入文件或启动服务。
+- `--set`、`--set-string`、`--set-file`、`--set-json`、`--set-literal` 和 `-f` 用法不变，
+  配置值会按 `values.schema.json` 校验。
+- `install` 将结果写入 `.teachart` 并运行 `docker compose up`。
+  安装完成后会显示 `NOTES.txt`。`uninstall` 的用法与 TeaChart chart 相同。
+- 写入或启动前，TeaChart 会用 Compose 加载器校验转换后的项目。
+
+#### 端口发布
+
+- `NodePort` 和 `LoadBalancer` 服务的端口会发布到宿主机。
+  宿主机端口优先使用 `nodePort`，未设置时使用 `port`。容器端口为 `targetPort`。
+- `ClusterIP` 服务默认不发布端口。指定 `--publish-all` 后，
+  会按 `port:targetPort` 发布。
+- 无头服务（`clusterIP: None`）只添加网络别名。
+- 每个服务都会为其选中的工作负载对应的 Compose 服务添加 `<svc>`、`<svc>.<namespace>`、`<svc>.<namespace>.svc` 和
+  `<svc>.<namespace>.svc.cluster.local` 这几个别名，
+  让 chart 中使用的 Kubernetes 服务地址能在 Compose 网络内解析。
+- 别名无法改变端口。如果 `port` 与 `targetPort` 不同，
+  其他容器必须连接到 `targetPort`。此时会显示警告。
+- 如果多个服务发布了相同的宿主机端口，警告会列出冲突的端口。
+  启动是否失败取决于 `docker compose up`。
+
+#### 映射关系
+
+| Kubernetes 资源或字段 | Compose 转换结果 |
+|---|---|
+| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。`replicas` 转为 `deploy.replicas`（多副本 StatefulSet 只启动 1 个副本并显示警告） |
+| DaemonSet | 只有 1 个副本的服务，并显示警告 |
+| Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
+| CronJob | 跳过并显示警告 |
+| initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully` |
+| image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
+| resources limits / requests | `deploy.resources.limits` / `reservations` |
+| livenessProbe (exec) | `healthcheck`。由于镜像中可能没有 curl 或 nc，`httpGet` 和 `tcpSocket` 探针会被跳过并显示警告 |
+| Service | 为选中的工作负载添加网络别名，见“端口发布” |
+| Service 端口 | 按“端口发布”一节的规则发布 |
+| 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
+| 作为卷挂载的 Secret | Compose `secrets`。解码后以 0600 权限写入 `files/`，挂载到原路径 |
+| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 命名卷 `<pvc name>` |
+| emptyDir | 匿名卷（`medium: Memory` 时为 tmpfs） |
+| hostPath | 绑定挂载相同路径 |
+| 所有工作负载 | 加入同一个默认网络 |
+| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
+
+#### 限制
+
+- Helm 测试钩子（`templates/tests/`）和所有带 `helm.sh/hook` 注解的资源都会被跳过并显示警告，
+  `pre-install` 和 `post-install` Job 除外。
+- CronJob 和选择器没有匹配到任何工作负载的 Service 会被跳过。
+- 只转换 `exec` 存活探针，不转换 `httpGet` 和 `tcpSocket` 探针。
+- StatefulSet 和 DaemonSet 始终只运行一个副本。
+- 如果两个不同类型的工作负载同名，第二个会加上类型后缀（例如 `-statefulset`）并显示警告。
+- `lookup` 与 `helm template` 一样返回空结果。
+- 在 Windows 上，`hostPath` 按原样写入，能否使用取决于 Docker Desktop。
+  Windows 上不强制执行 Secret 文件的 0600 权限。
+
+### Chart 开发指南
+
+#### 创建 chart
+
+在项目目录中运行 `teachart init -n NAME`。名称长度为 1 到 250 个字符，可用 ASCII 字母、数字、点、下划线和连字符。
+如果要生成的文件已存在，TeaChart 会显示警告并覆盖文件。
+
+``` bash
+teachart init -n demo
+```
+
+| 路径 | 用途 |
+| --- | --- |
+| `demo/Chart.yaml` | Chart 元数据。`init` 会设置名称和说明，并将 `version` 和 `appVersion` 都初始化为 `0.0.1`。省略 `apiVersion` 即可自动识别为 TeaChart chart。 |
+| `demo/values.yaml` | 模板的默认值。生成的文件中只有注释。 |
+| `demo/NOTES.txt` | 给用户的使用说明。将此文件移到 `templates/` 下，安装完成后就会显示。 |
+| `demo/templates/` | 存放 Compose 文件、脚本和其他模板的空目录。 |
+
+#### 配置值和模板
+
+例如，要用 BusyBox 提供一个网页，请在 `demo/values.yaml` 中加入以下一行。
+
+``` yaml
+image: busybox:1.37
+```
+
+用户可以用 `-f` 或 `--set` 覆盖默认值。要在渲染前校验合并后的值，请在 `demo/values.schema.json` 中编写 JSON Schema。
+例如，下面的规则要求 `image` 是字符串，因此传入 `--set image=123` 会导致校验失败。
+
+``` json
+{"type": "object", "properties": {"image": {"type": "string"}}}
+```
+
+TeaChart 使用 Helm 模板引擎。请用 `.TeaChart` 代替 `.Chart`。
+
+| 字段 | 值 |
+| --- | --- |
+| `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | 来自 `Chart.yaml` 的字段，通过 Helm 的 `chart.Metadata` 提供。 |
+| `.TeaChart.ProjectName` | Compose 项目名称，默认取项目目录路径的最后一段。 |
+| `.TeaChart.ProjectDir` | 项目目录，默认为当前工作目录。 |
+| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。 |
+| `.TeaChart.IsRoot` | 对于根 chart，值为 `true`。 |
+
+用 `.Values` 读取合并后的值，用 `.Files` 访问 chart 附带的其他文件，用 `.Template` 获取当前模板的名称和基础路径。
+渲染器还定义了 `.Release`、`.Capabilities` 和 `.Subcharts`。TeaChart 没有为 `.Release` 和 `.Capabilities` 赋值，对子 chart 的支持也不完整。
+
+在项目目录中创建脚本目录，并将说明文件移到 `templates/` 下。
+安装成功后，TeaChart 会显示渲染后的 `templates/NOTES.txt`。chart 根目录下的文件不在模板目录中。
+
+``` bash
+mkdir -p demo/templates/scripts
+mv demo/NOTES.txt demo/templates/NOTES.txt
+```
+
+将启动脚本保存为 `demo/templates/scripts/start.sh`。
+
+``` sh
+#!/bin/sh
+set -eu
+mkdir -p /www
+echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
+exec httpd -f -p 8080 -h /www
+```
+
+在 `demo/templates/compose.yaml` 中用 `{{ .TeaChart.TempDir }}` 挂载生成的脚本。
+
+``` yaml
+services:
+  web:
+    image: {{ .Values.image | quote }}
+    volumes:
+      - "{{ .TeaChart.TempDir }}/scripts/start.sh:/start.sh:ro"
+    command: ["/start.sh"]
+    ports:
+      - "127.0.0.1:8080:8080"
+```
+
+TeaChart 将每个非空的渲染结果保存到项目目录下的 `.teachart/` 中，保留相对于 `templates/` 的路径。
+例如，`templates/scripts/start.sh` 会生成 `.teachart/scripts/start.sh`。
+
+- 所有渲染后非空的 `.yaml` 和 `.yml` 文件都会作为配置文件传给 Docker Compose。
+- 创建 `.sh` 文件时权限为 `0755`，其他文件为 `0644`。
+- 将共用模板定义放在文件名以 `_` 开头的文件中，例如 `_helpers.tpl`。这些局部模板不会单独生成文件。
+- 请保留 `--temp-dir-name` 的默认值。修改它会改变 `.TeaChart.TempDir`，但 TeaChart 仍将文件写入 `.teachart/`。
+
+#### 在本地试用 chart
+
+在 `demo/` 的父目录中运行以下命令。`teachart template` 会显示渲染后的文件，加上 `--save` 即可写入磁盘。
+`teachart lint` 会以严格模式渲染并检查 Compose 配置。
+
+``` bash
+teachart template --dir ./demo
+teachart lint ./demo
+```
+
+用 `--dir` 可以直接安装本地 chart，无需先运行 `teachart repo add`。
+打开 <http://127.0.0.1:8080/> 即可看到 `Hello from demo`，然后在同一项目目录中运行 `teachart uninstall` 卸载。
+
+``` bash
+teachart install --dir ./demo
+```
+
+### TeaChart 开发指南
+
+#### 搭建开发环境
+
+建议在 [Dev Container](.devcontainer/devcontainer.json) 中打开本仓库。
+容器提供 Go 1.27 和 Docker-in-Docker，创建后会执行 `make deps`。
+手动搭建环境时，请安装 Go 1.27.0 或更高版本（见 [go.mod](go.mod)）、Docker、GNU make 和 Git。
+使用提供 `date`、`grep` 和 `cut` 的 shell，在仓库根目录中运行 `make deps`。
+
+#### 构建和测试
+
+| 命令 | 作用 |
+| --- | --- |
+| `make deps` | 下载 Go 模块并安装开发工具。 |
+| `make build` | 在仓库根目录构建 `teachart` 可执行文件。运行 `./teachart version` 验证。 |
+| `make test` | 运行 Go 测试。用 `TEST_TAGS` 指定构建标签，`GOTESTFLAGS` 传递额外的 `go test` 选项，例如 `make test TEST_TAGS=integration GOTESTFLAGS='-v -count=1'`。 |
+| `make lint` | 运行 `golangci-lint`。 |
+| `make lint-fix` | 运行 `golangci-lint` 并自动修复可以修复的问题。 |
+| `make checks` | 运行 `make tidy`，检查 `go.mod` 和 `go.sum` 是否有变动，然后运行 `misspell` 和 `govulncheck`。 |
+| `make tidy` | 使用 `go.mod` 中指定的兼容版本运行 `go mod tidy`。 |
+
+提交拉取请求前，请在本地依次运行以下命令。每次提交拉取请求或向 `main` 推送时，[CI](.github/workflows/build-tests.yml) 都会在 Ubuntu 上执行这些命令。
+
+``` bash
+make deps
+make checks
+make lint
+make build
+make test
+```
+
+#### 代码结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `cmd/teachart` | 命令行命令和选项 |
+| `pkg/app` | 默认值和 chart 初始文件 |
+| `pkg/compose` | Docker Compose 客户端 |
+| `pkg/convert` | 将 Kubernetes 资源转换为 Compose 项目 |
+| `pkg/engine` | TeaChart 模板渲染和文件输出 |
+| `pkg/helmchart` | 检测 chart 类型，定位、加载和渲染标准 Helm chart |
+| `pkg/options` | 全局选项和 chart 选项 |
+| `pkg/repo` | 用 `go-git` 管理 Git 仓库 |
+| `pkg/values` | 供模板使用的 TeaChart 元数据 |
+| `tests/data` | 测试数据 |
+
+## 许可证
+
+TeaChart 采用 MIT 许可证，并附加了排除 Forgejo 相关方的条款。
+完整条款见 [LICENSE](LICENSE)。

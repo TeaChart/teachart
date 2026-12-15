@@ -1,5 +1,7 @@
 # TeaChart
 
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+
 TeaChart is a tool for managing docker containers like Helm Chart.
 As usual, we use [docker compose](https://github.com/docker/compose) to manage our docker containers.
 But for some big systems which have lots of containers, we devote our energy in maintaining config files.
