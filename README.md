@@ -92,9 +92,18 @@ You can use `--set` flag to change the docker compose config file, what ever you
 teachart install REPO_NAME --set xxx.xxx.xxx=xxx
 ```
 
-After the installation, teachart will generate docker compose yaml files in `.teachart` under the work directory.
-Ensure not deleting `.teachart` folder, as it will be used when uninstall the chart.
-You can uninstall the chart by the following command.
+Keep the temporary directory (by default, `.teachart` in the working directory). It contains the generated Docker Compose YAML files.
+On success, `install` also saves an install record at `<temp dir>/teachart-release.json` (default `.teachart/teachart-release.json`, mode `0600`).
+It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
+
+`status` and `upgrade` use this record. For example, check the deployment and upgrade to a specific version.
+
+``` bash
+teachart status
+teachart upgrade --version 1.2.3
+```
+
+A full uninstall also deletes the install record.
 
 ``` bash
 teachart uninstall
@@ -117,6 +126,10 @@ Run `teachart <command> -h` for all flags.
 | `teachart repo list` | List all chart repos. |
 | `teachart repo remove NAME` | Remove a chart repo. |
 | `teachart install REPO_NAME` | Install a chart |
+| `teachart status` | Show the current project's chart, version and service states |
+| `teachart list` (`ls`) | List projects deployed by teachart on this machine |
+| `teachart logs [SERVICE...]` | Show Compose logs for all or selected services. Supports `-f`, `-n`, `--since`, `--until`, `-t`, `--no-color` and `--no-log-prefix` as in `docker compose logs`. |
+| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values. Omitted options reuse the install record. `--reset-values` discards saved values. `--remove-orphans` defaults to `true`. |
 | `teachart uninstall` (`del`, `delete`, `un`) | uninstall a deploy |
 | `teachart version` | print the version information |
 | `teachart help [command]` | Help about any command |

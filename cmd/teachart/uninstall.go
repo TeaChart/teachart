@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/compose"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/release"
 )
 
 type uninstallOptions struct {
@@ -106,10 +107,18 @@ func runUninstall(ctx context.Context, client *compose.Client, opts *uninstallOp
 			return err
 		}
 	}
-	if shouldRemoveTempDir(opts.cleanTemp, services, remaining) {
-		if err := os.RemoveAll(opts.GetTempDir()); err != nil {
-			return errors.Wrap(err, "Remove temp directory error")
-		}
+	return cleanupUninstall(opts.GetTempDir(), opts.cleanTemp, services, remaining)
+}
+
+func cleanupUninstall(dir string, cleanTemp bool, services, remaining []string) error {
+	if len(services) == 0 && !cleanTemp {
+		return release.Remove(dir)
 	}
-	return nil
+	if !shouldRemoveTempDir(cleanTemp, services, remaining) {
+		return nil
+	}
+	if len(services) > 0 {
+		return release.CleanDir(dir)
+	}
+	return errors.Wrap(os.RemoveAll(dir), "Remove temp directory error")
 }

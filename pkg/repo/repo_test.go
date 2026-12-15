@@ -145,6 +145,9 @@ func TestRepoCheckoutRollback(t *testing.T) {
 			after, err := c.gitRepo.Reference(plumbing.HEAD, false)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
+			head, err := c.HeadCommit()
+			require.NoError(t, err)
+			require.Equal(t, old.String(), head)
 			if mode == "commit" {
 				ref, err := c.gitRepo.Reference(plumbing.Master, false)
 				require.NoError(t, err)

@@ -17,10 +17,13 @@ import (
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
 type helmOptions struct {
+	expectedSource string
+
 	chartType   string
 	namespace   string
 	kubeVersion string
@@ -30,6 +33,10 @@ type helmOptions struct {
 
 func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
 	f.StringVar(&h.chartType, "chart-type", string(helmchart.TypeAuto), "chart type: auto, helm or teachart. auto detects the type from Chart.yaml")
+	addHelmRenderFlags(f, h)
+}
+
+func addHelmRenderFlags(f *pflag.FlagSet, h *helmOptions) {
 	f.StringVar(&h.namespace, "namespace", "default", "namespace of the Helm release, used by standard Helm charts")
 	f.StringVar(&h.kubeVersion, "kube-version", "", "Kubernetes version used for .Capabilities.KubeVersion, used by standard Helm charts")
 	f.BoolVar(&h.publishAll, "publish-all", false, "also publish ClusterIP services to the host as port:targetPort, used by standard Helm charts")
@@ -37,9 +44,12 @@ func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
 }
 
 type resolvedChart struct {
+	metadata  *chart.Metadata
+	values    map[string]interface{}
 	path      string
 	chartType helmchart.ChartType
 	source    helmchart.Source
+	kind      helmchart.SourceKind
 	// forced is true when --chart-type was set to helm or teachart.
 	forced bool
 }
@@ -68,11 +78,15 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		return nil, err
 	}
 
+	kind := source.Kind()
+	if h.expectedSource != "" && kind.String() != h.expectedSource {
+		return nil, fmt.Errorf("chart source changed: recorded %s, resolved %s", h.expectedSource, kind)
+	}
 	var path string
 	switch {
-	case source.Kind() == helmchart.SourceGit && chart.Dir != "":
+	case kind == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
-	case source.Kind() == helmchart.SourceGit:
+	case kind == helmchart.SourceGit:
 		path, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
 	default:
 		path, err = helmchart.Locate(ctx, source)
@@ -92,6 +106,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		path:      path,
 		chartType: chartType,
 		source:    source,
+		kind:      kind,
 		forced:    wantedType != helmchart.TypeAuto,
 	}, nil
 }
@@ -125,11 +140,13 @@ func renderHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *hel
 	if err != nil {
 		return nil, hintIfForced(chart, err)
 	}
+	chart.metadata = loaded.Metadata
 	rendered, err := helmchart.Render(loaded, helmchart.RenderOptions{
-		ReleaseName: global.GetProjectName(),
-		Namespace:   h.namespace,
-		KubeVersion: h.kubeVersion,
-		Values:      valueOpts,
+		ReleaseName:  global.GetProjectName(),
+		Namespace:    h.namespace,
+		KubeVersion:  h.kubeVersion,
+		Values:       valueOpts,
+		MergedValues: chart.values,
 	})
 	if err != nil {
 		return nil, hintIfForced(chart, err)

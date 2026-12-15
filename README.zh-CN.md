@@ -92,9 +92,18 @@ teachart install REPO_NAME -f PATH_TO_VALUES_YAML
 teachart install REPO_NAME --set xxx.xxx.xxx=xxx
 ```
 
-安装后，TeaChart 会在工作目录下的 `.teachart` 中生成 Docker Compose YAML 文件。
-请保留 `.teachart` 目录，卸载时还会用到它。
-运行以下命令卸载 chart。
+请保留临时目录（默认为工作目录下的 `.teachart`），其中存放着生成的 Docker Compose YAML 文件。
+`install` 成功后还会将安装记录保存到 `<临时目录>/teachart-release.json`（默认为 `.teachart/teachart-release.json`，权限为 `0600`）。
+记录包含 chart、版本或提交以及你传入的 values，不会保存通过认证选项传入的仓库凭据。
+
+`status` 和 `upgrade` 都会读取这份记录。下面的示例先查看部署状态，再升级到指定版本。
+
+``` bash
+teachart status
+teachart upgrade --version 1.2.3
+```
+
+完整卸载时会一并删除安装记录。
 
 ``` bash
 teachart uninstall
@@ -117,6 +126,10 @@ teachart uninstall
 | `teachart repo list` | 列出所有 chart 仓库 |
 | `teachart repo remove NAME` | 移除 chart 仓库 |
 | `teachart install REPO_NAME` | 安装 chart |
+| `teachart status` | 显示当前项目的 chart、版本和各服务的状态 |
+| `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
+| `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志。`-f`、`-n`、`--since`、`--until`、`-t`、`--no-color` 和 `--no-log-prefix` 的用法与 `docker compose logs` 相同 |
+| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署。未指定的选项沿用安装记录中的设置。`--reset-values` 会丢弃已保存的 values。`--remove-orphans` 默认为 `true` |
 | `teachart uninstall` (`del`, `delete`, `un`) | 卸载已部署的应用 |
 | `teachart version` | 显示版本信息 |
 | `teachart help [command]` | 查看指定命令的帮助 |

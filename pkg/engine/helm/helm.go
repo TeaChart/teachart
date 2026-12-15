@@ -10,13 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
-	helm_values "helm.sh/helm/v3/pkg/cli/values"
 	helm_engine "helm.sh/helm/v3/pkg/engine"
-	"helm.sh/helm/v3/pkg/getter"
 )
 
 type Helm struct {
@@ -44,13 +43,7 @@ func New(chartDir string, teachart *values.TeaChart, strict bool) (*Helm, error)
 	}, nil
 }
 
-func (h *Helm) getRenderValues(valueOpts helm_values.Options) (chartutil.Values, error) {
-	// user define values
-	userValues, err := valueOpts.MergeValues(getter.Providers{})
-	if err != nil {
-		return nil, err
-	}
-
+func (h *Helm) getRenderValues(userValues map[string]interface{}) (chartutil.Values, error) {
 	top := map[string]interface{}{}
 	values, err := chartutil.CoalesceValues(h.chart, userValues)
 	if err != nil {
@@ -72,6 +65,9 @@ func (h *Helm) save(files map[string]string) error {
 		}
 
 		path := h.getSavePath(fileName)
+		if strings.EqualFold(path, release.Path(h.teachart.TempDir)) {
+			return fmt.Errorf("template %s conflicts with the release record", fileName)
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}

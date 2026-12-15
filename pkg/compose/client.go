@@ -32,8 +32,7 @@ type Client struct {
 	services       []string
 }
 
-// NewClient returns a new docker compose client
-// projectOpts.ConfigPaths should be provided
+// Only Up and Config load Compose files from projectOpts.ConfigPaths.
 func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Client, error) {
 	dockerCli, err := docker_cmd.NewDockerCli()
 	if err != nil {
@@ -106,7 +105,7 @@ func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpO
 }
 
 func (c *Client) ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error) {
-	containers, err := c.composeService.Ps(ctx, c.ProjectName, api.PsOptions{All: true})
+	containers, err := c.Ps(ctx, c.ProjectName, true)
 	if err != nil {
 		return nil, fmt.Errorf("list containers for project %q: %w", c.ProjectName, err)
 	}
