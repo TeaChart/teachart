@@ -11,7 +11,7 @@ TeaChart 把应用打包成可在 [Docker Compose](https://github.com/docker/com
 Kubernetes 用 YAML 清单描述资源。不同团队可以用同一个 [Helm](https://github.com/helm/helm) chart 生成适合各自环境的清单。
 TeaChart 之于 Docker Compose，就像 Helm 之于 Kubernetes。Compose 文件描述一次部署，chart 则把生成这份文件的模板和默认值打包在一起。
 
-- **参数化。** Compose 支持 `${VAR}`、`${VAR:-default}`、`profiles`、`include` 和 `extends`，但缺少通用的模板逻辑。TeaChart 利用 Helm 的条件、循环和可复用的辅助模板，按需启停整个服务或生成多份相似的配置。
+- **参数化。** Compose 支持 `${VAR}`、`${VAR:-default}`、`profiles`、`include` 和 `extends`，但缺少通用的模板逻辑。TeaChart 利用 Helm 的条件、循环和可复用的辅助模板，按需决定生成的配置中是否包含某个服务，或生成多份相似的配置。
 - **本地配置。** 直接修改复制来的 Compose 文件，日后就很难合并上游的改动。使用 TeaChart 时，作者维护模板，你在重新安装兼容的 chart 时可以用 `-f` 沿用自己的 `values.yaml`。
 - **输入校验。** Compose 的环境变量没有内置的应用配置校验规则。chart 在 `values.yaml` 中列出默认值，还可以用 `values.schema.json` 在渲染前检查类型错误。
 - **配套文件。** Compose 可以挂载配置文件和脚本。TeaChart 用同一组参数渲染 Compose 文件、应用配置和初始化脚本。
