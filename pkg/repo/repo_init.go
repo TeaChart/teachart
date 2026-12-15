@@ -3,7 +3,9 @@
 package repo
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -36,12 +38,18 @@ func (c *Client) Init(url string) error {
 
 func (c *Client) ValidateChart() error {
 	data, err := os.ReadFile(filepath.Join(c.path, "Chart.yaml"))
-	if err == nil {
-		var chart any
-		err = yaml.Unmarshal(data, &chart)
-	}
 	if err != nil {
 		return fmt.Errorf("%w: Chart.yaml: %w", ErrNotChart, err)
 	}
-	return nil
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var document any
+		err := decoder.Decode(&document)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%w: Chart.yaml: %w", ErrNotChart, err)
+		}
+	}
 }
