@@ -38,6 +38,43 @@ func produceFixture(t *testing.T, name string) *types.Project {
 	return produce(t, string(data))
 }
 
+func TestRoundTripPortlessTargets(t *testing.T) {
+	p := produceFixture(t, "portless.yaml")
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	for name, owner := range map[string]string{"implicit": "single", "explicit": "single", "published": "multi-server"} {
+		svc := decode[core.Service](t, docs, "Service/"+name)
+		selector := labels.SelectorFromSet(svc.Spec.Selector)
+		for _, key := range []string{"single", "multi-server", "multi-helper"} {
+			pod := decode[apps.Deployment](t, docs, "Deployment/"+key).Spec.Template
+			require.Empty(t, pod.Spec.Containers[0].Ports)
+			require.Equal(t, key == owner, selector.Matches(labels.Set(pod.Labels)), "Service %s selecting %s", name, key)
+		}
+	}
+}
+
+func TestPortlessSelectorWithoutContainerOrder(t *testing.T) {
+	p := produceFixture(t, "portless.yaml")
+	for key, svc := range p.Services {
+		svc.Ports = nil
+		p.Services[key] = svc
+	}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningNotice, Message: "Service published: no primary container recorded for target port 80, using multi-helper"})
+	primary := p.Services["multi-server"]
+	primary.Networks["default"].Ipv4Address = "10.213.255.254"
+	r, err = Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	selector := labels.SelectorFromSet(decode[core.Service](t, docs, "Service/published").Spec.Selector)
+	for _, key := range []string{"multi-server", "multi-helper"} {
+		pod := decode[apps.Deployment](t, docs, "Deployment/"+key).Spec.Template
+		require.Equal(t, key == "multi-server", selector.Matches(labels.Set(pod.Labels)))
+	}
+}
+
 func TestRoundTripSidecarSelectors(t *testing.T) {
 	p := produceFixture(t, "sidecar.yaml")
 	for _, declared := range []bool{false, true} {
@@ -107,6 +144,41 @@ func TestRoundTripEnvFromAndOverrides(t *testing.T) {
 	env = environment("services.web-nginx.env.POD_NAME=override", "services.web-nginx.env.ADDRESS=")
 	require.Equal(t, core.EnvVar{Name: "POD_NAME", Value: "override"}, env[1])
 	require.Equal(t, core.EnvVar{Name: "ADDRESS", Value: ""}, env[2])
+}
+
+func TestRoundTripEnvShadowing(t *testing.T) {
+	data, err := os.ReadFile("testdata/env-order.yaml")
+	require.NoError(t, err)
+	for _, region := range []string{"west", "$(REGION)-west"} {
+		t.Run(region, func(t *testing.T) {
+			p := produce(t, strings.Replace(string(data), "value: west", "value: '"+region+"'", 1))
+			app := p.Services["app"]
+			literal := "added"
+			app.Environment["ADDED"] = &literal
+			check := func(finalRegion, finalVersion string, overrides ...string) {
+				t.Helper()
+				r, err := Convert(p, "")
+				require.NoError(t, err)
+				web := decode[apps.Deployment](t, render(t, r, overrides...), "Deployment/app")
+				env := web.Spec.Template.Spec.Containers[0].Env
+				require.Len(t, env, 11)
+				require.ElementsMatch(t, []core.EnvVar{
+					{Name: "HOST", Value: "some-host"}, {Name: "REGION", Value: "east"},
+					{Name: "TEXT", Value: "$$(HOST)"}, {Name: "COST", Value: "$$1 $$$$"},
+				}, env[:4])
+				require.Equal(t, []core.EnvVar{
+					{Name: "ADDRESS", Value: "$(REGION)"}, {Name: "REGION", Value: finalRegion},
+					{Name: "VERSION", Value: "first"}, {Name: "COPY", Value: "$(VERSION)"},
+					{Name: "VERSION", Value: finalVersion}, {Name: "AFTER", Value: "$(REGION)-$(VERSION)"},
+					{Name: "ADDED", Value: "added"},
+				}, env[4:])
+			}
+			check(region, "second")
+			app.Extensions[xkube.Key].(object)["environment"] = object{"REGION": "extension", "VERSION": "new"}
+			check("extension", "new")
+			check("override", "latest", "services.app.env.REGION=override", "services.app.env.VERSION=latest")
+		})
+	}
 }
 
 func TestRoundTripIdentity(t *testing.T) {

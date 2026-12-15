@@ -9,6 +9,26 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+func TestInheritedEnvironment(t *testing.T) {
+	decode := func(items ...any) (Workload, error) {
+		return DecodeService("web", map[string]any{Key: map[string]any{"container": map[string]any{"envFrom": items}}})
+	}
+	entry := map[string]any{"name": "TEXT", "value": ""}
+	w, err := decode(entry)
+	require.NoError(t, err)
+	require.Equal(t, []InheritedEnv{{Name: "TEXT", Value: ""}}, w.Container.EnvFrom)
+	for field, item := range map[string]any{
+		"name":  map[string]any{"value": "x"},
+		"value": map[string]any{"name": "X", "value": 123},
+		"typo":  map[string]any{"name": "X", "value": "x", "typo": true},
+	} {
+		_, err = decode(item)
+		require.ErrorContains(t, err, "services.web.x-kubernetes.container.envFrom[0]."+field)
+	}
+	_, err = decode(entry, entry)
+	require.ErrorContains(t, err, "envFrom[1].name")
+}
+
 func TestContainerPortPresence(t *testing.T) {
 	for _, ports := range [][]corev1.ContainerPort{nil, {}} {
 		w, err := DecodeService("web", map[string]any{Key: Workload{Container: Container{Ports: ports}}})

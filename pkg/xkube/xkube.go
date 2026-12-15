@@ -37,7 +37,13 @@ type Port struct {
 	Protocol   string `json:"protocol,omitempty"`
 }
 
+type InheritedEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type Container struct {
+	EnvFrom []InheritedEnv `json:"envFrom,omitempty"`
 	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
 	Env     []map[string]any       `json:"env,omitempty"`
 	Command []string               `json:"command,omitempty"`
@@ -161,6 +167,13 @@ func decode(path string, ext map[string]any, dst any) error {
 		return err
 	}
 	if _, ok := dst.(*Workload); ok {
+		container, _ := obj["container"].(map[string]any)
+		inherited, _ := container["envFrom"].([]any)
+		for i, raw := range inherited {
+			if entry, ok := raw.(map[string]any); ok && entry["value"] == nil {
+				return fmt.Errorf("%s.container.envFrom[%d].value: required", path, i)
+			}
+		}
 		ports, _ := obj["ports"].([]any)
 		for i, v := range ports {
 			switch port := v.(type) {
@@ -251,6 +264,13 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 	path := "services." + name + "." + Key
 	if err := decode(path, ext, &w); err != nil {
 		return w, err
+	}
+	seen := map[string]bool{}
+	for i, e := range w.Container.EnvFrom {
+		if e.Name == "" || seen[e.Name] {
+			return w, fmt.Errorf("%s.container.envFrom[%d].name: expected a unique non-empty name", path, i)
+		}
+		seen[e.Name] = true
 	}
 	for i, raw := range w.Container.Env {
 		field := fmt.Sprintf("%s.container.env[%d]", path, i)

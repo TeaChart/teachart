@@ -116,12 +116,16 @@ func (u *unit) containerPort(p xkube.Port) {
 	u.ports = append(u.ports, port)
 }
 
+func targetNumber(p xkube.Port) int64 {
+	if target, ok := p.TargetPort.(int64); ok {
+		return target
+	}
+	return int64(p.Port)
+}
+
 func (u *unit) ownsTarget(p xkube.Port) bool {
 	name, named := p.TargetPort.(string)
-	number := int64(p.Port)
-	if target, ok := p.TargetPort.(int64); ok {
-		number = target
-	}
+	number := targetNumber(p)
 	protocol := cmp.Or(p.Protocol, "TCP")
 	for _, port := range u.ext.Container.Ports {
 		if protocol != cmp.Or(string(port.Protocol), "TCP") {
@@ -134,17 +138,72 @@ func (u *unit) ownsTarget(p xkube.Port) bool {
 	return false
 }
 
-func (u *unit) serves(ports []xkube.Port) bool {
-	// Older projects omit port metadata. An explicit empty list rules out this container.
-	if len(ports) == 0 || u.ext.Container.Ports == nil || slices.ContainsFunc(ports, u.ownsTarget) {
+func (u *unit) serves(port xkube.Port) bool {
+	if u.ownsTarget(port) {
 		return true
 	}
 	for _, sidecar := range u.sidecars {
-		if slices.ContainsFunc(ports, sidecar.ownsTarget) {
+		if sidecar.ownsTarget(port) {
 			return true
 		}
 	}
 	return false
+}
+
+func (u *unit) publishes(p xkube.Port) bool {
+	for _, published := range u.svc.Ports {
+		if int64(published.Target) == targetNumber(p) && cmp.Or(strings.ToUpper(published.Protocol), "TCP") == cmp.Or(p.Protocol, "TCP") {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *builder) selectEndpoints(selected []*unit, service xkube.Service) map[*unit]bool {
+	endpoints := map[*unit]bool{}
+	if len(service.Ports) == 0 {
+		for _, u := range selected {
+			endpoints[u] = true
+		}
+	}
+	for _, p := range service.Ports {
+		matched := false
+		for _, u := range selected {
+			if u.serves(p) {
+				endpoints[u] = true
+				matched = true
+				u.containerPort(p)
+			}
+		}
+		if matched {
+			continue
+		}
+		_, named := p.TargetPort.(string)
+		for _, u := range selected {
+			if u.ext.Container.Ports == nil || !named && u.publishes(p) {
+				endpoints[u] = true
+				u.containerPort(p)
+				matched = true
+			}
+		}
+		if matched || named {
+			continue
+		}
+		// Older selectors lose container order, but only the primary receives the pod IP.
+		for _, u := range selected {
+			if network := u.svc.Networks["default"]; network != nil && network.Ipv4Address != "" {
+				endpoints[u] = true
+				matched = true
+			}
+		}
+		if !matched {
+			endpoints[selected[0]] = true
+			if len(selected) > 1 {
+				b.warn(convert.WarningNotice, "Service %s: no primary container recorded for target port %d, using %s", service.Name, targetNumber(p), selected[0].key)
+			}
+		}
+	}
+	return endpoints
 }
 
 func (b *builder) addServices() error {
@@ -212,18 +271,16 @@ func (b *builder) addServices() error {
 		if len(selected) > 0 {
 			label := "teachart.io/" + dns(s.Name)
 			selector[label] = "true"
+			endpoints := b.selectEndpoints(selected, s)
 			var owner *unit
 			for _, u := range selected {
-				if !u.serves(s.Ports) {
+				if !endpoints[u] {
 					continue
 				}
 				if owner == nil {
 					owner = u
 				}
 				u.labels[label] = "true"
-				for _, p := range s.Ports {
-					u.containerPort(p)
-				}
 			}
 			if owner != nil && !assigned[owner.key] {
 				key = owner.key

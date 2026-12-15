@@ -118,6 +118,20 @@ func dynamicEnv(e object) bool {
 	return strings.Contains(value, "$(") || from["fieldRef"] != nil || from["resourceFieldRef"] != nil
 }
 
+func (u *unit) orderedEnv() ([]object, map[string]int) {
+	c := u.ext.Container
+	entries := make([]object, 0, len(c.EnvFrom)+len(c.Env))
+	for _, v := range c.EnvFrom {
+		entries = append(entries, object{"name": v.Name, "value": v.Value})
+	}
+	entries = append(entries, c.Env...)
+	last := make(map[string]int, len(entries))
+	for i, e := range entries {
+		last[e["name"].(string)] = i
+	}
+	return entries, last
+}
+
 func serviceValues(u *unit) object {
 	svc := u.svc
 	repo, tag := strings.TrimSuffix(svc.Image, ":"), ""
@@ -137,9 +151,10 @@ func serviceValues(u *unit) object {
 			env[k] = *v
 		}
 	}
-	for _, e := range u.ext.Container.Env {
-		name := e["name"].(string)
-		if dynamicEnv(e) {
+	entries, last := u.orderedEnv()
+	for name, i := range last {
+		e := entries[i]
+		if i >= len(u.ext.Container.EnvFrom) && dynamicEnv(e) {
 			delete(env, name)
 		} else if _, ok := env[name]; !ok && e["valueFrom"] == nil {
 			env[name], _ = e["value"].(string)
@@ -242,18 +257,31 @@ func (b *builder) probes(u *unit, c object) {
 	}
 }
 
-// Kubernetes expands references in declaration order. Keep additional values
-// after the original entries so overrides don't reorder their dependencies.
+// Earlier definitions can feed later expressions. Only the last occurrence
+// of each name represents the effective value editable in values.yaml.
 func (b *builder) environment(u *unit) string {
 	var entries, keys strings.Builder
-	for _, e := range u.ext.Container.Env {
+	ordered, last := u.orderedEnv()
+	for i, e := range ordered {
 		name := e["name"].(string)
+		inherited := i < len(u.ext.Container.EnvFrom)
+		if last[name] != i {
+			if inherited {
+				e["value"] = strings.ReplaceAll(e["value"].(string), "$", "$$")
+			}
+			entries.WriteString(indent(2, b.yaml([]object{e})))
+			continue
+		}
 		fmt.Fprintf(&keys, " %q", name)
+		escape := ""
+		if inherited {
+			escape = ` | toString | replace "$" "$$"`
+		}
 		fmt.Fprintf(&entries, `  {{- if hasKey $v.env %q }}
   - name: {{ %q | quote }}
-    value: {{ index $v.env %q | quote }}
-`, name, name, name)
-		if dynamicEnv(e) {
+    value: {{ index $v.env %q%s | quote }}
+`, name, name, name, escape)
+		if !inherited && dynamicEnv(e) {
 			entries.WriteString("  {{- else }}\n")
 			entries.WriteString(indent(2, b.yaml([]object{e})))
 		}
