@@ -176,7 +176,7 @@ teachart uninstall
 | --- | --- |
 | `teachart init` | TeaChart チャートを初期化します。 |
 | `teachart template REPO_NAME` | テンプレートをローカルでレンダリングします。 |
-| `teachart convert CHART` | 標準の Helm チャートを Docker Compose プロジェクトに変換します。 |
+| `teachart convert INPUT` | 標準の Helm チャートを Compose に、または Compose プロジェクトや TeaChart チャートを Helm に変換します。 |
 | `teachart lint [PATHS]` | チャートを検査します。 |
 | `teachart repo` | チャートリポジトリの追加、削除、一覧表示、更新を行います。 |
 | `teachart repo add NAME URL` | チャートリポジトリを追加します。 |
@@ -297,35 +297,220 @@ teachart lint ./mychart -p demo
 
 | Kubernetes のリソースまたはフィールド | Compose への変換結果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。`replicas` は `deploy.replicas` に変換（複数レプリカの StatefulSet は 1 レプリカだけ起動し、警告を表示） |
+| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換 |
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | 警告を表示してスキップ |
 | initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存 |
 | image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck`。イメージに curl や nc が含まれない場合があるため、`httpGet` と `tcpSocket` のプローブは警告を表示してスキップ |
+| livenessProbe (exec) | `healthcheck` |
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
 | ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
 | ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下にモード 0600 で書き込み、元のパスにマウント |
 | PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 名前付きボリューム `<pvc name>` |
-| emptyDir | 匿名ボリューム（`medium: Memory` の場合は tmpfs） |
+| emptyDir | 共有時は名前付きボリューム、それ以外は匿名ボリューム（`medium: Memory` の場合は tmpfs） |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
 
-#### 制限事項
+#### レプリカと環境変数
 
-- Helm のテストフック（`templates/tests/`）と `helm.sh/hook` アノテーションが付いたすべてのリソースは、警告を表示してスキップします。
-  ただし、`pre-install` と `post-install` の Job は例外です。
-- CronJob と、セレクターに一致するワークロードがない Service はスキップします。
-- 変換するのは `exec` の生存確認プローブだけです。`httpGet` と `tcpSocket` のプローブは変換しません。
-- StatefulSet と DaemonSet は常に 1 レプリカで実行します。
-- 種類の異なる二つのワークロードが同名の場合、二つ目の名前に種類を示す接尾辞（例 `-statefulset`）を付け、警告を表示します。
-- `lookup` は `helm template` と同様に空の結果を返します。
-- Windows では `hostPath` をそのまま書き出します。動作するかどうかは Docker Desktop に依存します。
-  Windows では Secret ファイルのモード 0600 は強制されません。
+複数のレプリカを持つ StatefulSet は `db-0`、`db-1` などに分割されます。各レプリカには専用のホスト名、
+`volumeClaimTemplates` に対応する名前付きボリューム、`db-0.headless` やそれに上記の名前空間と DNS 接尾辞を付けたエイリアスが割り当てられます。
+固定ホストポートを公開するのは序数 0 のレプリカだけです。`podManagementPolicy` が `Parallel` でない場合、
+後続のレプリカは `depends_on` で直前のレプリカを待ちます。ヘルスチェックがあれば `service_healthy`、なければ `service_started` を使います。
+
+downward API からは `metadata.name`（Pod 名）、`metadata.namespace`、`status.podIP` を取得できます。
+初期化コンテナを含むいずれかのコンテナが Pod 名や IP を要求すると、Deployment や ReplicaSet の複数レプリカも分割されます。
+`status.podIP` を使うと、最初の通常コンテナに Pod の固定 `ipv4_address` が `10.213.0.0/16` 上で割り当てられます。起動時に Docker がアドレス範囲の重複を報告したら、
+`compose.yaml` のサブネット、アドレス、参照先の値を一緒に変更して再試行してください。
+teachart は `envFrom` を読み込んだ後、`env` 内の `$(VAR)` を宣言順に展開し、続いて `command` と `args` 内の参照を展開します。
+未定義の参照はそのまま残り、`$$` はドル記号一つを表します。
+
+### Compose を Helm に変換する
+
+リポジトリのルートで以下の例のいずれかを実行します。最後の例ではローカルにチェックアウトした TeaChart チャートと values ファイルを使います。
+
+``` bash
+teachart convert tests/data/compose -p demo
+teachart convert tests/data/compose/compose.yaml -p demo -o ./out
+teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.username=kindadmin
+```
+
+- `auto` モードで `.yaml` または `.yml` ファイルを渡す場合、`services` が必要です。Compose は環境変数と `.env` を使って変数を展開します。
+- ディレクトリに `compose.yaml` と `Chart.yaml` がある場合は `Chart.yaml` が優先されます。Compose を使うにはファイルを直接指定してください。
+  `Chart.yaml` がなければ `compose.yaml`、`compose.yml`、`docker-compose.yaml`、`docker-compose.yml` の順に探します。
+- 標準の Helm チャートは前述のとおり Compose に変換します。TeaChart チャートは `-f/--values` や `--set` などの指定を反映して
+  一時ディレクトリにレンダリングしてから変換します。`--chart-type teachart` で種類を明示できます。
+- `-p` でプロジェクト名を指定します。出力先は既定で `./<project>-helm` です。`-o/--output` で変更できます。
+  空でないディレクトリはエラーになります。`--force` を付けるとディレクトリを削除して置き換えます。
+  警告は標準エラー、出力先の絶対パスは標準出力の最終行に表示します。`--strict` ではスキップがあると書き込み前に失敗します。
+  `--publish-all` と `--kube-version` は効果がなく、通知を表示します。
+
+#### 生成されるチャート
+
+`Chart.yaml` にはプロジェクト名、`apiVersion: v2`、`version: 0.1.0` を使います。`templates/` にはサービスごとのテンプレート、
+名前とラベルを定義する `_helpers.tpl`、Service の一覧と `kubectl port-forward` の例を載せた新しい `NOTES.txt` が入ります。
+**名前空間ごとにインストールできるのは 1 リリースだけです。** `http://backend:9000` などのアドレスを引き続き使えるように、
+リソース名にはリリース名を付けずに Compose サービス名を使います。2 回目のインストールは既存リソースとの競合で失敗することがあります。
+
+`values.yaml` を編集するか、Helm で次の設定を上書きできます。`env` に平文のパスワードが含まれることがあるため、チャートは安全に管理してください。
+
+| キー | 設定 |
+|---|---|
+| `services.<name>` | `image.repository`、`image.tag`、`image.pullPolicy`、`replicas`、`env`、`service.type`、`service.ports`、`resources` |
+| `persistence.<volume>` | `size`（既定値 `1Gi`）、`storageClass`（クラス未指定の場合はクラスターの既定値） |
+
+``` bash
+helm lint ./demo-helm
+helm template demo ./demo-helm
+helm install demo ./demo-helm -n demo --create-namespace --wait
+helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --wait
+```
+
+#### マッピング
+
+| Compose | Kubernetes での変換結果 |
+|---|---|
+| `restart` なし、`always` または `unless-stopped` | Deployment。レプリカ数は `deploy.replicas` または `scale`（既定値 1）。PVC を使う場合は `Recreate` |
+| `restart: "no"` または `on-failure` | 一度だけ実行するサービス。直接または間接的に依存する常駐サービスの各 Pod に、依存順に initContainer とボリュームを追加。依存する常駐サービスがなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
+| `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | イメージ、取得ポリシー（`Always`、`Never`、それ以外は `IfNotPresent`）、`command`、`args`、`workingDir` |
+| `environment`、`env_file` | 解決した値を `env` に設定 |
+| 数値の `user`（`uid:gid`）、`privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` の `runAsUser`、`runAsGroup`、特権モード、読み取り専用ルートファイルシステム、ケーパビリティ |
+| `ports`、`expose` | コンテナポートを使う同名の ClusterIP Service。ホストポートが 30000–32767 なら `nodePort` に設定して NodePort に変更。それ以外のホストポートは破棄 |
+| `healthcheck`（`CMD` または `CMD-SHELL`） | exec の生存確認・準備確認プローブ。シェルコマンドには `/bin/sh -c` を使用。間隔、タイムアウト、開始期間、再試行回数から周期、タイムアウト、初期遅延、失敗しきい値を設定 |
+| `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
+| 名前付きボリューム | 同名の PVC。既定は `ReadWriteOnce` |
+| プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
+| 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
+| `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
+| `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444` |
+
+#### `x-kubernetes`
+
+Docker Compose はこれらの拡張を無視します。Kubernetes 専用の設定を追加したり、Helm → Compose で書き込まれたメタデータを再変換用に残したりできます。
+未知の拡張フィールドや型の誤りがあると、フィールドのパスを含むエラーを表示します。
+
+``` yaml
+services:
+  worker:
+    image: busybox:1.37.0
+    command: [httpd, -f, -p, "8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    x-kubernetes:
+      serviceAccountName: worker
+      environment: {BACKEND: "kubernetes"}
+      excludeVolumes: [/var/run/docker.sock]
+      files: {"/etc/worker.conf": "mode=cluster"}
+      ports: [8080]
+x-kubernetes:
+  manifests:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: worker}
+```
+
+| 場所 | フィールドと動作 |
+|---|---|
+| `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
+| 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
+| 同じサービス | `container` は downward API 参照を含む Kubernetes の `env` を宣言順に保持し、`$(VAR)` 式を含む元の `command` と `args`、`containerPort`、`name`、`protocol` を持つ `ports` も保存。再変換で動的な式や名前付きポートを復元 |
+| 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
+| トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定 |
+| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |
+| `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
+| `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
+
+### kind でテストする
+
+通常のテストには 2 GB 以上、Gitea HA サンプルには 8 GB 以上のメモリを確保してください。WSL2 の既定の上限はホストメモリの半分です。
+上限を引き上げるには `%UserProfile%\.wslconfig` の `[wsl2]` に `memory=8GB` 以上を設定します。作業を保存してから PowerShell で
+`wsl --shutdown` を実行し、WSL と Docker を再起動してください。
+
+1. PowerShell で `wsl --install -d Ubuntu` を実行して Ubuntu をインストールします。WSL2 エンジンを使う設定で Docker Desktop をインストールし、
+   **Settings → Resources → WSL Integration** で Ubuntu を有効にして Docker Desktop を起動します。
+2. Ubuntu に [Go](https://go.dev/doc/install) 1.27 以降をインストールし、`sudo apt update && sudo apt install make git curl tar` を実行します。
+   Linux または WSL2（amd64 または arm64）でリポジトリのルートから次のコマンドを実行します。
+
+``` bash
+docker version
+docker compose version
+make kind-tools
+export PATH="$PWD/bin:$PATH"
+make kind-up
+kubectl --context kind-teachart get nodes
+make test-e2e-kind
+```
+
+`make kind-tools` は kind v0.33.0、kubectl v1.37.4、Helm v4.3.3 を `bin/` にインストールします。
+`make kind-up` は `teachart` クラスター（固定イメージ `kindest/node:v1.37.0`）を作成または再利用し、local-path-provisioner v0.0.39 で
+単一ノードの ReadWriteMany テスト用に `teachart-rwx` を設定します。
+
+`make test-e2e-kind` は teachart をビルドし、チャートを変換・検査して一時的な名前空間にインストールします。
+ポート転送でデモを確認し、最後に名前空間を削除します。管理者ログインとランナーの状態も確認するには、事前に [TeaChart/gitea](https://github.com/TeaChart/gitea)
+のチェックアウト先の絶対パスを環境変数 `TEACHART_GITEA_CHART_DIR` に設定してください。未設定なら Gitea のテストをスキップします。
+ツールやコンテキストがない場合もスキップします。既定の `make test` には kind のテストは含まれません。
+
+| ターゲット | 実行内容 |
+|---|---|
+| `make test-samples-roundtrip` | 四つの[サンプル](tests/samples/README.md)を Compose に変換してから Helm に戻し、`helm lint` を実行。Docker やクラスターは不要。Helm がなければスキップ |
+| `make test-e2e-samples` | `gitea-default`、`gitea-ha`、`grafana`、`keycloak` を Compose で実行し、往復変換を検査して生成されたチャートを kind でテスト |
+| `make test-e2e-samples SAMPLES=gitea-ha` | HA のみを実行。複数選ぶ場合は名前をカンマで区切る |
+| `make kind-down` | `teachart` クラスターを削除 |
+
+サンプルは必要なポートが空いている隔離されたホストで実行してください。公開済みのテスト用認証情報を使い、すべてのインターフェイスでポートを公開する場合があります。
+Docker Hub の取得制限に達した場合は `docker login` を実行し、サンプルの一覧で該当する各イメージについて `docker pull IMAGE:TAG` と
+`kind load docker-image --name teachart IMAGE:TAG` を実行してください。
+
+### 未対応の Helm と Kubernetes の機能
+
+**スキップ** は変換先でその項目を利用せず、警告を表示することを示します。`--strict` ではエラーになります。
+**通知** の場合は厳格モードでも変換を続けます。往復変換では一部のメタデータを保持しますが、元のテンプレートは復元できません。
+
+#### Helm → Compose
+
+| 機能 | 処理 |
+|---|---|
+| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、レンダリングされた CRD、CronJob など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
+| テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
+| ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
+| 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
+| ポートの公開 | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使い通知。2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
+| DaemonSet、大規模な StatefulSet | 通知。DaemonSet は 1 レプリカ、StatefulSet は全レプリカを起動（10 を超えると CPU とメモリの使用量について通知） |
+| ワークロード名の重複 | 通知し、種類を小文字にして末尾に追加。それでも重複すればエラー |
+| `httpGet`、`tcpSocket`、`grpc` | exec 以外の生存確認プローブはスキップ。この 3 種の生存確認・準備確認・起動プローブを `x-kubernetes` に保存。Compose は exec を含む準備確認・起動プローブを警告なしで無視 |
+| `spec.nodeName` などその他の downward API フィールドや `resourceFieldRef` | Compose では変数をスキップ。Helm に戻すために元の参照を `x-kubernetes.container.env` に保存 |
+| `runAsUser` のない `runAsGroup` | グループをスキップ |
+| レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
+| 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
+| PVC ボリュームや `emptyDir` の `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
+| `medium: Memory` の共有 `emptyDir` | サービス間で tmpfs を共有できないため、通知して名前付きボリュームに変更 |
+| Windows | `hostPath` をそのまま出力。動作は Docker Desktop に依存。Secret のモード `0600` は強制されない |
+
+#### Compose → Helm
+
+| 機能 | 処理 |
+|---|---|
+| 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all` と `--kube-version` は通知して無視 |
+| `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
+| 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy` |
+| `depends_on.<service>.restart: true` または `required: false` | 依存先が initContainer になる場合も各オプションをスキップ |
+| `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
+| 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |
+| 数値以外の `user` またはグループ | 無効な ID をスキップ |
+| 常駐サービス間の `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。変換時に見つからない依存先は通知して無視。循環依存はエラー |
+| 複数のサービスが同じ一度限りの処理に依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略 |
+| `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
+| `/var/run/docker.sock`、匿名ボリューム、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |
+| 外部ファイルや環境変数から取得するファイル（`configs` / `secrets`） | ファイルをスキップ。通常のサービスの `env_file` は読み込む。ファイルや生成した ConfigMap/Secret のデータが 1 MiB を超えるとエラー |
+| プロジェクト外のバインド元やプロジェクト内の空でないディレクトリ | 通知。前者はノード上のパスを読み取り専用でマウントし、後者は内容をコピーせず PVC を作成 |
+| 古い `statefulSet` メタデータ | 通知。序数に欠番があれば 0 から振り直し、欠落したレプリカを無視して残った序数の種類数を `replicas` に設定 |
+| 古い Service の `selector` | 通知して存在しないサービスと initContainer を無視。元のリストが空でなく、対象がすべてなくなった場合は Service を省略 |
+
+ほかにプロジェクトファイルに関する CLI 警告が二つあります。`teachart init` は既存ファイルを上書きする前に警告します。
+`teachart uninstall --volume` は非推奨の警告を表示し、`--volumes` として処理します。
 
 ### チャート開発者向けガイド
 
