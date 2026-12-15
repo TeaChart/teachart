@@ -116,18 +116,11 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 				return runInstallHelm(ctx, cmd, chart, opts)
 			}
 
-			// TODO: support apply services
-			services := []string{}
-
-			client, err := compose.NewClient(services, opts.GetProjectOptions())
-			if err != nil {
-				return errors.Wrap(err, "Create compose client error")
-			}
 			renderEngine, err := engine.NewRenderEngine(chart.path, opts.GetTeaChart(), false)
 			if err != nil {
 				return errors.Wrap(err, "Create helm engine error")
 			}
-			return runInstall(ctx, client, renderEngine, opts, chart.forced)
+			return runInstall(ctx, renderEngine, opts, chart.forced)
 		},
 	}
 	flags := cmd.Flags()
@@ -188,7 +181,15 @@ func (c *createOptions) adjustProject(project *types.Project) error {
 	return nil
 }
 
-func runInstall(ctx context.Context, client *compose.Client, renderEngine engine.RenderEngine, opts *installOptions, forcedType bool) error {
+func renderedConfigPaths(renderEngine engine.RenderEngine, files map[string]string) ([]string, error) {
+	paths := renderEngine.GetConfigPaths(files)
+	if len(paths) == 0 {
+		return nil, errors.New("chart rendered no non-empty Compose files (.yaml or .yml)")
+	}
+	return paths, nil
+}
+
+func runInstall(ctx context.Context, renderEngine engine.RenderEngine, opts *installOptions, forcedType bool) error {
 	// render templates
 	files, err := renderEngine.Render(opts.values, true)
 	if err != nil {
@@ -204,8 +205,15 @@ func runInstall(ctx context.Context, client *compose.Client, renderEngine engine
 		}
 	}
 
-	// set config paths
-	client.ConfigPaths = renderEngine.GetConfigPaths(files)
+	projectOptions := opts.GetProjectOptions()
+	projectOptions.ConfigPaths, err = renderedConfigPaths(renderEngine, files)
+	if err != nil {
+		return err
+	}
+	client, err := compose.NewClient(nil, projectOptions)
+	if err != nil {
+		return errors.Wrap(err, "Create compose client error")
+	}
 
 	if err := composeUp(ctx, client, opts); err != nil {
 		return err
