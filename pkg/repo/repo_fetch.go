@@ -34,13 +34,39 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 	return err
 }
 
-func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {
+func (c *Client) fetchRemote() (*git.Remote, error) {
 	remote, err := c.GetRemote()
+	if err != nil {
+		return nil, err
+	}
+	if urls := remote.Config().URLs; len(urls) == 0 || urls[0] == "" {
+		return nil, fmt.Errorf("remote %q has no URL", c.remoteName)
+	}
+	return remote, nil
+}
+
+func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, debug bool, ref plumbing.ReferenceName) error {
+	remote, err := c.fetchRemote()
 	if err != nil {
 		return err
 	}
-	if urls := remote.Config().URLs; len(urls) == 0 || urls[0] == "" {
-		return fmt.Errorf("remote %q has no URL", c.remoteName)
+	// go-git expands even fully qualified fetch sources when the exact ref is missing.
+	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: auth})
+	if err != nil {
+		return err
+	}
+	for _, advertised := range refs {
+		if advertised.Name() == ref {
+			return c.fetch(ctx, auth, debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
+		}
+	}
+	return git.ErrTagNotFound
+}
+
+func (c *Client) fetch(ctx context.Context, auth transport.AuthMethod, debug bool, specs ...config.RefSpec) error {
+	remote, err := c.fetchRemote()
+	if err != nil {
+		return err
 	}
 	opts := &git.FetchOptions{
 		RemoteName: c.remoteName,

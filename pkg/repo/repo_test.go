@@ -61,16 +61,35 @@ func TestRepoOwnerCleanup(t *testing.T) {
 }
 
 func TestRepoCaseDetection(t *testing.T) {
-	parent := t.TempDir()
-	root := filepath.Join(parent, "Repos")
-	require.NoError(t, os.Mkdir(root, 0755))
+	root := t.TempDir()
 	m := NewManager(root, "")
-	err := os.Mkdir(filepath.Join(parent, "rEPOS"), 0755)
+	require.NoError(t, os.Mkdir(filepath.Join(root, "123"), 0755))
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Equal(t, runtime.GOOS == "windows" || runtime.GOOS == "darwin", m.caseInsensitive(entries))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "Demo"), 0755))
+	err = os.Mkdir(filepath.Join(root, "dEMO"), 0755)
 	if err != nil {
 		require.ErrorIs(t, err, os.ErrExist)
 	}
-	require.Equal(t, err != nil, m.caseInsensitive())
-	require.Equal(t, runtime.GOOS == "windows" || runtime.GOOS == "darwin", NewManager(filepath.Join(parent, "123"), "").caseInsensitive())
+	ignoreCase := err != nil
+	entries, err = os.ReadDir(root)
+	require.NoError(t, err)
+	require.Equal(t, ignoreCase, m.caseInsensitive(entries))
+}
+
+func TestRepoRecoverDeadOwnerBackup(t *testing.T) {
+	root := t.TempDir()
+	backup := filepath.Join(root, ".old-.tmp-demo-123")
+	require.NoError(t, os.MkdirAll(filepath.Join(backup, "repo"), 0755))
+	exited := exec.Command("git", "version")
+	require.NoError(t, exited.Run())
+	pid := strconv.Itoa(exited.ProcessState.Pid())
+	require.NoError(t, os.WriteFile(filepath.Join(backup, ownerFile), []byte(pid), 0600))
+	_, err := NewManager(root, "").Add(t.Context(), "demo", "file:///unused", AddOptions{})
+	require.ErrorIs(t, err, ErrRepoExists)
+	require.DirExists(t, filepath.Join(root, "demo"))
+	require.NoDirExists(t, backup)
 }
 
 func TestRepoTempOwnership(t *testing.T) {

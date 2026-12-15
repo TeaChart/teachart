@@ -316,6 +316,21 @@ func TestRepoRollback(t *testing.T) {
 	require.Len(t, entries, 1)
 }
 
+func TestRepoExplicitTagRequiresExactMatch(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: original")
+	f.git("tag", "v1")
+	f.success("add", "demo", f.url)
+	f.commit("name: replacement")
+	f.git("tag", "-d", "v1")
+	f.git("tag", "V1")
+	f.git("branch", "refs/tags/v9")
+	require.ErrorContains(t, f.checkout("demo", "V1", ""), `tag "V1" collides with existing local tag "v1"`)
+	require.ErrorContains(t, f.checkout("demo", "v9", ""), `fetch tag "v9": tag not found`)
+	require.NoError(t, f.checkout("demo", "v1", ""))
+	require.Equal(t, "name: original", f.chart("demo"))
+}
+
 func TestRepoVersions(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	f.commit("name: one")

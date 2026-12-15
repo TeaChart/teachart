@@ -84,7 +84,7 @@ func (m *Manager) Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	ignoreCase := m.caseInsensitive()
+	ignoreCase := m.caseInsensitive(entries)
 	for _, entry := range entries {
 		if owned, _ := matchRepoTemp(entry.Name(), name, ignoreCase); owned && entry.IsDir() {
 			if err := os.RemoveAll(filepath.Join(m.rootDir, entry.Name())); err != nil {
@@ -126,30 +126,30 @@ func (m *Manager) List() ([]*Client, error) {
 	return repos, nil
 }
 
-func (m *Manager) caseInsensitive() bool {
-	fallback := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
-	dir, base := filepath.Split(filepath.Clean(m.rootDir))
-	swapped := strings.Map(func(r rune) rune {
-		if unicode.IsUpper(r) {
-			return unicode.ToLower(r)
+func (m *Manager) caseInsensitive(entries []os.DirEntry) bool {
+	for _, entry := range entries {
+		swapped := strings.Map(func(r rune) rune {
+			if unicode.IsUpper(r) {
+				return unicode.ToLower(r)
+			}
+			return unicode.ToUpper(r)
+		}, entry.Name())
+		if swapped == entry.Name() || entry.Type()&os.ModeSymlink != 0 {
+			continue
 		}
-		return unicode.ToUpper(r)
-	}, base)
-	if swapped == base {
-		return fallback
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		other, err := os.Stat(filepath.Join(m.rootDir, swapped))
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err == nil {
+			return os.SameFile(info, other)
+		}
 	}
-	info, err := os.Stat(m.rootDir)
-	if err != nil {
-		return fallback
-	}
-	other, err := os.Stat(filepath.Join(dir, swapped))
-	if errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	if err != nil {
-		return fallback
-	}
-	return os.SameFile(info, other)
+	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 }
 
 const ownerFile = ".teachart-owner"
@@ -195,16 +195,20 @@ func matchRepoTemp(dir, name string, ignoreCase bool) (owned, backup bool) {
 	return backup || matches(".tmp-"), backup
 }
 
-func (m *Manager) prepareAdd(dest *Client) (bool, error) {
-	current, err := os.Lstat(dest.Path())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+func repoExists(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
+	return err == nil, err
+}
+
+func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	entries, err := os.ReadDir(m.rootDir)
 	if err != nil {
 		return false, err
 	}
-	ignoreCase := m.caseInsensitive()
+	ignoreCase := m.caseInsensitive(entries)
 	cutoff := time.Now().Add(-time.Minute)
 	var newest string
 	var newestTime time.Time
@@ -222,7 +226,15 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 		}
 		path := filepath.Join(m.rootDir, entry.Name())
 		running, marked := ownerRunning(path)
-		if backup && current == nil {
+		var exists bool
+		if backup {
+			// A replacement may have moved the checkout since we read the directory.
+			exists, err = repoExists(dest.Path())
+			if err != nil {
+				return false, err
+			}
+		}
+		if backup && !exists {
 			child, err := os.Lstat(filepath.Join(path, "repo"))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return false, err
@@ -244,7 +256,7 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 		}
 	}
 	if newest == "" {
-		return current != nil, nil
+		return repoExists(dest.Path())
 	}
 	if err := os.Rename(filepath.Join(newest, "repo"), dest.Path()); err != nil {
 		return false, err

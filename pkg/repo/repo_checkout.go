@@ -78,23 +78,27 @@ func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, 
 		return "", err
 	}
 	found := false
+	var collision string
 	err = tags.ForEach(func(tag *plumbing.Reference) error {
 		if tag.Name() == ref {
 			found = true
 			return storer.ErrStop
 		}
+		if strings.EqualFold(tag.Name().String(), ref.String()) {
+			collision = tag.Name().Short()
+		}
 		return nil
 	})
-	if err != nil {
-		return "", err
+	if err != nil || found {
+		return ref, err
 	}
-	if !found {
-		err = c.fetch(ctx, auth, opts.Debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
-		if err != nil {
-			return "", fmt.Errorf("fetch tag %q: %w", opts.Version, err)
-		}
+	if collision != "" {
+		return "", fmt.Errorf("tag %q collides with existing local tag %q", opts.Version, collision)
 	}
-	return ref, err
+	if err := c.fetchTag(ctx, auth, opts.Debug, ref); err != nil {
+		return "", fmt.Errorf("fetch tag %q: %w", opts.Version, err)
+	}
+	return ref, nil
 }
 
 func (c *Client) defaultVersion() (plumbing.ReferenceName, error) {
