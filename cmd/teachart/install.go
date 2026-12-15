@@ -35,10 +35,11 @@ type installOptions struct {
 	*createOptions
 	*startOptions
 
-	helm        *helmOptions
-	values      values.Options
-	services    []string
-	resetValues bool
+	helm          *helmOptions
+	values        values.Options
+	services      []string
+	reuseServices bool
+	resetValues   bool
 }
 
 type createOptions struct {
@@ -346,6 +347,9 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions,
 	}
 	if err := result.Write(tempDir); err != nil {
 		return "", errors.Wrap(err, "Write compose project error")
+	}
+	if opts.reuseServices {
+		opts.services = reconcileServices(cmd.ErrOrStderr(), opts.services, result.Project)
 	}
 
 	// compose resolves the relative ./files/... paths against the project directory

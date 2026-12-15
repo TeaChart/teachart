@@ -82,6 +82,7 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 		opts.helm.strict = r.Helm.Strict
 	}
 	opts.services = r.Services
+	opts.reuseServices = len(services) == 0 && len(r.Services) > 0
 	if len(services) > 0 {
 		opts.services = uniqueServices(services)
 	}

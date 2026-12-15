@@ -3,9 +3,11 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,74 @@ func upgradeOptionsForTest(t *testing.T, r *release.Release, args ...string) *in
 	require.NoError(t, cmd.ParseFlags(args))
 	require.NoError(t, opts.applyRelease(cmd.Flags(), cmd.Flags().Args(), r))
 	return opts
+}
+
+func TestUpgradeReplicaSelection(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "templates"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n"), 0600))
+	const workloads = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: {{ .Values.count }}
+  serviceName: peers
+  template:
+    spec:
+      initContainers: [{name: prepare, image: busybox}]
+      containers: [{name: server, image: postgres}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web-api}
+spec:
+  replicas: {{ .Values.count }}
+  template:
+    spec:
+      containers:
+        - name: server
+          image: nginx
+          env: [{name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}]
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "templates", "workloads.yaml"), []byte(workloads), 0600))
+	for _, tc := range []struct {
+		name                     string
+		count                    string
+		recorded, explicit, want []string
+		notice                   string
+	}{
+		{"expand", "2", []string{"db", "web-api"}, nil, []string{"db-0", "db-1", "web-api-0", "web-api-1"}, "db, web-api to db-0, db-1, web-api-0, web-api-1"},
+		{"collapse", "1", []string{"db-0", "db-1", "web-api-1"}, nil, []string{"db", "web-api"}, "db-0, db-1, web-api-1 to db, web-api"},
+		{"keep exact", "2", []string{"db-1", "web-api-0"}, nil, []string{"db-1", "web-api-0"}, ""},
+		{"missing stays invalid", "1", []string{"other", "db-backup"}, nil, []string{"other", "db-backup"}, ""},
+		{"missing ordinal stays invalid", "2", []string{"db-3"}, nil, []string{"db-3"}, ""},
+		{"explicit selection", "2", []string{"db"}, []string{"db"}, []string{"db"}, ""},
+		{"all services", "2", nil, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &release.Release{Chart: release.Chart{Ref: dir, Dir: true, Source: "local", ChartType: "helm"}, Services: tc.recorded}
+			opts := upgradeOptionsForTest(t, r, append([]string{"--set", "count=" + tc.count}, tc.explicit...)...)
+			g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "rendered"}
+			opts.GlobalOptions = g
+			chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
+			require.NoError(t, err)
+			chart.values, err = opts.userValues(chart.chartType, r)
+			require.NoError(t, err)
+			cmd := &cobra.Command{}
+			var stderr bytes.Buffer
+			cmd.SetErr(&stderr)
+			_, err = prepareHelm(cmd, chart, opts, g.GetProjectOptions())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, opts.services)
+			require.Equal(t, tc.recorded, opts.newRelease(r.Chart, chart.values, r, time.Now()).Services)
+			if tc.notice == "" {
+				require.NotContains(t, stderr.String(), "remapped")
+			} else {
+				require.Equal(t, 1, strings.Count(stderr.String(), "remapped"))
+				require.Contains(t, stderr.String(), "NOTICE: remapped recorded service selection from "+tc.notice+"\n")
+			}
+		})
+	}
 }
 
 func TestUpgradeReleaseOptions(t *testing.T) {
