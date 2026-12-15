@@ -1,5 +1,7 @@
 # TeaChart
 
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+
 TeaChart is a tool for managing docker containers like Helm Chart.
 As usual, we use [docker compose](https://github.com/docker/compose) to manage our docker containers.
 But for some big systems which have lots of containers, we devote our energy in maintaining config files.
@@ -61,6 +63,41 @@ teachart uninstall
 ```
 
 You can use `-h` flag to check more optional flags which are not mentioned here.
+
+#### Command overview
+
+Run `teachart <command> -h` for all flags.
+
+| Command | Description |
+| --- | --- |
+| `teachart init` | Initialize a teachart |
+| `teachart template REPO_NAME` | Render templates locally |
+| `teachart convert CHART` | Convert a standard Helm chart to a docker compose project |
+| `teachart lint [PATHS]` | Lint charts. |
+| `teachart repo` | add, remove, list chart repos. |
+| `teachart repo add NAME URL` | Add a chart repo. |
+| `teachart repo list` | List all chart repos. |
+| `teachart repo remove NAME` | Remove a chart repo. |
+| `teachart install REPO_NAME` | Install a chart |
+| `teachart uninstall` (`del`, `delete`, `un`) | uninstall a deploy |
+| `teachart version` | print the version information |
+| `teachart help [command]` | Help about any command |
+| `teachart completion` | Generate the autocompletion script for the specified shell |
+| `teachart completion bash` | Generate the autocompletion script for bash |
+| `teachart completion fish` | Generate the autocompletion script for fish |
+| `teachart completion powershell` | Generate the autocompletion script for powershell |
+| `teachart completion zsh` | Generate the autocompletion script for zsh |
+
+| Global flag | Description |
+| --- | --- |
+| `--compose-bin string` | path to the docker compose executable file. (default `"docker"`) |
+| `-q, --quiet` | Set log-level to warn. |
+| `--debug` | Set log-level to debug, this disables --quiet/-q. |
+| `--log-level string` | Set log level, default is "info". Will be ignored when --debug or --quiet/-q is set. |
+| `--project-directory string` | project directory for the docker compose. |
+| `-p, --project-name string` | Docker Compose project name (also the Helm release name) |
+| `--temp-dir-name string` | temp path for the generated docker compose files. (default `".teachart"`) |
+| `-h, --help` | help for teachart |
 
 ### Use standard Helm charts
 
@@ -181,13 +218,153 @@ teachart lint ./mychart -p demo
 
 ### For Chart developer
 
-As we use Helm's engine, you can use all features from Helm.
+#### Create a chart
 
-But `.Chart` is overrided to `.TeaChart`, and not all values are avaliable in `.TeaChart`.
+Run `teachart init -n NAME` in your project directory. Use 1 to 250 ASCII letters, digits, dots, underscores or hyphens for the name.
+If any of the generated files already exist, TeaChart prints a warning and overwrites them.
+
+``` bash
+teachart init -n demo
+```
+
+| Path | What to put here |
+| --- | --- |
+| `demo/Chart.yaml` | Chart metadata. `init` sets the name and description and starts both `version` and `appVersion` at `0.0.1`. Leave out `apiVersion` for automatic detection as a TeaChart chart. |
+| `demo/values.yaml` | Default values for your templates. The generated file contains only comments. |
+| `demo/NOTES.txt` | Instructions for the user. Move this file into `templates/` to display it after installation. |
+| `demo/templates/` | An empty directory for Compose files, scripts and other templates. |
+
+#### Values and templates
+
+For example, to serve a page with BusyBox, add the following line to `demo/values.yaml`.
+
+``` yaml
+image: busybox:1.37
+```
+
+Users can override defaults with `-f` or `--set`. To check the merged values before rendering, add a JSON schema in `demo/values.schema.json`.
+For example, with the following schema, `--set image=123` fails because `image` must be a string.
+
+``` json
+{"type": "object", "properties": {"image": {"type": "string"}}}
+```
+
+TeaChart uses Helm's template engine. Use `.TeaChart` in place of `.Chart`.
+
+| Field | Value |
+| --- | --- |
+| `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Fields from `Chart.yaml`, available through Helm's `chart.Metadata`. |
+| `.TeaChart.ProjectName` | Compose project name, by default the last component of the project directory. |
+| `.TeaChart.ProjectDir` | Project directory, by default the current working directory. |
+| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). |
+| `.TeaChart.IsRoot` | `true` for the root chart. |
+
+Use `.Values` for merged values, `.Files` for extra files bundled with the chart and `.Template` for the current template's name and base path.
+The renderer also defines `.Release`, `.Capabilities` and `.Subcharts`. TeaChart leaves `.Release` and `.Capabilities` unset, and support for subcharts is incomplete.
+
+From the project directory, create the script directory and move the notes into `templates/`.
+TeaChart prints the rendered `templates/NOTES.txt` after a successful install. The file at the chart root is outside the template directory.
+
+``` bash
+mkdir -p demo/templates/scripts
+mv demo/NOTES.txt demo/templates/NOTES.txt
+```
+
+Save the startup script as `demo/templates/scripts/start.sh`.
+
+``` sh
+#!/bin/sh
+set -eu
+mkdir -p /www
+echo 'Hello from {{ .TeaChart.Name }}' > /www/index.html
+exec httpd -f -p 8080 -h /www
+```
+
+In `demo/templates/compose.yaml`, use `printf` to build the full volume specification from `.TeaChart.TempDir`.
+Pass the result to `quote` so YAML preserves backslashes, double quotes and apostrophes in the path.
+
+``` yaml
+services:
+  web:
+    image: {{ .Values.image | quote }}
+    volumes:
+      - {{ printf "%s/scripts/start.sh:/start.sh:ro" .TeaChart.TempDir | quote }}
+    command: ["/start.sh"]
+    ports:
+      - "127.0.0.1:8080:8080"
+```
+
+TeaChart saves each non-empty result under `.teachart/` in the project directory, keeping the path relative to `templates/`.
+For example, `templates/scripts/start.sh` becomes `.teachart/scripts/start.sh`.
+
+- TeaChart passes all rendered `.yaml` and `.yml` files with content to Docker Compose as configuration files.
+- It creates `.sh` files with mode `0755` and other files with mode `0644`.
+- Use files whose names start with `_`, such as `_helpers.tpl`, for shared template definitions. These partials produce no output files.
+- Keep `--temp-dir-name` at its default. Changing it changes `.TeaChart.TempDir`, but TeaChart still writes these files under `.teachart/`.
+
+#### Try the chart locally
+
+Run these commands from the directory containing `demo/`. `teachart template` prints the rendered files. Add `--save` to write them to disk.
+`teachart lint` renders in strict mode and checks the Compose configuration.
+
+``` bash
+teachart template --dir ./demo
+teachart lint ./demo
+```
+
+Use `--dir` to install the local chart without running `teachart repo add`.
+Open <http://127.0.0.1:8080/> to see `Hello from demo`, then run `teachart uninstall` from the same project directory.
+
+``` bash
+teachart install --dir ./demo
+```
 
 ### For TeaChart developer
 
-TODO
+#### Set up the development environment
+
+We recommend opening this repository in the [Dev Container](.devcontainer/devcontainer.json).
+It provides Go 1.27 and Docker-in-Docker and runs `make deps` after creation.
+For a manual setup, install the latest Go 1.27 patch release, Docker, GNU make and Git.
+[go.mod](go.mod) requires Go 1.27.0, but `make checks` runs `govulncheck`, which can fail on patch releases with known standard library vulnerabilities.
+Use a shell with `date`, `grep` and `cut`, then run `make deps` in the repository root.
+
+#### Build and test
+
+| Command | What it does |
+| --- | --- |
+| `make deps` | Download Go modules and install the development tools. |
+| `make build` | Build the `teachart` executable in the repository root. Run `./teachart version` to check it. |
+| `make test` | Run Go tests. Use `TEST_TAGS` for build tags and `GOTESTFLAGS` for extra `go test` flags, e.g. `make test TEST_TAGS=integration GOTESTFLAGS='-v -count=1'`. |
+| `make lint` | Run `golangci-lint`. |
+| `make lint-fix` | Run `golangci-lint` and apply available fixes. |
+| `make checks` | Run `make tidy`, check for changes to `go.mod` and `go.sum`, then run `misspell` and `govulncheck`. |
+| `make tidy` | Run `go mod tidy` with the compatibility version from `go.mod`. |
+
+Before opening a pull request, run the same commands as [CI](.github/workflows/build-tests.yml) runs on Ubuntu for pull requests and pushes to `main`.
+
+``` bash
+make deps
+make checks
+make lint
+make build
+make test
+```
+
+#### Code structure
+
+| Directory | Contents |
+| --- | --- |
+| `cmd/teachart` | CLI commands and flags |
+| `pkg/app` | Defaults and starter chart files |
+| `pkg/compose` | Docker Compose client |
+| `pkg/convert` | Conversion of Kubernetes resources to Compose projects |
+| `pkg/engine` | TeaChart template rendering and output files |
+| `pkg/helmchart` | Chart type detection and standard Helm chart location, loading and rendering |
+| `pkg/options` | Global and chart options |
+| `pkg/repo` | Git repository management with `go-git` |
+| `pkg/values` | TeaChart metadata for templates |
+| `tests/data` | Test fixtures |
 
 ## License
 
