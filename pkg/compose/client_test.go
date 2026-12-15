@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,37 @@ import (
 type recordingCompose struct {
 	api.Compose
 	calls []string
+}
+
+func (r *recordingCompose) Ps(_ context.Context, project string, opts api.PsOptions) ([]api.ContainerSummary, error) {
+	if project != "demo" || !opts.All || len(opts.Services) != 0 {
+		return nil, errors.New("expected all containers in demo")
+	}
+	return []api.ContainerSummary{{Service: "web", State: "running"}, {Service: "db", State: "exited"}}, nil
+}
+
+func TestContainerServices(t *testing.T) {
+	client := &Client{
+		ProjectOptions: &compose_cmd.ProjectOptions{ProjectName: "demo"},
+		composeService: &recordingCompose{},
+		services:       []string{"web"},
+	}
+	services, err := client.ContainerServices(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"web", "db"}, services)
+}
+
+func TestSelectedServices(t *testing.T) {
+	project := &types.Project{Services: types.Services{
+		"web": {Name: "web", DependsOn: types.DependsOnConfig{"db": {Required: true}}},
+		"db":  {Name: "db"},
+		"job": {Name: "job"},
+	}}
+	_, err := project.WithSelectedServices([]string{"web", "missing"})
+	require.ErrorContains(t, err, "missing")
+	selected, err := project.WithSelectedServices([]string{"web"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"web", "db"}, selected.ServiceNames())
 }
 
 func (r *recordingCompose) Create(_ context.Context, p *types.Project, _ api.CreateOptions) error {
