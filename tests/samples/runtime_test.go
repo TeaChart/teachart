@@ -4,6 +4,7 @@ package samples_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -174,7 +175,7 @@ func (r runtime) checkHA(t *testing.T, web []string) {
 		run(t, r.dir, "kubectl", r.kube("delete", "pod", web[0], "--timeout=2m")...)
 		portforward.Eventually(t, time.Minute, 20*time.Second+client.Timeout, r.project, "pod/"+web[1], []string{r.port}, func(ctx context.Context, forward portforward.Forward) error {
 			pageErr = giteaPage(ctx, forward.URLs[r.port])
-			if connectionLostBeforeResponse(pageErr) && forward.Exited(ctx) {
+			if errors.Is(pageErr, errNoResponse) && forward.Exited(ctx) {
 				return pageErr
 			}
 			return nil

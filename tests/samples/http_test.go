@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -39,12 +38,6 @@ func request(ctx context.Context, endpoint, user string, form url.Values) ([]byt
 }
 
 var errNoResponse = errors.New("no HTTP response")
-
-func connectionLostBeforeResponse(err error) bool {
-	return errors.Is(err, errNoResponse) && (errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
-}
 
 func doRequest(c *http.Client, req *http.Request) ([]byte, error) {
 	resp, err := c.Do(req)
