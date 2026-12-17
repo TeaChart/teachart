@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+data: {region: east}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: credentials}
+stringData: {user: example}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 3
+  serviceName: peers
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers:
+        - name: database
+          image: example/db:1
+          command: [start, '$(MY_POD_NAME)']
+          args: ['--host=$(ADDRESS)', '--ip=$(IP)']
+          env:
+            - {name: MY_POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NS, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+            - {name: IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+            - {name: ADDRESS, value: '$(MY_POD_NAME).svc'}
+            - {name: REGION, valueFrom: {configMapKeyRef: {name: settings, key: region}}}
+            - {name: USER, valueFrom: {secretKeyRef: {name: credentials, key: user}}}
+            - {name: CPU, valueFrom: {resourceFieldRef: {resource: limits.cpu, divisor: 1m}}}
+            - {name: PLAIN, value: original}
+            - {name: MEMORY, valueFrom: {resourceFieldRef: {resource: limits.memory}}}
+          ports:
+            - {name: database, containerPort: 5432, protocol: TCP}
+            - {name: admin, containerPort: 9090}
+          readinessProbe: {tcpSocket: {port: database}}
+          livenessProbe: {httpGet: {port: admin, path: /health}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /config}
+            - {name: secret, mountPath: /credentials}
+      volumes:
+        - name: config
+          configMap: {name: settings, defaultMode: 0011}
+        - name: secret
+          secret:
+            secretName: credentials
+            items: [{key: user, path: username, mode: 0000}]
+  volumeClaimTemplates:
+    - metadata: {name: data, creationTimestamp: null}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: peers}
+spec:
+  clusterIP: None
+  selector: {app: db}
+  ports: [{name: postgres, port: 5433, targetPort: database}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orphan, annotations: {keep: original}}
+spec:
+  selector: {app: missing}
+  ports: [{port: 80}]

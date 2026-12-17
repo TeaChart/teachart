@@ -1,0 +1,326 @@
+// Copyright © 2024 TeaChart Authors
+
+package xkube
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	kjson "sigs.k8s.io/json"
+)
+
+const Key = "x-kubernetes"
+
+type Project struct {
+	Manifests []map[string]any `json:"manifests,omitempty"`
+	Services  []Service        `json:"services,omitempty"`
+}
+
+type Service struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type,omitempty"`
+	Headless bool     `json:"headless,omitempty"`
+	Selector []string `json:"selector"`
+	Ports    []Port   `json:"ports"`
+}
+
+type Port struct {
+	Name       string `json:"name,omitempty"`
+	Port       int    `json:"port"`
+	TargetPort any    `json:"targetPort,omitempty"`
+	NodePort   int    `json:"nodePort,omitempty"`
+	Protocol   string `json:"protocol,omitempty"`
+}
+
+type InheritedEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type Container struct {
+	Pod     string         `json:"pod,omitempty"`
+	Index   int            `json:"index"`
+	Primary bool           `json:"primary,omitempty"`
+	EnvFrom []InheritedEnv `json:"envFrom,omitempty"`
+	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
+	Env     []map[string]any       `json:"env,omitempty"`
+	Command []string               `json:"command,omitempty"`
+	Args    []string               `json:"args,omitempty"`
+	Ports   []corev1.ContainerPort `json:"ports,omitzero"`
+}
+
+type Workload struct {
+	ComposeOnly        bool              `json:"composeOnly,omitempty"`
+	Container          Container         `json:"container,omitempty"`
+	ServiceAccountName string            `json:"serviceAccountName,omitempty"`
+	Environment        map[string]string `json:"environment,omitempty"`
+	ExcludeVolumes     []string          `json:"excludeVolumes,omitempty"`
+	Files              map[string]string `json:"files,omitempty"`
+	Ports              []Port            `json:"ports,omitempty"`
+	StatefulSet        *StatefulSet      `json:"statefulSet,omitempty"`
+	LivenessProbe      *corev1.Probe     `json:"livenessProbe,omitempty"`
+	ReadinessProbe     *corev1.Probe     `json:"readinessProbe,omitempty"`
+	StartupProbe       *corev1.Probe     `json:"startupProbe,omitempty"`
+}
+
+type StatefulSet struct {
+	Name                 string            `json:"name"`
+	Ordinal              int               `json:"ordinal"`
+	ServiceName          string            `json:"serviceName"`
+	Replicas             int               `json:"replicas"`
+	PodManagementPolicy  string            `json:"podManagementPolicy,omitempty"`
+	VolumeClaimTemplates []map[string]any  `json:"volumeClaimTemplates,omitempty"`
+	Volumes              map[string]string `json:"volumes,omitempty"`
+}
+
+type Volume struct {
+	EmptyDir         bool     `json:"emptyDir,omitempty"`
+	AccessModes      []string `json:"accessModes,omitempty"`
+	Size             string   `json:"size,omitempty"`
+	StorageClassName *string  `json:"storageClassName,omitempty"`
+}
+
+func typePath(path string, raw any, field string) string {
+	for _, part := range strings.Split(field, ".") {
+		switch v := raw.(type) {
+		case map[string]any:
+			if next, ok := v[part]; ok {
+				path += "." + part
+				raw = next
+			}
+		case []any:
+			if i, err := strconv.Atoi(part); err == nil && i >= 0 && i < len(v) {
+				path += "[" + part + "]"
+				raw = v[i]
+			}
+		}
+	}
+	return path
+}
+
+func rejectNull(path, schema string, raw any) error {
+	switch v := raw.(type) {
+	case nil:
+		return fmt.Errorf("%s: unexpected null", path)
+	case map[string]any:
+		for k, item := range v {
+			child := schema + "." + k
+			switch child {
+			case ".livenessProbe", ".readinessProbe", ".startupProbe":
+				if item != nil {
+					continue
+				}
+			}
+			if err := rejectNull(path+"."+k, child, item); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, item := range v {
+			switch schema {
+			case ".manifests", ".statefulSet.volumeClaimTemplates", ".container.env", ".container.ports":
+				if item != nil {
+					continue
+				}
+			}
+			if err := rejectNull(fmt.Sprintf("%s[%d]", path, i), schema+"[]", item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func strict(path string, raw, dst any) error {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	fields, err := kjson.UnmarshalStrict(data, dst)
+	if err != nil {
+		var mismatch *json.UnmarshalTypeError
+		if (errors.As(json.Unmarshal(data, dst), &mismatch) && mismatch.Field != "") || errors.As(err, &mismatch) {
+			path = typePath(path, raw, mismatch.Field)
+		}
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if len(fields) > 0 {
+		return fmt.Errorf("%s.%s: unknown field", path, fields[0].(kjson.FieldError).FieldPath())
+	}
+	return nil
+}
+
+func decode(path string, ext map[string]any, dst any) error {
+	raw, ok := ext[Key]
+	if !ok {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var obj map[string]any
+	if err := kjson.UnmarshalCaseSensitivePreserveInts(data, &obj); err != nil || obj == nil {
+		return fmt.Errorf("%s: expected object", path)
+	}
+	if err := rejectNull(path, "", obj); err != nil {
+		return err
+	}
+	if _, ok := dst.(*Workload); ok {
+		container, _ := obj["container"].(map[string]any)
+		inherited, _ := container["envFrom"].([]any)
+		for i, raw := range inherited {
+			if entry, ok := raw.(map[string]any); ok && entry["value"] == nil {
+				return fmt.Errorf("%s.container.envFrom[%d].value: required", path, i)
+			}
+		}
+		ports, _ := obj["ports"].([]any)
+		for i, v := range ports {
+			switch port := v.(type) {
+			case int64:
+				ports[i] = map[string]any{"port": port}
+			case map[string]any:
+				if _, found := port["nodePort"]; found {
+					return fmt.Errorf("%s.ports[%d].nodePort: unknown field", path, i)
+				}
+			}
+		}
+		if sts, ok := obj["statefulSet"].(map[string]any); ok {
+			for _, field := range []string{"name", "ordinal", "serviceName", "replicas"} {
+				if sts[field] == nil {
+					return fmt.Errorf("%s.statefulSet.%s: required", path, field)
+				}
+			}
+		}
+	}
+	return strict(path, obj, dst)
+}
+
+func validatePorts(path string, ports []Port) error {
+	for i, p := range ports {
+		field := fmt.Sprintf("%s.ports[%d]", path, i)
+		if p.Port < 1 || p.Port > 65535 {
+			return fmt.Errorf("%s.port: expected port number", field)
+		}
+		if !validProtocol(p.Protocol) {
+			return fmt.Errorf("%s.protocol: expected TCP, UDP or SCTP", field)
+		}
+		switch v := p.TargetPort.(type) {
+		case nil:
+		case int64:
+			if v < 1 || v > 65535 {
+				return fmt.Errorf("%s.targetPort: expected port number", field)
+			}
+		case string:
+			if v == "" {
+				return fmt.Errorf("%s.targetPort: empty name", field)
+			}
+		default:
+			return fmt.Errorf("%s.targetPort: expected integer or string", field)
+		}
+	}
+	return nil
+}
+
+func validProtocol(p string) bool { return p == "" || p == "TCP" || p == "UDP" || p == "SCTP" }
+
+func DecodeProject(ext map[string]any) (Project, error) {
+	var p Project
+	if err := decode(Key, ext, &p); err != nil {
+		return p, err
+	}
+	for i, s := range p.Services {
+		path := fmt.Sprintf("%s.services[%d]", Key, i)
+		if len(validation.IsDNS1123Label(s.Name)) != 0 {
+			return p, fmt.Errorf("%s.name: expected a DNS label", path)
+		}
+		if s.Selector == nil {
+			return p, fmt.Errorf("%s.selector: required", path)
+		}
+		if s.Ports == nil {
+			return p, fmt.Errorf("%s.ports: required", path)
+		}
+		switch s.Type {
+		case "", "ClusterIP", "NodePort", "LoadBalancer":
+		default:
+			return p, fmt.Errorf("%s.type: invalid Service type", path)
+		}
+		if err := validatePorts(path, s.Ports); err != nil {
+			return p, err
+		}
+	}
+	for i, m := range p.Manifests {
+		for _, field := range []string{"apiVersion", "kind"} {
+			if value, _ := m[field].(string); value == "" {
+				return p, fmt.Errorf("%s.manifests[%d].%s: required string", Key, i, field)
+			}
+		}
+	}
+	return p, nil
+}
+
+func DecodeService(name string, ext map[string]any) (Workload, error) {
+	var w Workload
+	path := "services." + name + "." + Key
+	if err := decode(path, ext, &w); err != nil {
+		return w, err
+	}
+	if w.Container.Index < 0 {
+		return w, fmt.Errorf("%s.container.index: expected non-negative index", path)
+	}
+	seen := map[string]bool{}
+	for i, e := range w.Container.EnvFrom {
+		if e.Name == "" || seen[e.Name] {
+			return w, fmt.Errorf("%s.container.envFrom[%d].name: expected a unique non-empty name", path, i)
+		}
+		seen[e.Name] = true
+	}
+	for i, raw := range w.Container.Env {
+		field := fmt.Sprintf("%s.container.env[%d]", path, i)
+		var e corev1.EnvVar
+		if err := strict(field, raw, &e); err != nil {
+			return w, err
+		}
+		if e.Name == "" {
+			return w, fmt.Errorf("%s.name: required", field)
+		}
+	}
+	for i, p := range w.Container.Ports {
+		if p.ContainerPort < 1 || p.ContainerPort > 65535 {
+			return w, fmt.Errorf("%s.container.ports[%d].containerPort: expected port number", path, i)
+		}
+		if !validProtocol(string(p.Protocol)) {
+			return w, fmt.Errorf("%s.container.ports[%d].protocol: expected TCP, UDP or SCTP", path, i)
+		}
+	}
+	if s := w.StatefulSet; s != nil {
+		if s.Name == "" || s.ServiceName == "" || s.Ordinal < 0 || s.Replicas < 0 {
+			return w, fmt.Errorf("%s.statefulSet: invalid name, serviceName, ordinal or replicas", path)
+		}
+		for i, claim := range s.VolumeClaimTemplates {
+			field := fmt.Sprintf("%s.statefulSet.volumeClaimTemplates[%d]", path, i)
+			var pvc corev1.PersistentVolumeClaim
+			if err := strict(field, claim, &pvc); err != nil {
+				return w, err
+			}
+			if pvc.Name == "" {
+				return w, fmt.Errorf("%s.metadata.name: required", field)
+			}
+			if claim["spec"] == nil {
+				return w, fmt.Errorf("%s.spec: required", field)
+			}
+		}
+	}
+	return w, validatePorts(path, w.Ports)
+}
+
+func DecodeVolume(name string, ext map[string]any) (Volume, error) {
+	var v Volume
+	err := decode("volumes."+name+"."+Key, ext, &v)
+	return v, err
+}

@@ -176,7 +176,7 @@ Run `teachart <command> -h` for all flags.
 | --- | --- |
 | `teachart init` | Initialize a teachart |
 | `teachart template REPO_NAME` | Render templates locally |
-| `teachart convert CHART` | Convert a standard Helm chart to a docker compose project |
+| `teachart convert INPUT` | Convert a standard Helm chart to Compose, or a Compose project or TeaChart chart to Helm |
 | `teachart lint [PATHS]` | Lint charts. |
 | `teachart repo` | Add, remove, list or update chart repositories |
 | `teachart repo add NAME URL` | Add a chart repo. |
@@ -297,35 +297,259 @@ teachart lint ./mychart -p demo
 
 | Kubernetes resource / field | Compose result |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | One service per container. The service name is `<workload>`, or `<workload>-<container>` for several containers. `replicas` becomes `deploy.replicas` (a StatefulSet with several replicas starts only 1, with a warning) |
+| Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` unless replicas are split as described below |
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
 | CronJob | Skipped with a warning |
 | initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully` |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck`. `httpGet` and `tcpSocket` probes are skipped with a warning, because the image may not have curl or nc |
+| livenessProbe (exec) | `healthcheck` |
 | Service | Network aliases on the selected workload, see "Port publishing" |
 | Service ports | Published as described in "Port publishing" |
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
-| Secret mounted as volume | compose `secrets`, decoded and written under `files/` with mode 0600, mounted at the original path |
-| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | Named volume `<pvc name>` |
-| emptyDir | Anonymous volume (tmpfs if `medium: Memory`) |
+| Secret mounted as volume | Compose `secrets`, decoded under `files/` and mounted at the original path. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
+| PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
+| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
 
-#### Limitations
+For `emptyDir` volumes that need non-root access, teachart adds a one-shot Compose service. Any regular or init
+container with a nonzero `runAsUser` or `runAsNonRoot: true` qualifies. Container settings override pod defaults.
+An explicit UID of 0 takes precedence, and `fsGroup` alone does not trigger the helper.
+The helper `<service>-volume-permissions` uses the first regular container's service name, with a numeric suffix
+if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` once per volume at `/teachart-volumes/<n>`
+to emulate Kubernetes permissions. All containers in the pod wait for it to succeed.
+The helper carries `x-kubernetes.composeOnly: true`.
 
-- Helm test hooks (`templates/tests/`) and every resource with a `helm.sh/hook` annotation
-  are skipped with a warning, except `pre-install` and `post-install` Jobs.
-- CronJobs are skipped. Services whose selector matches no workload are skipped.
-- `httpGet` and `tcpSocket` probes are not converted; only `exec` liveness probes are.
-- A StatefulSet or DaemonSet always runs as a single replica.
-- If two workloads of different kinds have the same name, the second one gets a kind suffix (for example `-statefulset`) with a warning.
-- `lookup` returns an empty result, like `helm template`.
-- On Windows `hostPath` is written as is, and whether it works is up to Docker Desktop.
-  Secret file mode 0600 is not enforced on Windows.
+An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
+When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
+Containers cannot share these mounts. teachart warns when sharing is lost or non-root write permissions on
+anonymous volumes cannot be adjusted. Replicas split into separate services can each use their own helper.
+
+#### Replicas and environment variables
+
+A multi-replica StatefulSet expands into `db-0`, `db-1`, etc. Each replica gets its own hostname,
+named volumes for `volumeClaimTemplates` and aliases such as `db-0.headless` with the namespace and DNS suffixes above.
+Only ordinal 0 publishes fixed host ports. Unless `podManagementPolicy` is `Parallel`, each replica waits for
+the previous one via `depends_on` (`service_healthy` with a health check, otherwise `service_started`).
+
+The downward API supplies `metadata.name` (pod name), `metadata.namespace` and `status.podIP`.
+Requesting a pod name or IP also splits multiple Deployment or ReplicaSet replicas, even for init containers.
+For `status.podIP`, the first regular container owns the pod's fixed `ipv4_address` on `10.213.0.0/16`. If Docker reports an
+overlap at startup, edit the subnet, addresses and matching values in `compose.yaml` together before retrying.
+After loading `envFrom`, teachart expands `$(VAR)` in `env` in declaration order, then in `command` and `args`.
+Unknown references stay literal. `$$` means a literal dollar sign.
+
+### Convert compose to Helm
+
+Run one of these examples from the repository root. The last example uses a local TeaChart checkout and values file.
+
+``` bash
+teachart convert tests/data/compose -p demo
+teachart convert tests/data/compose/compose.yaml -p demo -o ./out
+teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.username=kindadmin
+```
+
+- In `auto` mode a `.yaml` or `.yml` file must contain `services`. Compose resolves variables using the environment and `.env`.
+- In a directory, `Chart.yaml` wins even if `compose.yaml` exists. Pass the file directly to select Compose.
+  Otherwise teachart checks `compose.yaml`, `compose.yml`, `docker-compose.yaml`, then `docker-compose.yml`.
+- A standard Helm chart produces Compose as above. A TeaChart chart is rendered in a temporary directory with
+  `-f/--values`, `--set` and other chart overrides before conversion. Use `--chart-type teachart` to force that type.
+- `-p` sets the project name. Output defaults to `./<project>-helm`. Use `-o/--output` to change it.
+  A nonempty directory causes an error unless `--force` removes and replaces it. Warnings go to stderr.
+  The last stdout line gives the absolute output path. `--strict` fails before writing on any skip.
+  `--publish-all` and `--kube-version` have no effect and produce notices.
+
+#### Generated chart
+
+`Chart.yaml` uses the project name, `apiVersion: v2` and `version: 0.1.0`. `templates/` contains service templates,
+`_helpers.tpl` for names and labels, and a new `NOTES.txt` listing Services and `kubectl port-forward` examples.
+**Install only one release per namespace.** Resource names use Compose service names without a release prefix
+so that addresses like `http://backend:9000` keep working. A second release can fail on existing resources.
+
+Edit `values.yaml` or override these keys with Helm. Protect the chart because `env` can include plain text passwords.
+
+| Key | Settings |
+|---|---|
+| `services.<name>` | `image.repository`, `image.tag`, `image.pullPolicy`, `replicas`, `env`, `service.type`, `service.ports`, `resources` |
+| `persistence.<volume>` | `size` (default `1Gi`), `storageClass` (cluster default unless a class was specified) |
+
+After running the first conversion example above, use these commands with `./demo-helm`.
+The upgrade changes `services.web.env.MESSAGE`, the `MESSAGE` variable on the demo fixture's `web` service.
+
+``` bash
+helm lint ./demo-helm
+helm template demo ./demo-helm
+helm install demo ./demo-helm -n demo --create-namespace --wait
+helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --wait
+```
+
+#### Mapping
+
+| Compose | Kubernetes result |
+|---|---|
+| `restart` omitted, `always` or `unless-stopped` | Deployment with `deploy.replicas` or `scale` (default 1). Uses `Recreate` with a PVC |
+| `restart: "no"` or `on-failure` | A one-shot service becomes an initContainer in each long-running service that depends on it directly or through other one-shot services. teachart adds initContainers and their volumes in dependency order and stops at another long-running service. A one-shot service never used as an initContainer becomes a Job with `Never` or `OnFailure` respectively |
+| `image`, `pull_policy`, `entrypoint`, `command`, `working_dir` | Image, pull policy (`Always`, `Never`, otherwise `IfNotPresent`), `command`, `args`, `workingDir` |
+| `environment`, `env_file` | In explicit `env` entries, teachart escapes `$` as `$$` in literal Compose values and Helm overrides so Kubernetes keeps them literal |
+| `user` (`uid` or `uid:gid`) | Numeric IDs set `securityContext.runAsUser` and, if supplied, `runAsGroup`. `root` sets UID 0 and leaves `runAsGroup` unset. `root:root` sets both UID and GID to 0 |
+| `privileged`, `read_only`, `cap_add`, `cap_drop` | `securityContext` settings for privilege, read-only root filesystem and capabilities |
+| `ports`, `expose` | Same-name ClusterIP Service using container ports. A host port in 30000–32767 sets `nodePort` and switches to NodePort. Other host ports are discarded |
+| `healthcheck` (`CMD` or `CMD-SHELL`) | Exec liveness and readiness probes, using `/bin/sh -c` for shell commands. Interval, timeout, start period and retries set period, timeout, initial delay and failure threshold |
+| `deploy.resources.limits` / `reservations` | CPU and memory `resources.limits` / `requests` |
+| Anonymous volume | A separate `emptyDir` for each mount, with a notice |
+| Named volume with `x-kubernetes.emptyDir: true` | Restored as an `emptyDir` shared within the pod. Compose-only services and their dependencies do not determine storage type |
+| Ordinary named volume | PVC with the Compose volume key normalized to a DNS label (`db_data` becomes `db-data`). The default access mode is `ReadWriteOnce`. Conversion fails if two keys produce the same PVC name |
+| Bind mount of a project file or a TeaChart render file or directory | Read-only ConfigMap at the same target, one key per file |
+| Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
+| Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
+| `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files |
+
+#### `x-kubernetes`
+
+Docker Compose ignores these extensions. Use them for Kubernetes settings or keep the metadata written by
+Helm → Compose for a round trip. Unknown extension fields and invalid types cause errors with the field path.
+
+``` yaml
+services:
+  worker:
+    image: busybox:1.37.0
+    command: [httpd, -f, -p, "8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    x-kubernetes:
+      serviceAccountName: worker
+      environment: {BACKEND: "kubernetes"}
+      excludeVolumes: [/var/run/docker.sock]
+      files: {"/etc/worker.conf": "mode=cluster"}
+      ports: [8080]
+x-kubernetes:
+  manifests:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: worker}
+```
+
+| Location | Fields and behavior |
+|---|---|
+| `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
+| Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
+| Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
+| `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
+| Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
+| Same `container` | To preserve `$(VAR)` expressions or downward API references, teachart saves the original `command`, `args` and explicit `env` entries in declaration order, including duplicate names. It stores resolved `configMapKeyRef` and `secretKeyRef` values as literals. Overrides from `x-kubernetes.environment` or Helm values replace only the last definition of each name |
+| Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
+| Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
+| Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None` |
+| Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace |
+| `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
+| `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
+| Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
+
+To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
+The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
+To keep the Secret name within 63 characters, teachart shortens the prefix as needed, then trims any trailing hyphens.
+
+Helm renders the Secret manifests for the pod's inherited variables and encodes the list as JSON.
+For Deployments and StatefulSets, the pod template's `checksum/inherited-env` annotation holds the SHA-256 checksum of that JSON.
+Changing an inherited value during a Helm upgrade changes the checksum,
+triggering a rollout so new pods pick up the value.
+
+Standalone Jobs omit this annotation because their pod templates are immutable. After changing an inherited value,
+delete and re-create the Job to run it with the new value, or uninstall and reinstall the Helm release.
+
+### Testing with kind
+
+Allow at least 2 GB for normal tests and 8 GB for the Gitea HA sample. WSL2 defaults to half of host RAM.
+To raise the limit, set `memory=8GB` or more under `[wsl2]` in `%UserProfile%\.wslconfig`, run `wsl --shutdown`
+in PowerShell after saving your work, then restart WSL and Docker.
+
+1. Install Ubuntu with `wsl --install -d Ubuntu` in PowerShell. Install Docker Desktop with the WSL2 engine,
+   enable Ubuntu under **Settings → Resources → WSL Integration** and start Docker Desktop.
+2. In Ubuntu install [Go](https://go.dev/doc/install) 1.27 or later and run `sudo apt update && sudo apt install make git curl tar`.
+   From the repository root on Linux or WSL2 (amd64 or arm64), run the following commands.
+
+``` bash
+docker version
+docker compose version
+make kind-tools
+export PATH="$PWD/bin:$PATH"
+make kind-up
+kubectl --context kind-teachart get nodes
+make test-e2e-kind
+```
+
+`make kind-tools` installs kind v0.33.0, kubectl v1.37.4 and Helm v4.3.3 into `bin/`.
+`make kind-up` creates or reuses `teachart` (pinned `kindest/node:v1.37.0`) and sets up `teachart-rwx`
+for single-node ReadWriteMany tests with local-path-provisioner v0.0.39.
+
+`make test-e2e-kind` builds teachart, converts, lints and installs charts in temporary namespaces, checks the
+demo over port forwarding and deletes the namespaces. Export `TEACHART_GITEA_CHART_DIR` with the absolute path
+to a [TeaChart/gitea](https://github.com/TeaChart/gitea) checkout before running to include admin login and runner
+status checks. Otherwise Gitea is skipped. Missing tools or context also cause skips. `make test` excludes kind by default.
+
+| Target | What it runs |
+|---|---|
+| `make test-samples-roundtrip` | Converts the four [samples](tests/samples/README.md) to Compose and back, then runs `helm lint`. No Docker or cluster required. Skips without Helm |
+| `make test-e2e-samples` | Runs `gitea-default`, `gitea-ha`, `grafana` and `keycloak` in Compose, checks the round trip and tests the resulting charts on kind |
+| `make test-e2e-samples SAMPLES=gitea-ha` | Runs just HA. Use comma-separated names for a subset |
+| `make kind-down` | Deletes the `teachart` cluster |
+
+Run samples on an isolated host with free ports. They use public test credentials and can publish ports on all interfaces.
+If Docker Hub limits pulls, run `docker login`, then `docker pull IMAGE:TAG` and `kind load docker-image --name teachart IMAGE:TAG`
+for each affected image from the sample tables.
+
+### Unsupported Helm and Kubernetes features
+
+**Skip** means teachart omits the item from the target runtime and warns. `--strict` turns skips into errors.
+**Notice** means conversion continues even in strict mode. A round trip preserves selected metadata. It cannot recover the original templates.
+
+#### Helm → Compose
+
+| Feature | Result |
+|---|---|
+| Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, rendered CRD, CronJob and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
+| Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
+| ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
+| Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
+| Random host ports | Multi-replica Deployments and ReplicaSets get random host ports. Use the service name in the notice. For a scaled `web` service, find replica 2 with `docker compose port --index 2 web 8080`. For separate services `web-0` and `web-1`, use `docker compose port web-1 8080` (equivalent to `docker compose port --index 1 web-1 8080` in the notice) |
+| Fixed host ports | Only StatefulSet ordinal 0 publishes the Service port. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
+| DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
+| Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
+| `httpGet`, `tcpSocket`, `grpc` | Skip non-exec liveness probes. Preserve these three probe types for liveness, readiness and startup in `x-kubernetes`. Compose ignores readiness and startup without a warning, including exec probes |
+| Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
+| `runAsGroup` without `runAsUser` | Skip the group |
+| Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
+| Undefined volume or unsupported volume type | Skip the mount or volume |
+| `subPath` on a PVC volume or `emptyDir`, or no matching ConfigMap/Secret key | Skip the mount |
+| Shared `emptyDir` with `medium: Memory` | Notice. Use a named volume because services cannot share tmpfs. Services scaled by Compose get private tmpfs mounts |
+| Windows | Keep `hostPath` as supplied. Docker Desktop determines whether it works. Secret mode `0600` is not enforced |
+
+#### Compose → Helm
+
+| Feature | Result |
+|---|---|
+| Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
+| Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all` and `--kube-version` with a notice |
+| `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
+| Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy` |
+| `depends_on.<service>.restart: true` or `required: false` | Skip each option even when the dependency becomes an initContainer |
+| `build` | Skip when `image` is present. Missing `image` is an error |
+| Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
+| User or group names other than `root` | Skip each unsupported name with a warning. The user and group are checked independently |
+| `depends_on` targeting a long-running service | Skip the dependency. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
+| Shared one-shot dependency | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently |
+| No `ports`, `expose` or extension ports | Notice. No automatic Service |
+| Anonymous volumes | Notice. `<service>: mapped anonymous volume at <path> to emptyDir` means the volume lasts for the lifetime of the pod. This mapping passes `--strict` |
+| `/var/run/docker.sock`, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |
+| External or environment-backed files (`configs` / `secrets`) | Skip the file. Ordinary service `env_file` values are loaded. Files or generated ConfigMap/Secret payloads over 1 MiB cause an error |
+| Outside bind path or nonempty project directory | Notice. Mount the node path read-only or create a PVC without copying directory contents, respectively |
+| Stale `statefulSet` metadata | Notice. Renumber gaps from zero, ignore missing replicas and replace `replicas` with the count of distinct remaining ordinals |
+| Stale Service `selector` | Notice. Ignore missing services and initContainers. Omit the Service if a nonempty list loses all targets |
+
+Two other CLI warnings concern project files. `teachart init` warns before overwriting existing files.
+`teachart uninstall --volume` warns and uses `--volumes` instead.
 
 ### For Chart developer
 
@@ -397,7 +621,7 @@ TeaChart uses Helm's template engine. Use `.TeaChart` in place of `.Chart`.
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | Fields from `Chart.yaml`, available through Helm's `chart.Metadata`. |
 | `.TeaChart.ProjectName` | Compose project name, by default the last component of the project directory. |
 | `.TeaChart.ProjectDir` | Project directory, by default the current working directory. |
-| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). `lint` uses a system temporary directory. |
+| `.TeaChart.TempDir` | Project directory joined with `--temp-dir-name` (default `.teachart`). Rendering uses a system temporary directory for `lint` and for `convert` when converting a TeaChart chart to Helm. |
 | `.TeaChart.IsRoot` | `true` for the root chart. |
 
 Use `.Values` for merged values, `.Files` for extra files bundled with the chart and `.Template` for the current template's name and base path.

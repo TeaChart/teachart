@@ -200,19 +200,25 @@ services:
 `,
 		},
 		{
-			name:     "statefulset with several replicas starts one and has volume claim templates",
+			name:     "statefulset starts each replica with its own claim",
 			manifest: workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 3\nserviceName: db\nvolumeClaimTemplates:\n- metadata: {name: data}\n  spec: {resources: {requests: {storage: 1Gi}}}", "containers:\n- name: db\n  image: pg\n  volumeMounts: [{name: data, mountPath: /var/lib/pg}]"),
 			want: `
 services:
-  db:
+  db-0:
     image: pg
     deploy: {replicas: 1}
     volumes:
     - {type: volume, source: data, target: /var/lib/pg, volume: {}}
+  db-1:
+    depends_on: {db-0: {condition: service_started, required: true}}
+  db-2:
+    depends_on: {db-1: {condition: service_started, required: true}}
 volumes:
-  data: {}
+  data: {x-kubernetes: {size: 1Gi}}
+  data-db-1: {x-kubernetes: {size: 1Gi}}
+  data-db-2: {x-kubernetes: {size: 1Gi}}
 `,
-			wantWarnings: []string{"notice: StatefulSet db has 3 replicas; only 1 replica is started"},
+			wantWarnings: []string{},
 		},
 		{
 			name:     "daemonset runs one replica",

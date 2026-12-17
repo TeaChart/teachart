@@ -112,9 +112,190 @@ func TestConvertRejectsRepoWithOCIReference(t *testing.T) {
 	assert.NoDirExists(t, outputDir)
 }
 
-func TestConvertRejectsTeachartChart(t *testing.T) {
-	_, _, err := runTeachart(t, "convert", teachartChartDir, "-o", filepath.Join(t.TempDir(), "out"))
-	require.Error(t, err)
+func TestConvertTeachartChart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "overrides.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("file:\n  string: from-file\n"), 0600))
+	for _, kind := range []string{"auto", "teachart"} {
+		output := filepath.Join(t.TempDir(), "out")
+		_, _, err := runTeachart(t, "convert", "--dir", teachartChartDir, "--chart-type", kind, "-p", "demo", "-f", file, "--set", "default.string=from-flag", "-o", output)
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(output, "values.yaml"))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "FILE_STRING: from-file")
+		assert.Contains(t, string(data), "DEFAULT_STRING: from-flag")
+	}
+}
+
+func TestConvertTeachartDependencies(t *testing.T) {
+	convertParent := func(flags ...string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "out")
+		args := []string{"convert", "--dir", "../../tests/data/dependencies/parent", "-p", "demo", "-o", dir}
+		out, _, err := runTeachart(t, append(args, flags...)...)
+		require.NoError(t, err)
+		require.Equal(t, dir, lastLine(out))
+		manifests, _, err := runTeachart(t, "template", dir, "-p", "demo", "--show-manifests")
+		require.NoError(t, err)
+		return manifests
+	}
+	all := convertParent()
+	require.Equal(t, 3, strings.Count(all, "kind: Deployment"))
+	for _, name := range []string{"parent", "web", "backup"} {
+		require.Contains(t, all, `name: "`+name+`"`)
+	}
+	require.Contains(t, all, `image: "nginx:alpine"`)
+	require.Contains(t, all, `value: "8080"`)
+
+	filtered := convertParent("--set", "primary.enabled=false", "--set", "secondary.image=nginx:stable")
+	require.Equal(t, 2, strings.Count(filtered, "kind: Deployment"))
+	require.NotContains(t, filtered, `name: "web"`)
+	require.Contains(t, filtered, `image: "nginx:stable"`)
+	require.Contains(t, filtered, `value: "80"`)
+}
+
+func TestConvertRunnerExtensions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "runner")
+	_, warnings, err := runTeachart(t, "convert", "--dir", "testdata/runner", "-p", "runner", "-o", dir, "--strict", "--set", "labels=kind-runner")
+	require.NoError(t, err)
+	require.NotContains(t, warnings, "excludeVolumes")
+	rendered, _, err := runTeachart(t, "template", dir, "-p", "demo", "--show-manifests")
+	require.NoError(t, err)
+	for _, s := range []string{"serviceAccountName: runner", "kind: ServiceAccount", "kind: Role\n", "kind: RoleBinding", "GITEA_RUNNER_LABELS", "kind-runner"} {
+		require.Contains(t, rendered, s)
+	}
+	for _, s := range []string{"docker.sock", "/scripts", "docker"} {
+		require.NotContains(t, rendered, s)
+	}
+}
+
+func TestConvertCompose(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(".env", []byte("TEACHART_LOCAL_TAG=tagged\n"), 0600))
+	const body = `services:
+  Web_App:
+    image: nginx:${TEACHART_MISSING_TAG}
+    expose: [80]
+    environment:
+      LOCAL_TAG: ${TEACHART_LOCAL_TAG}
+      OTHER: ${TEACHART_MISSING_TAG}
+`
+	for _, file := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
+		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
+		out, stderr, err := runTeachart(t, "convert", ".", "-p", "demo", "--publish-all", "--kube-version", "1.31.0", "--force", "--strict")
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(dir, "demo-helm"), lastLine(out))
+		require.Equal(t, 1, strings.Count(stderr, "TEACHART_MISSING_TAG"))
+		for _, s := range []string{"Web_App", "web-app", "--publish-all", "--kube-version"} {
+			assert.Contains(t, stderr, s)
+		}
+		_, _, err = runTeachart(t, "convert", file, "-p", "demo")
+		require.ErrorContains(t, err, "not empty")
+		_, _, err = runTeachart(t, "convert", file, "-p", "demo", "-o", "other", "--force")
+		require.NoError(t, err)
+		for _, f := range []string{"Chart.yaml", "values.yaml", "templates/web-app.yaml", "templates/NOTES.txt", "templates/_helpers.tpl"} {
+			a, err := os.ReadFile(filepath.Join("demo-helm", f))
+			require.NoError(t, err)
+			b, err := os.ReadFile(filepath.Join("other", f))
+			require.NoError(t, err)
+			require.Equal(t, a, b)
+			if f == "values.yaml" {
+				require.Contains(t, string(a), "tagged")
+			}
+		}
+		require.NoError(t, os.Remove(file))
+	}
+	for _, flag := range [][]string{{}, {"--show-manifests"}} {
+		out, _, err := runTeachart(t, append([]string{"template", "demo-helm", "-p", "demo"}, flag...)...)
+		require.NoError(t, err)
+		assert.Contains(t, out, "web-app")
+	}
+	require.NoError(t, os.WriteFile("demo-helm/compose.yaml", []byte(body), 0600))
+	out, _, err := runTeachart(t, "convert", "demo-helm", "-p", "roundtrip")
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(lastLine(out), "compose.yaml"))
+}
+
+func TestConvertInitContainerPorts(t *testing.T) {
+	const compose = `services:
+  app:
+    image: example/app
+    depends_on: [setup]
+  setup:
+    image: example/setup
+    restart: 'no'
+    x-kubernetes:
+      container:
+        ports: [{name: unused, containerPort: 3456}]
+`
+	dir := t.TempDir()
+	input := filepath.Join(dir, "input.yaml")
+	output := filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(input, []byte(compose), 0600))
+	args := []string{"convert", input, "-p", "demo", "-o", output}
+	_, _, err := runTeachart(t, append(args, "--strict")...)
+	require.ErrorContains(t, err, "setup: skipped ports on initContainer")
+	require.NoDirExists(t, output)
+	_, warnings, err := runTeachart(t, args...)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(warnings, "setup: skipped ports on initContainer"))
+	manifest, _, err := runTeachart(t, "template", output, "-p", "demo", "--show-manifests")
+	require.NoError(t, err)
+	require.Contains(t, manifest, "initContainers:")
+	require.NotContains(t, manifest, "ports:")
+}
+
+func TestConvertStrictAnonymousVolumes(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "chart")
+	_, warnings, err := runTeachart(t, "convert", "../../pkg/tohelm/testdata/anonymous.yaml", "-p", "demo", "--strict", "-o", out)
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(warnings, "mapped anonymous volume"))
+	require.NotContains(t, warnings, "grafana-volume-permissions")
+	manifest, _, err := runTeachart(t, "template", out, "--show-manifests")
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(manifest, "emptyDir: {}"))
+	require.NotContains(t, manifest, "grafana-volume-permissions")
+}
+
+func TestConvertStrictNestedFields(t *testing.T) {
+	const compose = `services:
+  app:
+    image: example/app
+    healthcheck: {test: [CMD, check], start_interval: 1s}
+    configs: [{source: cfg, uid: "1001", gid: "1002"}]
+    secrets: [{source: key, uid: "2001", gid: "2002"}]
+    ports: ["127.0.0.1:8080:80"]
+    volumes: [{type: volume, source: cache, target: /cache, volume: {nocopy: true}}]
+volumes: {cache: {}}
+configs: {cfg: {content: hello}}
+secrets: {key: {file: ./input.yaml}}
+`
+	dir := t.TempDir()
+	output := filepath.Join(dir, "out")
+	file := filepath.Join(dir, "input.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(compose), 0600))
+	_, _, err := runTeachart(t, "convert", file, "-p", "demo", "-o", output, "--strict")
+	for _, field := range []string{"healthcheck.start_interval", "configs[0].uid", "configs[0].gid", "secrets[0].uid", "secrets[0].gid", "ports[0].host_ip", "volumes[0].volume.nocopy"} {
+		require.ErrorContains(t, err, "app: skipped "+field)
+	}
+	require.NoDirExists(t, output)
+}
+
+func TestConvertComposeErrors(t *testing.T) {
+	for msg, body := range map[string]string{
+		"not a Compose file":                      "kind: Pod",
+		"TEACHART_MISSING_TAG":                    `services: {web: {image: "nginx:${TEACHART_MISSING_TAG:?}"}}`,
+		"services.web.x-kubernetes.serviceAcount": `services: {web: {image: nginx, x-kubernetes: {serviceAcount: me}}}`,
+		"docker.sock":                             `services: {web: {image: nginx, volumes: ["/var/run/docker.sock:/var/run/docker.sock"]}}`,
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "input.yml")
+		output := filepath.Join(dir, "out")
+		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
+		_, _, err := runTeachart(t, "convert", file, "-p", "demo", "-o", output, "--strict")
+		require.ErrorContains(t, err, msg)
+		assert.NoDirExists(t, output)
+	}
 }
 
 func TestTemplateDefaultPrintsTheConvertedComposeYAML(t *testing.T) {

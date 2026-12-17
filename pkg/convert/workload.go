@@ -4,12 +4,16 @@ package convert
 
 import (
 	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/distribution/reference"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -23,32 +27,112 @@ const (
 	defaultProbeFailureThreshold = 3
 )
 
-func (c *converter) convertWorkloads() error {
-	for _, w := range c.workloads {
-		if err := c.convertWorkload(w); err != nil {
-			return err
+const podSubnet = "10.213.0.0/16"
+
+func needsIdentity(ctr corev1.Container) bool {
+	for _, env := range ctr.Env {
+		if src := env.ValueFrom; src != nil && src.FieldRef != nil {
+			switch src.FieldRef.FieldPath {
+			case "metadata.name", "status.podIP":
+				return true
+			}
 		}
 	}
+	return false
+}
+
+func (c *converter) convertWorkloads() error {
+	workloads := c.workloads
+	c.workloads = nil
+	for _, w := range workloads {
+		count := 1
+		identity := w.stateful != nil || slices.ContainsFunc(w.pod.Containers, needsIdentity) || slices.ContainsFunc(w.pod.InitContainers, needsIdentity)
+		if w.replicas != nil && *w.replicas > 1 && identity {
+			count = int(*w.replicas)
+		}
+		if w.stateful != nil && count > 10 {
+			c.warn(WarningNotice, "StatefulSet %s will start all %d replicas in Compose, which may use substantial CPU and memory", w.name, count)
+		}
+		var previous *workload
+		for i := range count {
+			pod := *w
+			pod.podID = w.workloadID
+			if count > 1 {
+				pod.podID += "/" + strconv.Itoa(i)
+				pod.split = true
+				pod.ordinal = i
+				pod.name = fmt.Sprintf("%s-%d", w.name, i)
+				pod.replicas = new(int32(1))
+			}
+			if err := c.convertWorkload(&pod); err != nil {
+				return err
+			}
+			if previous != nil && w.stateful != nil && w.stateful.Spec.PodManagementPolicy != appsv1.ParallelPodManagement {
+				c.orderPods(&pod, previous)
+			}
+			c.workloads = append(c.workloads, &pod)
+			previous = &pod
+		}
+	}
+	for _, w := range c.workloads {
+		if w.nonRoot && len(w.sharedVolumes) > 0 {
+			c.addVolumePermissions(w)
+		}
+	}
+	return c.assignPodIPs()
+}
+
+func (c *converter) assignPodIPs() error {
+	// Allocate from the high end to leave room for Docker's dynamic addresses.
+	ip := netip.MustParseAddr("10.213.255.254")
+	gateway := netip.MustParsePrefix(podSubnet).Addr().Next()
+	for _, name := range sortedKeys(c.onPodIP) {
+		if ip.Compare(gateway) <= 0 {
+			return fmt.Errorf("no free pod IP addresses in %s", podSubnet)
+		}
+		serviceNetwork(c.services[name]).Ipv4Address = ip.String()
+		for _, resolve := range c.onPodIP[name] {
+			resolve(ip.String())
+		}
+		ip = ip.Prev()
+	}
 	return nil
+}
+
+func (c *converter) orderPods(pod, previous *workload) {
+	for _, name := range pod.allServices {
+		svc := c.services[name]
+		if svc.DependsOn == nil {
+			svc.DependsOn = types.DependsOnConfig{}
+		}
+		for _, dependency := range previous.mainServices {
+			condition := "service_started"
+			if c.services[dependency].HealthCheck != nil {
+				condition = "service_healthy"
+			}
+			svc.DependsOn[dependency] = types.ServiceDependency{Condition: condition, Required: true}
+		}
+	}
 }
 
 type serviceName struct {
 	name      string
 	container corev1.Container
 	init      bool
+	index     int
 }
 
 func serviceNames(w *workload, base string) []serviceName {
 	var names []serviceName
-	for _, ctr := range w.pod.InitContainers {
-		names = append(names, serviceName{name: base + "-init-" + ctr.Name, container: ctr, init: true})
+	for i, ctr := range w.pod.InitContainers {
+		names = append(names, serviceName{name: base + "-init-" + ctr.Name, container: ctr, init: true, index: i})
 	}
-	for _, ctr := range w.pod.Containers {
+	for i, ctr := range w.pod.Containers {
 		name := base
 		if len(w.pod.Containers) > 1 {
 			name = base + "-" + ctr.Name
 		}
-		names = append(names, serviceName{name: name, container: ctr})
+		names = append(names, serviceName{name: name, container: ctr, index: i})
 	}
 	return names
 }
@@ -63,9 +147,11 @@ func (c *converter) taken(names []serviceName) bool {
 }
 
 func (c *converter) convertWorkload(w *workload) error {
+	w.podName = w.name
 	names := serviceNames(w, w.name)
 	if c.taken(names) {
 		renamed := w.name + "-" + strings.ToLower(w.kind)
+		w.podName = renamed
 		names = serviceNames(w, renamed)
 		if c.taken(names) {
 			return fmt.Errorf("%s %q: service name %q is already used by another workload", w.kind, w.name, renamed)
@@ -73,13 +159,29 @@ func (c *converter) convertWorkload(w *workload) error {
 		c.warn(WarningNotice, "%s %s has the same name as another workload; its service is named %s", w.kind, w.name, renamed)
 	}
 
-	if w.kind == "StatefulSet" && w.replicas != nil && *w.replicas > 1 {
-		c.warn(WarningNotice, "StatefulSet %s has %d replicas; only 1 replica is started", w.name, *w.replicas)
-		one := int32(1)
-		w.replicas = &one
+	if w.stateful != nil {
+		w.podName = fmt.Sprintf("%s-%d", w.stateful.Name, w.ordinal)
 	}
-
+	// Compose cannot bind one address to multiple services. The first regular container owns the pod IP.
+	if len(w.pod.Containers) > 0 {
+		w.primaryService = names[len(w.pod.InitContainers)].name
+	} else if len(names) > 0 {
+		w.primaryService = names[0].name
+	}
+	w.sharedVolumes = map[string]string{}
+	w.nonRoot = needsVolumePermissions(w.pod)
 	mounts := countVolumeMounts(w.pod)
+	if w.stateful != nil {
+		w.claimVolumes = map[string]string{}
+		for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
+			if !w.split && mounts[claim.Name].mounts == 0 {
+				continue
+			}
+			name := c.claimTemplateVolume(w, claim.Name)
+			w.claimVolumes[claim.Name] = name
+			c.volumes[name] = claimVolume(claim.Spec)
+		}
+	}
 	var initServices []string
 	for _, n := range names {
 		svc, err := c.buildService(w, n, mounts)
@@ -94,6 +196,12 @@ func (c *converter) convertWorkload(w *workload) error {
 			}
 			initServices = append(initServices, n.name)
 		default:
+			if w.split && w.stateful != nil {
+				svc.Hostname = w.name
+				if headless := w.stateful.Spec.ServiceName; headless != "" {
+					addAliases(svc, w.name+"."+headless, w.namespace)
+				}
+			}
 			svc.Restart = restartPolicy(w)
 			for _, init := range initServices {
 				c.addDependency(svc, init)
@@ -108,6 +216,11 @@ func (c *converter) convertWorkload(w *workload) error {
 		}
 		w.allServices = append(w.allServices, n.name)
 		c.services[n.name] = svc
+		identity := ServiceIdentity{Workload: w.workloadID, Container: n.container.Name, Init: n.init}
+		if w.split {
+			identity.Ordinal = intPtr(w.ordinal)
+		}
+		c.serviceIdentities[n.name] = identity
 	}
 	return nil
 }
@@ -130,7 +243,7 @@ func intPtr(v int) *int {
 	return &v
 }
 
-func (c *converter) buildService(w *workload, n serviceName, mounts map[string]int) (*types.ServiceConfig, error) {
+func (c *converter) buildService(w *workload, n serviceName, mounts map[string]volumeUsage) (*types.ServiceConfig, error) {
 	ctr := n.container
 	if _, err := reference.ParseNormalizedNamed(ctr.Image); err != nil {
 		return nil, fmt.Errorf("service %s: invalid image %q: %w", n.name, ctr.Image, err)
@@ -140,13 +253,22 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[string]i
 		Image:      ctr.Image,
 		WorkingDir: ctr.WorkingDir,
 	}
-	if len(ctr.Command) > 0 {
-		svc.Entrypoint = types.ShellCommand(ctr.Command)
+	inherited := c.resolveEnvFrom(svc.Name, ctr.EnvFrom)
+	resolve := func(ip string) {
+		env, literals := c.environment(w, svc.Name, ctr.Env, inherited, ip)
+		svc.Environment = env
+		svc.Extensions = w.serviceExtensions(n, inherited, literals)
+		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
+		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
-	if len(ctr.Args) > 0 {
-		svc.Command = types.ShellCommand(ctr.Args)
+	if slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
+		return env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP"
+	}) {
+		// Dependent values need the final address, assigned in sorted service order.
+		c.onPodIP[w.primaryService] = append(c.onPodIP[w.primaryService], resolve)
+	} else {
+		resolve("")
 	}
-	svc.Environment = c.environment(n.name, ctr)
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
 	c.applyLivenessProbe(svc, ctr)
@@ -228,6 +350,8 @@ func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Cont
 			kind = "httpGet"
 		case probe.TCPSocket != nil:
 			kind = "tcpSocket"
+		case probe.GRPC != nil:
+			kind = "grpc"
 		}
 		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: only exec probes are converted", kind, svc.Name)
 		return
@@ -255,14 +379,41 @@ func durationPtr(seconds int32) *types.Duration {
 	return &d
 }
 
-func (c *converter) environment(service string, ctr corev1.Container) types.MappingWithEquals {
-	env := types.MappingWithEquals{}
+func expandCommand(command []string, env types.MappingWithEquals) types.ShellCommand {
+	var expanded types.ShellCommand
+	for _, arg := range command {
+		expanded = append(expanded, expandValue(arg, env))
+	}
+	return expanded
+}
+
+var envReference = regexp.MustCompile(`\$\$|\$\([^)]*\)`)
+
+func expandValue(value string, env types.MappingWithEquals) string {
+	return envReference.ReplaceAllStringFunc(value, func(match string) string {
+		if match == "$$" {
+			return "$"
+		}
+		if replacement := env[match[2:len(match)-1]]; replacement != nil {
+			return *replacement
+		}
+		return match
+	})
+}
+
+func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
+	var inherited []corev1.EnvVar
+	index := map[string]int{}
 	set := func(key, value string) {
-		v := value
-		env[key] = &v
+		if i, ok := index[key]; ok {
+			inherited[i].Value = value
+			return
+		}
+		index[key] = len(inherited)
+		inherited = append(inherited, corev1.EnvVar{Name: key, Value: value})
 	}
 
-	for _, from := range ctr.EnvFrom {
+	for _, from := range sources {
 		switch {
 		case from.ConfigMapRef != nil:
 			cm, ok := c.configMaps[from.ConfigMapRef.Name]
@@ -286,11 +437,22 @@ func (c *converter) environment(service string, ctr corev1.Container) types.Mapp
 		}
 	}
 
-	for _, variable := range ctr.Env {
+	return inherited
+}
+
+func (c *converter) environment(w *workload, service string, explicit, inherited []corev1.EnvVar, ip string) (types.MappingWithEquals, map[int]string) {
+	env := types.MappingWithEquals{}
+	// A later env entry can overwrite a key reference with the same name.
+	literals := map[int]string{}
+	set := func(key, value string) { env[key] = &value }
+	for _, variable := range inherited {
+		set(variable.Name, variable.Value)
+	}
+	for i, variable := range explicit {
 		source := variable.ValueFrom
 		switch {
 		case source == nil:
-			set(variable.Name, variable.Value)
+			set(variable.Name, expandValue(variable.Value, env))
 		case source.ConfigMapKeyRef != nil:
 			ref := source.ConfigMapKeyRef
 			cm, ok := c.configMaps[ref.Name]
@@ -303,6 +465,7 @@ func (c *converter) environment(service string, ctr corev1.Container) types.Mapp
 				c.warnMissingKey(service, variable.Name, "ConfigMap", ref.Name, ref.Key, ref.Optional)
 				continue
 			}
+			literals[i] = value
 			set(variable.Name, value)
 		case source.SecretKeyRef != nil:
 			ref := source.SecretKeyRef
@@ -316,16 +479,28 @@ func (c *converter) environment(service string, ctr corev1.Container) types.Mapp
 				c.warnMissingKey(service, variable.Name, "Secret", ref.Name, ref.Key, ref.Optional)
 				continue
 			}
-			set(variable.Name, string(value))
+			literals[i] = string(value)
+			set(variable.Name, literals[i])
+		case source.FieldRef != nil:
+			switch field := source.FieldRef.FieldPath; field {
+			case "metadata.name":
+				set(variable.Name, w.podName)
+			case "metadata.namespace":
+				set(variable.Name, w.namespace)
+			case "status.podIP":
+				set(variable.Name, ip)
+			default:
+				c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef %s is not supported", variable.Name, service, field)
+			}
 		default:
-			c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef and resourceFieldRef are not supported", variable.Name, service)
+			c.warn(WarningSkip, "skipped environment variable %s of service %s: resourceFieldRef is not supported", variable.Name, service)
 		}
 	}
 
 	if len(env) == 0 {
-		return nil
+		return nil, literals
 	}
-	return env
+	return env, literals
 }
 
 func (c *converter) warnMissingReference(service, kind, name string, optional *bool) {

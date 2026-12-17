@@ -28,15 +28,24 @@ const (
 var ErrNotFound = errors.New("no teachart release found")
 
 type Release struct {
-	SchemaVersion int                    `json:"schemaVersion"`
-	Project       string                 `json:"project"`
-	Revision      int                    `json:"revision"`
-	InstalledAt   time.Time              `json:"installedAt"`
-	UpdatedAt     time.Time              `json:"updatedAt"`
-	Chart         Chart                  `json:"chart"`
-	Helm          Helm                   `json:"helm"`
-	Services      []string               `json:"services"`
-	Values        map[string]interface{} `json:"values"`
+	SchemaVersion     int                        `json:"schemaVersion"`
+	Project           string                     `json:"project"`
+	Revision          int                        `json:"revision"`
+	InstalledAt       time.Time                  `json:"installedAt"`
+	UpdatedAt         time.Time                  `json:"updatedAt"`
+	Chart             Chart                      `json:"chart"`
+	Helm              Helm                       `json:"helm"`
+	Services          []string                   `json:"services"`
+	ServiceIdentities map[string]ServiceIdentity `json:"serviceIdentities,omitempty"`
+	VolumeOwners      map[string]string          `json:"volumeOwners,omitempty"`
+	Values            map[string]interface{}     `json:"values"`
+}
+
+type ServiceIdentity struct {
+	Workload  string `json:"workload"`
+	Ordinal   *int   `json:"ordinal,omitempty"`
+	Container string `json:"container"`
+	Init      bool   `json:"init,omitempty"`
 }
 
 type Chart struct {

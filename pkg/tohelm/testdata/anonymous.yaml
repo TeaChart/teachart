@@ -1,0 +1,25 @@
+services:
+  grafana:
+    image: grafana/grafana
+    user: "472"
+    depends_on:
+      grafana-volume-permissions:
+        condition: service_completed_successfully
+        restart: true
+        required: false
+    volumes:
+      - /var/lib/grafana-search
+      - type: volume
+        target: /scratch
+        read_only: true
+    x-kubernetes:
+      composeOnly: false
+  grafana-volume-permissions:
+    image: busybox
+    restart: "no"
+    network_mode: none
+    volumes: [helper-data:/tmp]
+    x-kubernetes:
+      composeOnly: true
+volumes:
+  helper-data: {}

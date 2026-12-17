@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/compose"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
@@ -35,10 +36,13 @@ type installOptions struct {
 	*createOptions
 	*startOptions
 
-	helm        *helmOptions
-	values      values.Options
-	services    []string
-	resetValues bool
+	helm              *helmOptions
+	values            values.Options
+	services          []string
+	recordedSelection *release.Release
+	serviceIdentities map[string]convert.ServiceIdentity
+	volumeOwners      map[string]string
+	resetValues       bool
 }
 
 type createOptions struct {
@@ -306,6 +310,10 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 		r.InstalledAt = previous.InstalledAt
 		r.Services = previous.Services
 	}
+	if chart.DetectedType == string(helmchart.TypeHelm) {
+		r.VolumeOwners = opts.volumeOwners
+		r.ServiceIdentities = selectedIdentities(r.Services, previous, opts.serviceIdentities)
+	}
 	return r
 }
 
@@ -339,6 +347,14 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions,
 		return "", err
 	}
 	printWarnings(cmd.ErrOrStderr(), result)
+	if opts.recordedSelection != nil {
+		opts.services, err = reconcileServices(cmd.ErrOrStderr(), opts.recordedSelection, result)
+		if err != nil {
+			return "", err
+		}
+	}
+	opts.volumeOwners = result.VolumeOwners
+	opts.serviceIdentities = result.ServiceIdentities
 
 	tempDir := opts.GetTempDir()
 	if err := release.CleanDir(tempDir); err != nil {

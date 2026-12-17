@@ -176,7 +176,7 @@ teachart uninstall
 | --- | --- |
 | `teachart init` | 初始化一个 TeaChart chart |
 | `teachart template REPO_NAME` | 在本地渲染模板 |
-| `teachart convert CHART` | 将标准 Helm chart 转换为 Docker Compose 项目 |
+| `teachart convert INPUT` | 将标准 Helm chart 转换为 Compose，或将 Compose 项目、TeaChart chart 转换为 Helm chart |
 | `teachart lint [PATHS]` | 检查 chart |
 | `teachart repo` | 添加、移除、列出或更新 chart 仓库 |
 | `teachart repo add NAME URL` | 添加 chart 仓库 |
@@ -297,35 +297,252 @@ teachart lint ./mychart -p demo
 
 | Kubernetes 资源或字段 | Compose 转换结果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。`replicas` 转为 `deploy.replicas`（多副本 StatefulSet 只启动 1 个副本并显示警告） |
+| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas` |
 | DaemonSet | 只有 1 个副本的服务，并显示警告 |
 | Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
 | CronJob | 跳过并显示警告 |
 | initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully` |
 | image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck`。由于镜像中可能没有 curl 或 nc，`httpGet` 和 `tcpSocket` 探针会被跳过并显示警告 |
+| livenessProbe (exec) | `healthcheck` |
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |
 | Service 端口 | 按“端口发布”一节的规则发布 |
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
-| 作为卷挂载的 Secret | Compose `secrets`。解码后以 0600 权限写入 `files/`，挂载到原路径 |
-| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 命名卷 `<pvc name>` |
-| emptyDir | 匿名卷（`medium: Memory` 时为 tmpfs） |
+| 作为卷挂载的 Secret | Compose `secrets`。解码后写入 `files/`，挂载到原路径。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
+| PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
+| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
 
-#### 限制
+对于挂载了 `emptyDir` 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
+teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
+容器设置覆盖 Pod 默认值。显式指定 UID 为 0 时以该值为准，仅设置 `fsGroup` 不会触发该服务。
+该服务使用 `alpine:3.25.0` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个卷执行一次 `chmod 0777`，模拟 Kubernetes 的目录权限。
+Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
 
-- Helm 测试钩子（`templates/tests/`）和所有带 `helm.sh/hook` 注解的资源都会被跳过并显示警告，
-  `pre-install` 和 `post-install` Job 除外。
-- CronJob 和选择器没有匹配到任何工作负载的 Service 会被跳过。
-- 只转换 `exec` 存活探针，不转换 `httpGet` 和 `tcpSocket` 探针。
-- StatefulSet 和 DaemonSet 始终只运行一个副本。
-- 如果两个不同类型的工作负载同名，第二个会加上类型后缀（例如 `-statefulset`）并显示警告。
-- `lookup` 与 `helm template` 一样返回空结果。
-- 在 Windows 上，`hostPath` 按原样写入，能否使用取决于 Docker Desktop。
-  Windows 上不强制执行 Secret 文件的 0600 权限。
+未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
+由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。
+拆分为独立服务的副本可以各自使用权限设置服务。
+
+#### 副本和环境变量
+
+多副本 StatefulSet 会拆分为 `db-0`、`db-1` 等服务。每个副本都有自己的主机名、与 `volumeClaimTemplates` 对应的命名卷，
+以及 `db-0.headless` 和带上述命名空间及 DNS 后缀的别名。只有序号为 0 的副本发布固定宿主机端口。
+除非 `podManagementPolicy` 为 `Parallel`，每个后续副本都会通过 `depends_on` 等待上一个副本，
+有健康检查时使用 `service_healthy`，否则使用 `service_started`。
+
+downward API 支持 `metadata.name`（Pod 名）、`metadata.namespace` 和 `status.podIP`。
+容器（包括初始化容器）请求 Pod 名或 IP 时，多副本 Deployment 或 ReplicaSet 也会拆分。使用 `status.podIP` 时，第一个普通容器持有 Pod 在 `10.213.0.0/16` 子网上的固定 `ipv4_address`。
+如果 Docker 启动时报告网段冲突，请在 `compose.yaml` 中一起修改子网、地址和引用这些地址的值后重试。
+teachart 先加载 `envFrom`，再按声明顺序展开 `env` 中的 `$(VAR)`，最后展开 `command` 和 `args` 中的引用。
+未知引用保留原文，`$$` 表示一个美元符号。
+
+### 将 Compose 转换为 Helm chart
+
+在仓库根目录选择一个示例运行。最后一个示例使用本地检出的 TeaChart chart 和 values 文件。
+
+``` bash
+teachart convert tests/data/compose -p demo
+teachart convert tests/data/compose/compose.yaml -p demo -o ./out
+teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.username=kindadmin
+```
+
+- 在 `auto` 模式下，`.yaml` 或 `.yml` 文件必须含有 `services`。Compose 从环境变量和 `.env` 取值进行插值。
+- 输入目录时，即使有 `compose.yaml`，也优先读取 `Chart.yaml`。要选用 Compose，请直接传入文件路径。
+  没有 `Chart.yaml` 时，依次查找 `compose.yaml`、`compose.yml`、`docker-compose.yaml`、`docker-compose.yml`。
+- 标准 Helm chart 按上文所述转换为 Compose。TeaChart chart 先在临时目录中用 `-f/--values`、`--set` 等参数渲染，再进行转换。
+  可用 `--chart-type teachart` 强制指定类型。
+- `-p` 设置项目名。默认输出到 `./<project>-helm`，可用 `-o/--output` 更改。目录非空时报错，`--force` 会删除并替换该目录。
+  警告写入 stderr，stdout 最后一行是输出目录的绝对路径。使用 `--strict` 时，只要有跳过项就会在写入前失败。
+  `--publish-all` 和 `--kube-version` 在这个方向不起作用，会显示提示。
+
+#### 生成的 chart
+
+`Chart.yaml` 使用项目名、`apiVersion: v2` 和 `version: 0.1.0`。`templates/` 包含各服务的模板、定义名称和标签的 `_helpers.tpl`，
+以及新生成的 `NOTES.txt`，其中列出 Service 和 `kubectl port-forward` 示例。
+**同一命名空间只能安装一份。** 资源直接使用 Compose 服务名，不加发行版名前缀，以便继续使用 `http://backend:9000` 等地址。
+再次安装时，Helm 可能因资源已存在而报错。
+
+可编辑 `values.yaml` 或用 Helm 覆盖以下设置。`env` 可能含有明文密码，请妥善保管 chart。
+
+| 键 | 设置 |
+|---|---|
+| `services.<name>` | `image.repository`、`image.tag`、`image.pullPolicy`、`replicas`、`env`、`service.type`、`service.ports`、`resources` |
+| `persistence.<volume>` | `size`（默认 `1Gi`）、`storageClass`（未指定存储类时使用集群默认值） |
+
+运行上面的第一个转换示例后，可对生成的 `./demo-helm` 执行以下命令。
+升级命令修改的 `services.web.env.MESSAGE` 对应示例项目中 `web` 服务的 `MESSAGE` 环境变量。
+
+``` bash
+helm lint ./demo-helm
+helm template demo ./demo-helm
+helm install demo ./demo-helm -n demo --create-namespace --wait
+helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --wait
+```
+
+#### 映射
+
+| Compose | Kubernetes 结果 |
+|---|---|
+| `restart` 省略、`always` 或 `unless-stopped` | Deployment，副本数取 `deploy.replicas` 或 `scale`（默认 1）。挂载 PVC 时使用 `Recreate` |
+| `restart: "no"` 或 `on-failure` | 一次性服务。常驻服务直接依赖它，或仅通过其他一次性服务依赖它时，teachart 会按依赖顺序将对应的 initContainer 和卷加入 Pod。遇到另一个常驻服务时停止追踪该分支。未被任何 Pod 用作 initContainer 的一次性服务会转为 Job，重启策略分别为 `Never` 或 `OnFailure` |
+| `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | 镜像、拉取策略（`Always`、`Never`，其余为 `IfNotPresent`）、`command`、`args`、`workingDir` |
+| `environment`、`env_file` | 写入显式 `env` 条目时，teachart 将 Compose 字面值和 Helm 覆盖值中的 `$` 转义为 `$$`，使 Kubernetes 保留其原值 |
+| `user`（`uid` 或 `uid:gid`） | 数字 UID 写入 `securityContext.runAsUser`，提供数字 GID 时写入 `runAsGroup`。`root` 将 UID 设为 0，不设置 `runAsGroup`。`root:root` 将 UID 和 GID 都设为 0 |
+| `privileged`、`read_only`、`cap_add`、`cap_drop` | `securityContext` 中的特权模式、只读根文件系统和 Linux 权能 |
+| `ports`、`expose` | 同名 ClusterIP Service，使用容器端口。宿主机端口在 30000–32767 时写入 `nodePort` 并改用 NodePort。其他宿主机端口丢弃 |
+| `healthcheck`（`CMD` 或 `CMD-SHELL`） | 生成 exec 存活和就绪探针，Shell 命令使用 `/bin/sh -c`。间隔、超时、启动期和重试次数分别设置探测周期、超时、初始延迟和失败阈值 |
+| `deploy.resources.limits` / `reservations` | CPU 和内存的 `resources.limits` / `requests` |
+| 匿名卷 | 每个挂载点生成一个独立的 `emptyDir`，并显示提示 |
+| 带有 `x-kubernetes.emptyDir: true` 的命名卷 | 还原为 Pod 内共享的 `emptyDir`。仅用于 Compose 的服务及其依赖关系不影响存储类型 |
+| 普通命名卷 | 将 Compose 卷的键名规范化为 DNS 标签后用作 PVC 名（`db_data` 变为 `db-data`）。默认访问模式为 `ReadWriteOnce`。两个键名规范化后得到相同的 PVC 名时，转换失败 |
+| 绑定挂载项目内文件或 TeaChart 渲染目录中的文件、目录 | 只读 ConfigMap，挂载到原目标路径，每个文件一个键 |
+| 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
+| 项目外的绑定挂载，如 `/etc/localtime` | 节点上的只读 `hostPath`，并显示提示。跳过 Docker 套接字挂载 |
+| `configs`（`file` 或 `content`）、`secrets`（`file`） | ConfigMap 或 Secret，挂载到 `target`，分别默认为 `/<name>` 或 `/run/secrets/<name>`。优先使用显式 `mode`，否则 `.sh` 为 `0755`，其他文件为 `0444` |
+
+#### `x-kubernetes`
+
+Docker Compose 忽略这些扩展。可以用它们添加 Kubernetes 专用设置，也可以保留 Helm → Compose 写入的元数据以便往返转换。
+扩展字段名未知或类型错误时，报错信息会指出字段路径。
+
+``` yaml
+services:
+  worker:
+    image: busybox:1.37.0
+    command: [httpd, -f, -p, "8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    x-kubernetes:
+      serviceAccountName: worker
+      environment: {BACKEND: "kubernetes"}
+      excludeVolumes: [/var/run/docker.sock]
+      files: {"/etc/worker.conf": "mode=cluster"}
+      ports: [8080]
+x-kubernetes:
+  manifests:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: worker}
+```
+
+| 位置 | 字段及行为 |
+|---|---|
+| `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
+| 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
+| 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
+| `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
+| 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
+| 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
+| 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
+| 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
+| 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None` |
+| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间 |
+| `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
+| `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
+| 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
+
+为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
+哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
+teachart 会按需截短前缀，使 Secret 全名不超过 63 个字符，并去掉前缀末尾的连字符。
+
+Helm 渲染该 Pod 继承环境变量所用的 Secret 清单，并将清单列表编码为 JSON。
+对于 Deployment 和 StatefulSet，Pod 模板的 `checksum/inherited-env` 注解保存这段 JSON 的 SHA-256 校验和。
+在 Helm 升级时修改继承值会改变校验和，触发工作负载更新，使新 Pod 读取新值。
+
+独立 Job 的 Pod 模板不可修改，因此不添加此注解。修改继承值后，请删除并重新创建 Job，使其使用新值运行，
+也可以卸载后重新安装 Helm 发行版。
+
+### 使用 kind 测试
+
+普通测试至少需要 2 GB 内存，Gitea HA 样本至少需要 8 GB。WSL2 默认使用宿主机一半的内存。
+如需提高上限，在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下设置 `memory=8GB` 或更大值，保存工作后在 PowerShell 中运行
+`wsl --shutdown`，再重启 WSL 和 Docker。
+
+1. 在 PowerShell 中用 `wsl --install -d Ubuntu` 安装 Ubuntu。安装 Docker Desktop，选用 WSL2 引擎，
+   在 **Settings → Resources → WSL Integration** 中启用 Ubuntu 并启动 Docker Desktop。
+2. 在 Ubuntu 中安装 [Go](https://go.dev/doc/install) 1.27 或更高版本，运行 `sudo apt update && sudo apt install make git curl tar`。
+   在 Linux 或 WSL2（amd64 或 arm64）的仓库根目录中运行以下命令。
+
+``` bash
+docker version
+docker compose version
+make kind-tools
+export PATH="$PWD/bin:$PATH"
+make kind-up
+kubectl --context kind-teachart get nodes
+make test-e2e-kind
+```
+
+`make kind-tools` 将 kind v0.33.0、kubectl v1.37.4 和 Helm v4.3.3 安装到 `bin/`。
+`make kind-up` 创建或复用 `teachart` 集群（固定镜像 `kindest/node:v1.37.0`），通过 local-path-provisioner v0.0.39
+配置 `teachart-rwx`，用于单节点 ReadWriteMany 测试。
+
+`make test-e2e-kind` 构建 teachart，转换并检查 chart，安装到临时命名空间，通过端口转发检查示例服务，最后删除命名空间。
+如需验证管理员登录和 runner 在线状态，请在运行前将 `TEACHART_GITEA_CHART_DIR` 导出为本地 [TeaChart/gitea](https://github.com/TeaChart/gitea)
+检出目录的绝对路径，否则跳过 Gitea 测试。缺少工具或上下文时也会跳过。`make test` 默认不运行 kind 测试。
+
+| 目标 | 测试内容 |
+|---|---|
+| `make test-samples-roundtrip` | 将四个[样本](tests/samples/README.md)转换为 Compose 再转回 Helm，运行 `helm lint`。无需 Docker 或集群，缺少 Helm 时跳过 |
+| `make test-e2e-samples` | 在 Compose 中运行 `gitea-default`、`gitea-ha`、`grafana` 和 `keycloak`，检查往返转换，再到 kind 中测试生成的 chart |
+| `make test-e2e-samples SAMPLES=gitea-ha` | 仅运行 HA 样本。多个名称用逗号分隔 |
+| `make kind-down` | 删除 `teachart` 集群 |
+
+请在端口空闲的隔离主机上运行样本。样本使用公开测试凭据，端口可能发布到所有网络接口。
+如果 Docker Hub 限制拉取频率，请先运行 `docker login`，再对样本清单中受影响的每个镜像运行 `docker pull IMAGE:TAG` 和
+`kind load docker-image --name teachart IMAGE:TAG`。
+
+### 不支持的 Helm 和 Kubernetes 特性
+
+**跳过**表示该项在目标环境中不生效，并显示警告。`--strict` 会将跳过视为错误。
+**提示**表示即使在严格模式下也会继续转换。往返转换只保留部分元数据，无法还原原始模板。
+
+#### Helm → Compose
+
+| 特性 | 处理方式 |
+|---|---|
+| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、渲染出的 CRD、CronJob 及其他未知类型 | 按类型跳过。渲染出的资源保存在 `x-kubernetes.manifests` 供转回 Helm 时使用。`crds/` 中的文件不参与模板渲染 |
+| 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
+| ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
+| 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
+| 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |
+| 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |
+| DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
+| 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
+| `httpGet`、`tcpSocket`、`grpc` | 跳过非 exec 存活探针。这三种类型的存活、就绪和启动探针保存在 `x-kubernetes`。Compose 忽略就绪和启动探针，不显示警告，包括 exec 探针 |
+| `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
+| 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
+| 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
+| 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
+| PVC 卷或 `emptyDir` 使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
+| 共享的 `emptyDir` 使用 `medium: Memory` | 提示并改用命名卷，因为服务之间无法共享 tmpfs。由 Compose 扩展的服务使用独立的 tmpfs 挂载 |
+| Windows | 原样保留 `hostPath`，能否使用取决于 Docker Desktop。不强制执行 Secret 的 `0600` 权限 |
+
+#### Compose → Helm
+
+| 特性 | 处理方式 |
+|---|---|
+| 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
+| 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 并提示 |
+| `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
+| 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy` |
+| `depends_on.<service>.restart: true` 或 `required: false` | 即使依赖项转为 initContainer，也会逐项跳过这些选项 |
+| `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
+| 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
+| `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
+| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
+| 多个服务依赖同一个一次性服务 | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示 |
+| 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
+| 匿名卷 | 提示 `<service>: mapped anonymous volume at <path> to emptyDir`。卷的生命周期与 Pod 相同。此映射可通过 `--strict` 检查 |
+| `/var/run/docker.sock`、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |
+| 外部文件或来自环境变量的文件（`configs` / `secrets`） | 跳过该文件。正常加载服务的 `env_file`。文件或生成的 ConfigMap/Secret 数据超过 1 MiB 时报错 |
+| 项目外绑定路径或项目内非空目录 | 提示。前者只读挂载节点路径，后者创建 PVC 且不复制目录内容 |
+| 过时的 `statefulSet` 元数据 | 提示。序号不连续时从零重新编号，忽略缺失的副本，按剩余不同序号的数量重设 `replicas` |
+| 过时的 Service `selector` | 提示并忽略缺失的服务和 initContainer。原列表非空且所有目标均失效时省略该 Service |
+
+另有两种涉及项目文件的命令行警告。`teachart init` 覆盖现有文件前会警告。
+`teachart uninstall --volume` 会提示该参数已弃用，并按 `--volumes` 处理。
 
 ### Chart 开发指南
 
@@ -397,7 +614,7 @@ TeaChart 使用 Helm 模板引擎。请用 `.TeaChart` 代替 `.Chart`。
 | `.TeaChart.Name`, `.TeaChart.Version`, `.TeaChart.AppVersion`, `.TeaChart.Description` | 来自 `Chart.yaml` 的字段，通过 Helm 的 `chart.Metadata` 提供。 |
 | `.TeaChart.ProjectName` | Compose 项目名称，默认取项目目录路径的最后一段。 |
 | `.TeaChart.ProjectDir` | 项目目录，默认为当前工作目录。 |
-| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。`lint` 使用系统临时目录。 |
+| `.TeaChart.TempDir` | 项目目录与 `--temp-dir-name`（默认为 `.teachart`）拼接后的路径。用 `lint` 检查 TeaChart chart 或用 `convert` 将其转换为 Helm chart 时，都会渲染到系统临时目录。 |
 | `.TeaChart.IsRoot` | 对于根 chart，值为 `true`。 |
 
 用 `.Values` 读取合并后的值，用 `.Files` 访问 chart 附带的其他文件，用 `.Template` 获取当前模板的名称和基础路径。

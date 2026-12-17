@@ -16,14 +16,14 @@ import (
 const headlessClusterIP = "None"
 
 func (c *converter) applyServices() {
-	for _, svc := range c.k8sService {
-		if svc.Spec.Type == corev1.ServiceTypeExternalName {
-			c.skipResource("ExternalName Service", "", svc.Name)
-			continue
-		}
+	for i := range c.k8sService {
+		input := &c.k8sService[i]
+		svc := input.service
 		matched := c.matchWorkloads(svc)
+		input.matched = matched
 		if len(matched) == 0 {
 			c.skipResource("Service", " whose selector matches no workload", svc.Name)
+			c.manifests = append(c.manifests, input.object)
 			continue
 		}
 
@@ -58,14 +58,7 @@ func (c *converter) matchWorkloads(svc corev1.Service) []*workload {
 }
 
 func addAliases(svc *types.ServiceConfig, name, namespace string) {
-	if svc.Networks == nil {
-		svc.Networks = map[string]*types.ServiceNetworkConfig{}
-	}
-	network := svc.Networks[defaultNetwork]
-	if network == nil {
-		network = &types.ServiceNetworkConfig{}
-		svc.Networks[defaultNetwork] = network
-	}
+	network := serviceNetwork(svc)
 	for _, alias := range []string{
 		name,
 		name + "." + namespace,
@@ -76,6 +69,18 @@ func addAliases(svc *types.ServiceConfig, name, namespace string) {
 			network.Aliases = append(network.Aliases, alias)
 		}
 	}
+}
+
+func serviceNetwork(svc *types.ServiceConfig) *types.ServiceNetworkConfig {
+	if svc.Networks == nil {
+		svc.Networks = map[string]*types.ServiceNetworkConfig{}
+	}
+	network := svc.Networks[defaultNetwork]
+	if network == nil {
+		network = &types.ServiceNetworkConfig{}
+		svc.Networks[defaultNetwork] = network
+	}
+	return network
 }
 
 func contains(values []string, value string) bool {
@@ -93,6 +98,10 @@ func (c *converter) publishPorts(svc corev1.Service, matched []*workload) {
 
 	for _, port := range svc.Spec.Ports {
 		for i, w := range matched {
+			// Only one ordinal can bind the Service's fixed host port.
+			if w.stateful != nil && w.ordinal != 0 {
+				continue
+			}
 			target, ok := c.resolveTargetPort(svc, port, w)
 			if !ok {
 				continue
@@ -112,10 +121,14 @@ func (c *converter) publishPorts(svc corev1.Service, matched []*workload) {
 				protocol = "tcp"
 			}
 			service := c.services[publishTarget(w, target, port.TargetPort.StrVal)]
+			published := strconv.Itoa(host)
+			if w.stateful == nil && (w.split || w.replicas != nil && *w.replicas > 1) {
+				published = ""
+			}
 			addPort(service, types.ServicePortConfig{
 				Mode:      "ingress",
 				Target:    uint32(target),
-				Published: strconv.Itoa(host),
+				Published: published,
 				Protocol:  protocol,
 			})
 		}
@@ -190,7 +203,16 @@ func (c *converter) reportPortConflicts() {
 	owners := map[published][]string{}
 	entries := map[published]int{}
 	for _, name := range sortedKeys(c.services) {
-		for _, port := range c.services[name].Ports {
+		svc := c.services[name]
+		for _, port := range svc.Ports {
+			if port.Published == "" {
+				if svc.Deploy != nil && svc.Deploy.Replicas != nil && *svc.Deploy.Replicas == 1 {
+					c.warn(WarningNotice, "replica %s uses a random host port. Run docker compose port --index 1 %s %d to find the host port", name, name, port.Target)
+				} else {
+					c.warn(WarningNotice, "service %s uses random host ports for its replicas. Run docker compose port --index <n> %s %d to find the host port", name, name, port.Target)
+				}
+				continue
+			}
 			key := published{host: port.Published, protocol: port.Protocol}
 			entries[key]++
 			if !contains(owners[key], name) {
@@ -218,20 +240,5 @@ func (c *converter) reportPortConflicts() {
 	})
 	for _, key := range keys {
 		c.warn(WarningConflict, "host port %s/%s is published by several services: %s", key.host, key.protocol, strings.Join(owners[key], ", "))
-	}
-	c.reportReplicatedPorts()
-}
-
-func (c *converter) reportReplicatedPorts() {
-	for _, name := range sortedKeys(c.services) {
-		svc := c.services[name]
-		if svc.Deploy == nil || svc.Deploy.Replicas == nil || *svc.Deploy.Replicas <= 1 {
-			continue
-		}
-		for _, port := range svc.Ports {
-			if port.Published != "" {
-				c.warn(WarningConflict, "host port %s/%s of service %s cannot be bound by its %d replicas", port.Published, port.Protocol, name, *svc.Deploy.Replicas)
-			}
-		}
 	}
 }

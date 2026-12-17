@@ -474,7 +474,7 @@ services:
     volumes:
     - {type: volume, source: web-data, target: /data, volume: {}}
     - {type: volume, target: /scratch, volume: {}}
-    - {type: tmpfs, target: /ram, tmpfs: {}}
+    - {type: tmpfs, target: /ram, tmpfs: {mode: 1023}}
     - {type: bind, source: /var/log/web, target: /host, bind: {}}
 volumes:
   web-data: {}
@@ -503,7 +503,7 @@ services:
     volumes:
     - {type: volume, source: web-shared, target: /out, volume: {}}
 volumes:
-  web-shared: {}
+  web-shared: {x-kubernetes: {emptyDir: true}}
 `,
 		},
 		{
@@ -513,8 +513,8 @@ volumes:
 				workloadManifest("apps/v1", "StatefulSet", "b", "serviceName: b\nvolumeClaimTemplates:\n- metadata: {name: data}", "containers:\n- {name: c, image: i, volumeMounts: [{name: data, mountPath: /d}]}")),
 			want: `
 volumes:
-  data: {}
-  data-b: {}
+  data: {x-kubernetes: {}}
+  data-b: {x-kubernetes: {}}
 `,
 		},
 	})

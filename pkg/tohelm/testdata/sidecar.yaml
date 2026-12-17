@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: location}
+data: {REGION: east}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27
+          ports: [{name: http, containerPort: 8080}]
+          envFrom: [{configMapRef: {name: location}}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: ADDRESS, value: '$(REGION)-$(POD_NAME)'}
+            - {name: NEXT, value: '$(ADDRESS).svc'}
+        - name: busybox
+          image: busybox:1.37
+          command: [sleep, '3600']
+---
+apiVersion: v1
+kind: Service
+metadata: {name: named}
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: numeric}
+spec:
+  selector: {app: web}
+  ports: [{port: 81, targetPort: 8080}]

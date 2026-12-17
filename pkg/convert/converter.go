@@ -31,12 +31,23 @@ type skipGroup struct {
 }
 
 type workload struct {
+	claimVolumes   map[string]string
+	sharedVolumes  map[string]string
+	nonRoot        bool
+	workloadID     string
+	podID          string
+	podName        string
+	primaryService string
 	kind           string
 	name           string
+	namespace      string
+	ordinal        int
+	stateful       *appsv1.StatefulSet
+	rawSpec        map[string]any
+	split          bool
 	podLabels      map[string]string
 	replicas       *int32
 	pod            corev1.PodSpec
-	claimTemplates []corev1.PersistentVolumeClaim
 	isJob          bool
 	preInstall     bool
 
@@ -44,40 +55,59 @@ type workload struct {
 	allServices  []string
 }
 
+type serviceInput struct {
+	service corev1.Service
+	object  object
+	matched []*workload
+}
+
 type converter struct {
 	opts Options
 
 	workloads  []*workload
-	k8sService []corev1.Service
+	k8sService []serviceInput
+	manifests  []object
+	claims     map[string]corev1.PersistentVolumeClaimSpec
+	onPodIP    map[string][]func(string)
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
 
-	services      map[string]*types.ServiceConfig
-	volumes       types.Volumes
-	configs       types.Configs
-	secretsC      types.Secrets
-	files         map[string]File
-	volumeOwners  map[string]string
-	memoryDropped map[string]bool
+	services          map[string]*types.ServiceConfig
+	volumes           types.Volumes
+	configs           types.Configs
+	secretsC          types.Secrets
+	files             map[string]File
+	reservedVolumes   map[string]string
+	volumeNames       map[string]string
+	serviceIdentities map[string]ServiceIdentity
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
 }
 
 func newConverter(opts Options) *converter {
-	return &converter{
-		opts:          opts,
-		configMaps:    map[string]corev1.ConfigMap{},
-		secrets:       map[string]corev1.Secret{},
-		services:      map[string]*types.ServiceConfig{},
-		volumes:       types.Volumes{},
-		configs:       types.Configs{},
-		secretsC:      types.Secrets{},
-		files:         map[string]File{},
-		volumeOwners:  map[string]string{},
-		memoryDropped: map[string]bool{},
-		skipped:       map[skipGroup][]string{},
+	c := &converter{
+		opts:              opts,
+		claims:            map[string]corev1.PersistentVolumeClaimSpec{},
+		onPodIP:           map[string][]func(string){},
+		configMaps:        map[string]corev1.ConfigMap{},
+		secrets:           map[string]corev1.Secret{},
+		services:          map[string]*types.ServiceConfig{},
+		volumes:           types.Volumes{},
+		configs:           types.Configs{},
+		secretsC:          types.Secrets{},
+		files:             map[string]File{},
+		reservedVolumes:   map[string]string{},
+		volumeNames:       map[string]string{},
+		serviceIdentities: map[string]ServiceIdentity{},
+		skipped:           map[skipGroup][]string{},
 	}
+	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
+		owner := opts.PreviousVolumeOwners[name]
+		c.reservedVolumes[name] = owner
+		c.volumeNames[owner] = name
+	}
+	return c
 }
 
 func (c *converter) warn(kind WarningKind, format string, args ...any) {
@@ -152,9 +182,11 @@ func (c *converter) collect(obj object) error {
 	noun, preInstall := hookKind(obj)
 	if noun != "" {
 		c.skipResource(noun, "", obj.displayName())
+		c.manifests = append(c.manifests, obj)
 		return nil
 	}
 
+	var w *workload
 	switch obj.kind {
 	case "ConfigMap":
 		var cm corev1.ConfigMap
@@ -173,26 +205,37 @@ func (c *converter) collect(obj object) error {
 		if err := obj.decode(&svc); err != nil {
 			return err
 		}
-		c.k8sService = append(c.k8sService, svc)
+		if svc.Spec.Type == corev1.ServiceTypeExternalName {
+			c.skipResource("ExternalName Service", "", svc.Name)
+			c.manifests = append(c.manifests, obj)
+			return nil
+		}
+		c.k8sService = append(c.k8sService, serviceInput{service: svc, object: obj})
 	case "PersistentVolumeClaim":
+		var pvc corev1.PersistentVolumeClaim
+		if err := obj.decode(&pvc); err != nil {
+			return err
+		}
+		owner := c.reservePVC(pvc.Namespace, pvc.Name)
+		c.claims[owner] = pvc.Spec
 	case "Deployment":
 		var d appsv1.Deployment
 		if err := obj.decode(&d); err != nil {
 			return err
 		}
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: d.Name, podLabels: d.Spec.Template.Labels, replicas: d.Spec.Replicas, pod: d.Spec.Template.Spec})
+		w = &workload{podLabels: d.Spec.Template.Labels, replicas: d.Spec.Replicas, pod: d.Spec.Template.Spec}
 	case "ReplicaSet":
 		var rs appsv1.ReplicaSet
 		if err := obj.decode(&rs); err != nil {
 			return err
 		}
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: rs.Name, podLabels: rs.Spec.Template.Labels, replicas: rs.Spec.Replicas, pod: rs.Spec.Template.Spec})
+		w = &workload{podLabels: rs.Spec.Template.Labels, replicas: rs.Spec.Replicas, pod: rs.Spec.Template.Spec}
 	case "StatefulSet":
 		var sts appsv1.StatefulSet
 		if err := obj.decode(&sts); err != nil {
 			return err
 		}
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: sts.Name, podLabels: sts.Spec.Template.Labels, replicas: sts.Spec.Replicas, pod: sts.Spec.Template.Spec, claimTemplates: sts.Spec.VolumeClaimTemplates})
+		w = &workload{podLabels: sts.Spec.Template.Labels, replicas: sts.Spec.Replicas, pod: sts.Spec.Template.Spec, stateful: &sts}
 	case "DaemonSet":
 		var ds appsv1.DaemonSet
 		if err := obj.decode(&ds); err != nil {
@@ -200,21 +243,37 @@ func (c *converter) collect(obj object) error {
 		}
 		one := int32(1)
 		c.warn(WarningNotice, "DaemonSet %s is converted to a single replica", ds.Name)
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: ds.Name, podLabels: ds.Spec.Template.Labels, replicas: &one, pod: ds.Spec.Template.Spec})
+		w = &workload{podLabels: ds.Spec.Template.Labels, replicas: &one, pod: ds.Spec.Template.Spec}
 	case "Job":
 		var job batchv1.Job
 		if err := obj.decode(&job); err != nil {
 			return err
 		}
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: job.Name, podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true, preInstall: preInstall})
+		w = &workload{podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true, preInstall: preInstall}
 	case "Pod":
 		var pod corev1.Pod
 		if err := obj.decode(&pod); err != nil {
 			return err
 		}
-		c.workloads = append(c.workloads, &workload{kind: obj.kind, name: pod.Name, podLabels: pod.Labels, pod: pod.Spec})
+		w = &workload{podLabels: pod.Labels, pod: pod.Spec}
 	default:
 		c.skipResource(obj.kind, "", obj.displayName())
+		c.manifests = append(c.manifests, obj)
+	}
+	if w != nil {
+		for _, volume := range w.pod.Volumes {
+			if pvc := volume.PersistentVolumeClaim; pvc != nil {
+				c.reservePVC(obj.meta.Namespace, pvc.ClaimName)
+			}
+		}
+		w.kind, w.name = obj.kind, obj.meta.Name
+		w.namespace = obj.meta.Namespace
+		if w.namespace == "" {
+			w.namespace = c.namespace()
+		}
+		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name
+		w.rawSpec, _ = obj.raw["spec"].(map[string]any)
+		c.workloads = append(c.workloads, w)
 	}
 	return nil
 }
@@ -232,8 +291,12 @@ func (c *converter) project() *types.Project {
 		services[name] = *svc
 	}
 	project := &types.Project{
-		Name:     c.opts.ProjectName,
-		Services: services,
+		Name:       c.opts.ProjectName,
+		Services:   services,
+		Extensions: c.projectExtensions(),
+	}
+	if len(c.onPodIP) > 0 {
+		project.Networks = types.Networks{defaultNetwork: {Ipam: types.IPAMConfig{Config: []*types.IPAMPool{{Subnet: podSubnet}}}}}
 	}
 	if len(c.volumes) > 0 {
 		project.Volumes = c.volumes

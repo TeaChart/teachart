@@ -3,9 +3,12 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +29,131 @@ func upgradeOptionsForTest(t *testing.T, r *release.Release, args ...string) *in
 	require.NoError(t, cmd.ParseFlags(args))
 	require.NoError(t, opts.applyRelease(cmd.Flags(), cmd.Flags().Args(), r))
 	return opts
+}
+
+func prepareReplicaRelease(t *testing.T, previous *release.Release, services []string, values ...string) (*release.Release, []string, string, error) {
+	t.Helper()
+	g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "rendered"}
+	opts := newInstallOptions(g)
+	if previous == nil {
+		addHelmFlags((&cobra.Command{}).Flags(), opts.helm)
+		opts.Dir = "testdata/upgrade-replicas"
+		opts.services = services
+	} else {
+		opts = upgradeOptionsForTest(t, previous, services...)
+		opts.GlobalOptions = g
+	}
+	opts.values.Values = values
+	chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
+	require.NoError(t, err)
+	chart.values, err = opts.userValues(chart.chartType, previous)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	_, err = prepareHelm(cmd, chart, opts, g.GetProjectOptions())
+	if err != nil {
+		return nil, nil, stderr.String(), err
+	}
+	location, err := releaseChart(chart, opts)
+	require.NoError(t, err)
+	location.Name, location.ChartVersion = chart.metadata.Name, chart.metadata.Version
+	record := opts.newRelease(location, chart.values, previous, time.Now())
+	require.NoError(t, release.Write(g.GetTempDir(), record))
+	loaded, err := release.Read(g.GetTempDir())
+	require.NoError(t, err)
+	return loaded, opts.services, stderr.String(), nil
+}
+
+func TestUpgradeReplicaSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		before, after            string
+		recorded, explicit, want []string
+		missing                  string
+	}{
+		{"expand", "count=1", "count=2", []string{"db", "web-api"}, nil, []string{"db-0", "db-1", "web-api-0", "web-api-1"}, ""},
+		{"collapse", "count=2", "count=1", []string{"db-0", "db-1", "web-api-1"}, nil, []string{"db", "web-api"}, ""},
+		{"keep ordinal", "count=2", "count=3", []string{"db-1", "web-api-0"}, nil, []string{"db-1", "web-api-0"}, ""},
+		{"missing ordinal", "count=3", "count=2", []string{"db-2"}, nil, nil, "db-2"},
+		{"numeric workload suffix", "deployment=api-2", "deployment=api", []string{"api-2"}, nil, nil, "api-2"},
+		{"multi-container expand", "count=1", "count=2", []string{"cache-server"}, nil, []string{"cache-0-server", "cache-1-server"}, ""},
+		{"multi-container collapse", "count=2", "count=1", []string{"cache-1-server"}, nil, []string{"cache-server"}, ""},
+		{"init container", "count=1", "count=2", []string{"db-init-prepare"}, nil, []string{"db-0-init-prepare", "db-1-init-prepare"}, ""},
+		{"same name deployment", "deployment=db", "count=2", []string{"db"}, nil, []string{"db-0", "db-1"}, ""},
+		{"same name statefulset", "deployment=db", "count=2", []string{"db-statefulset"}, nil, []string{"db-0-statefulset", "db-1-statefulset"}, ""},
+		{"reused name", "database=db", "database=new,deployment=db", []string{"db"}, nil, nil, "db"},
+		{"explicit selection", "count=1", "count=2", []string{"db"}, []string{"db-1"}, []string{"db-1"}, ""},
+		{"all services", "count=1", "count=2", nil, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _, err := prepareReplicaRelease(t, nil, tc.recorded, tc.before)
+			require.NoError(t, err)
+			require.Len(t, r.ServiceIdentities, len(tc.recorded))
+			for _, name := range tc.recorded {
+				require.Contains(t, r.ServiceIdentities, name)
+			}
+			next, selected, stderr, err := prepareReplicaRelease(t, r, tc.explicit, tc.after)
+			if tc.missing != "" {
+				require.ErrorContains(t, err, "no such service: "+tc.missing)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, selected)
+			require.Equal(t, tc.recorded, next.Services)
+			require.Equal(t, r.ServiceIdentities, next.ServiceIdentities)
+			if tc.explicit != nil || slices.Equal(tc.recorded, selected) {
+				require.NotContains(t, stderr, "remapped")
+			} else {
+				require.Equal(t, 1, strings.Count(stderr, "remapped"))
+				require.Contains(t, stderr, "NOTICE: remapped recorded service selection from "+strings.Join(tc.recorded, ", ")+" to "+strings.Join(selected, ", ")+"\n")
+			}
+		})
+	}
+}
+
+func TestUpgradeLegacySelection(t *testing.T) {
+	r, _, _, err := prepareReplicaRelease(t, nil, []string{"api-2"}, "deployment=api-2")
+	require.NoError(t, err)
+	r.ServiceIdentities, r.VolumeOwners = nil, nil
+	_, _, _, err = prepareReplicaRelease(t, r, nil, "deployment=api")
+	require.ErrorContains(t, err, "no such service: api-2")
+	_, _, _, err = prepareReplicaRelease(t, r, nil, "count=2")
+	require.ErrorContains(t, err, "no such service: api-2")
+	next, selected, stderr, err := prepareReplicaRelease(t, r, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"api-2"}, selected)
+	require.NotContains(t, stderr, "remapped")
+	require.Contains(t, next.ServiceIdentities, "api-2")
+}
+
+func TestUpgradeRestoresSelectedOrdinal(t *testing.T) {
+	r, _, _, err := prepareReplicaRelease(t, nil, []string{"cache-1-server"}, "count=2")
+	require.NoError(t, err)
+	single, selected, _, err := prepareReplicaRelease(t, r, nil, "count=1")
+	require.NoError(t, err)
+	require.Equal(t, []string{"cache-server"}, selected)
+	_, selected, _, err = prepareReplicaRelease(t, single, nil, "count=3")
+	require.NoError(t, err)
+	require.Equal(t, []string{"cache-1-server"}, selected)
+}
+
+func TestUpgradeVolumeOwnership(t *testing.T) {
+	first, _, _, err := prepareReplicaRelease(t, nil, nil, "database=alpha")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"data": "default/StatefulSet/alpha/0/data"}, first.VolumeOwners)
+	second, _, _, err := prepareReplicaRelease(t, first, []string{"beta"}, "database=beta")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"data":      "default/StatefulSet/alpha/0/data",
+		"data-beta": "default/StatefulSet/beta/0/data",
+	}, second.VolumeOwners)
+	restored, _, _, err := prepareReplicaRelease(t, second, nil, "database=alpha")
+	require.NoError(t, err)
+	require.Equal(t, second.VolumeOwners, restored.VolumeOwners)
+	fresh, _, _, err := prepareReplicaRelease(t, nil, nil, "database=beta")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"data": second.VolumeOwners["data-beta"]}, fresh.VolumeOwners)
 }
 
 func TestUpgradeReleaseOptions(t *testing.T) {

@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: {{ .Values.database }}}
+spec:
+  replicas: {{ .Values.count }}
+  serviceName: peers
+  template:
+    spec:
+      initContainers: [{name: prepare, image: busybox}]
+      containers:
+        - name: server
+          image: postgres
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ .Values.deployment }}}
+spec:
+  replicas: {{ .Values.count }}
+  template:
+    spec:
+      containers:
+        - name: server
+          image: nginx
+          env: [{name: POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: cache}
+spec:
+  replicas: {{ .Values.count }}
+  serviceName: cache-peers
+  template:
+    spec:
+      containers:
+        - {name: server, image: redis}
+        - {name: metrics, image: exporter}

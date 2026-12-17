@@ -1,0 +1,126 @@
+name: demo1
+services:
+  demo1-backend:
+    deploy:
+      replicas: 1
+    restart: always
+    image: nginx:1.27-alpine
+    networks:
+      default:
+        aliases:
+          - demo1-backend
+          - demo1-backend.default
+          - demo1-backend.default.svc
+          - demo1-backend.default.svc.cluster.local
+    depends_on:
+      demo1-pre-install:
+        condition: service_completed_successfully
+        required: true
+  demo1-cache:
+    deploy:
+      replicas: 1
+    restart: always
+    image: redis:7-alpine
+    networks:
+      default:
+        aliases:
+          - demo1-cache
+          - demo1-cache.default
+          - demo1-cache.default.svc
+          - demo1-cache.default.svc.cluster.local
+    volumes:
+      - type: volume
+        source: cache-data
+        target: /data
+        volume: {}
+    depends_on:
+      demo1-pre-install:
+        condition: service_completed_successfully
+        required: true
+  demo1-pre-install:
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - echo pre-install ok
+    image: busybox:1.36
+  demo1-web:
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: 0.5
+          memory: "134217728"
+        reservations:
+          cpus: 0.1
+          memory: "67108864"
+    restart: always
+    configs:
+      - source: configmap-demo1-web-index.html
+        target: /usr/share/nginx/html/index.html
+    environment:
+      APP_MODE: production
+      APP_NAMESPACE: default
+      WEB_CONFIG: hello-config
+      WEB_SECRET: hello-secret
+    image: nginx:1.27-alpine
+    networks:
+      default:
+        aliases:
+          - demo1-web
+          - demo1-web.default
+          - demo1-web.default.svc
+          - demo1-web.default.svc.cluster.local
+    secrets:
+      - source: secret-demo1-web-secret-value
+        target: /etc/web-secret/secret-value
+      - source: secret-demo1-web-token.txt
+        target: /etc/web-secret/token.txt
+    volumes:
+      - type: volume
+        source: demo1-data
+        target: /data
+        volume: {}
+    depends_on:
+      demo1-pre-install:
+        condition: service_completed_successfully
+        required: true
+      demo1-web-init-init:
+        condition: service_completed_successfully
+        required: true
+    healthcheck:
+      test:
+        - CMD
+        - sh
+        - -c
+        - "true"
+      timeout: 1s
+      interval: 10s
+      retries: 3
+    ports:
+      - mode: ingress
+        target: 80
+        published: "30080"
+        protocol: tcp
+  demo1-web-init-init:
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - echo init done
+    image: busybox:1.36
+    depends_on:
+      demo1-pre-install:
+        condition: service_completed_successfully
+        required: true
+volumes:
+  cache-data: {}
+  demo1-data: {}
+secrets:
+  secret-demo1-web-secret-value:
+    file: ./files/secret-demo1-web/secret-value
+  secret-demo1-web-token.txt:
+    file: ./files/secret-demo1-web/token.txt
+configs:
+  configmap-demo1-web-index.html:
+    file: ./files/configmap-demo1-web/index.html

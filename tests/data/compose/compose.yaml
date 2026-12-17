@@ -1,0 +1,76 @@
+services:
+  init:
+    image: python:3.15.3-alpine3.25
+    restart: on-failure
+    command: [sh, -c, 'echo initialized > /data/state']
+    volumes:
+      - data:/data
+
+  report:
+    image: python:3.15.3-alpine3.25
+    restart: "no"
+    command: [echo, completed]
+
+  backend:
+    image: python:3.15.3-alpine3.25
+    expose: ["9000"]
+    command: [sh, -c, 'echo backend-ok > /tmp/index.html && exec python -m http.server 9000 --directory /tmp']
+
+  web:
+    image: python:3.15.3-alpine3.25
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    ports: ["30080:8080"]
+    environment:
+      MESSAGE: hello-kind
+    configs:
+      - source: greeting
+        target: /greeting
+    secrets: [sample]
+    volumes:
+      - data:/data
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    x-kubernetes:
+      excludeVolumes: [/var/run/docker.sock]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=3).read()"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+    command:
+      - python
+      - -c
+      - |
+        import os
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from pathlib import Path
+        from urllib.request import urlopen
+
+        class Web(BaseHTTPRequestHandler):
+            def do_GET(self):
+                with urlopen('http://backend:9000/', timeout=2) as reply:
+                    backend = reply.read().decode().strip()
+                lines = [
+                    'env=' + os.environ['MESSAGE'],
+                    'config=' + Path('/greeting').read_text().strip(),
+                    'secret=' + Path('/run/secrets/sample').read_text().strip(),
+                    'backend=' + backend,
+                    'state=' + Path('/data/state').read_text().strip(),
+                ]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain')
+                self.end_headers()
+                self.wfile.write(('\n'.join(lines) + '\n').encode())
+
+        ThreadingHTTPServer(('', 8080), Web).serve_forever()
+
+configs:
+  greeting:
+    file: ./greeting.txt
+secrets:
+  sample:
+    file: ./sample.txt
+volumes:
+  data: {}

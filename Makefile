@@ -20,6 +20,11 @@ GOVULNCHECK_PACKAGE ?= golang.org/x/vuln/cmd/govulncheck@v1.11.0
 TEST_TAGS ?=
 GOTESTFLAGS ?=
 
+KIND_VERSION := v0.33.0
+KUBECTL_VERSION := v1.37.4
+HELM_VERSION := v4.3.3
+KIND_NODE_IMAGE := kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
 GO_DIRS := build cmd pkg tests
 
 ifeq ($(IS_WINDOWS),yes)
@@ -42,6 +47,12 @@ help:
 	@echo " - lint                             check lint"
 	@echo " - lint-fix                         check lint and fix"
 	@echo " - test                             run go test"
+	@echo " - kind-tools                       install kind, kubectl and Helm into bin on Linux"
+	@echo " - kind-up                          create or reuse the teachart cluster with RWX storage"
+	@echo " - kind-down                        delete the teachart cluster"
+	@echo " - test-e2e-kind                    test converted charts on kind"
+	@echo " - test-e2e-samples                 run Compose and kind samples (SAMPLES=name,...)"
+	@echo " - test-samples-roundtrip           convert samples both ways and lint without containers"
 	@echo " - tidy                             run go tidy"
 
 .PHONY: build
@@ -77,6 +88,28 @@ test:
 
 .PHONY: checks
 checks: tidy-check misspell-check security-check
+
+.PHONY: kind-tools kind-up kind-down
+kind-tools:
+	bash tests/kind/tools.sh $(KIND_VERSION) $(KUBECTL_VERSION) $(HELM_VERSION)
+
+kind-up kind-down:
+	@bash tests/kind/cluster.sh $@ $(KIND_NODE_IMAGE)
+
+.PHONY: test-e2e-kind test-e2e-samples test-samples-roundtrip
+test-e2e-kind:
+	$(GO) test $(GOTESTFLAGS) -tags=kind -count=1 -timeout 45m -v ./tests/e2e/...
+
+test-e2e-samples test-samples-roundtrip: export SAMPLES := $(SAMPLES)
+test-e2e-samples:
+	@for tool in kind kubectl helm docker; do \
+		command -v $$tool >/dev/null || { echo "SKIP: install $$tool and run make kind-up"; exit 0; }; \
+	done; \
+	$(GO) test $(GOTESTFLAGS) -tags=samples -count=1 -timeout 180m -v ./tests/samples/...
+
+test-samples-roundtrip: export SAMPLES_MODE=roundtrip
+test-samples-roundtrip:
+	$(GO) test $(GOTESTFLAGS) -tags=samples -count=1 -timeout 180m -v ./tests/samples/...
 
 .PHONY: tidy
 tidy:

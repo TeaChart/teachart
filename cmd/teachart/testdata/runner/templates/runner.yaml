@@ -1,0 +1,27 @@
+services:
+  runner:
+    image: example/runner:1
+    environment:
+      GITEA_RUNNER_LABELS: docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - {{ .TeaChart.TempDir }}/scripts:/scripts
+    x-kubernetes:
+      serviceAccountName: runner
+      excludeVolumes: [/var/run/docker.sock, /scripts]
+      environment:
+        GITEA_RUNNER_LABELS: {{ .Values.labels | quote }}
+x-kubernetes:
+  manifests:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: runner}
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata: {name: runner}
+      rules: []
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata: {name: runner}
+      roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: runner}
+      subjects: [{kind: ServiceAccount, name: runner}]

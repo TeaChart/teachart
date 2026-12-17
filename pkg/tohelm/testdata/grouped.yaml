@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: frontend}
+spec:
+  selector: {matchLabels: {app: shared, role: frontend}}
+  template:
+    metadata: {labels: {app: shared, role: frontend}}
+    spec:
+      initContainers:
+        - {name: prepare, image: busybox:1}
+      containers:
+        - {name: web, image: nginx:1}
+        - name: metrics
+          image: exporter:1
+          ports: [{name: metrics, containerPort: 9090}]
+        - {name: audit, image: logger:1}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: backend}
+spec:
+  selector: {matchLabels: {app: shared, role: backend}}
+  template:
+    metadata: {labels: {app: shared, role: backend}}
+    spec:
+      containers:
+        - name: server
+          image: server:1
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: shared}
+spec:
+  selector: {app: shared}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: frontend}
+spec:
+  selector: {role: frontend}
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+    - {name: metrics, port: 90, targetPort: 9090}

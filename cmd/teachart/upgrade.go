@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
 )
@@ -82,8 +83,13 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 		opts.helm.strict = r.Helm.Strict
 	}
 	opts.services = r.Services
+	if r.Chart.DetectedType == string(helmchart.TypeHelm) {
+		opts.helm.previousVolumeOwners = r.VolumeOwners
+	}
 	if len(services) > 0 {
 		opts.services = uniqueServices(services)
+	} else if len(r.Services) > 0 {
+		opts.recordedSelection = r
 	}
 	return nil
 }
