@@ -308,8 +308,8 @@ teachart lint ./mychart -p demo
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |
 | Service 端口 | 按“端口发布”一节的规则发布 |
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
-| 作为卷挂载的 Secret | Compose `secrets`。解码后以 0600 权限写入 `files/`，挂载到原路径 |
-| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 命名卷 `<pvc name>` |
+| 作为卷挂载的 Secret | Compose `secrets`。解码后写入 `files/`，挂载到原路径。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
+| PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
 | `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |

@@ -308,8 +308,8 @@ teachart lint ./mychart -p demo
 | Service | Network aliases on the selected workload, see "Port publishing" |
 | Service ports | Published as described in "Port publishing" |
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
-| Secret mounted as volume | compose `secrets`, decoded and written under `files/` with mode 0600, mounted at the original path |
-| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | Named volume `<pvc name>` |
+| Secret mounted as volume | Compose `secrets`, decoded under `files/` and mounted at the original path. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
+| PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
 | `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |

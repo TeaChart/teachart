@@ -308,8 +308,8 @@ teachart lint ./mychart -p demo
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
 | ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
-| ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下にモード 0600 で書き込み、元のパスにマウント |
-| PersistentVolumeClaim, StatefulSet volumeClaimTemplates | 名前付きボリューム `<pvc name>` |
+| ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下に書き込み、元のパスにマウント。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
+| PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 単独の PVC には PVC 名を使った名前付きボリュームを作成。StatefulSet の序数 0 は単一レプリカ時の名前 `<claim>`（使用済みなら `<claim>-<set>`）を維持し、後続のレプリカは `<claim>-<set>-<ordinal>` を使用。さらに重複する場合は末尾に `-1`、`-2` などを付ける |
 | `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`medium: Memory` はコンテナ間で共有しない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
