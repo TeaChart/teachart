@@ -328,6 +328,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 如果宿主机无法创建符号链接（例如 Windows 未启用开发者模式且没有管理员权限），teachart 会显示警告，并通过 `configs` 或 `secrets` 逐个挂载文件。此时依赖这些链接的程序可能无法工作。
 如果目录内还挂载了其他文件，该目录也会改为逐个文件挂载，并显示警告。
 执行 `install`、`upgrade` 或 `convert --force` 后，运行中的容器会像在 Kubernetes 中一样看到这些目录中已更改的文件；但只在启动时读取配置的程序，以及逐个挂载的文件，仍需重启容器才能生效。
+执行 `convert --force` 后还需运行 `docker compose up -d`，因为挂载更改后目录名可能改变，而旧目录会立即被删除。
 
 与 Kubernetes 一样，失败的初始化容器会一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
 为减少失败的尝试，除 `pre-install` Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
