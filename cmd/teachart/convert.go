@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -112,7 +111,7 @@ func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	}
 	target, err := resolvePath(outputDir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("resolve output directory %s: %w", outputDir, err)
 	}
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -124,81 +123,73 @@ func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	if !force {
 		return "", fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
 	}
-
-	for _, dir := range []string{outputDir, target} {
-		if err := refuseToRemove(dir, chartPath); err != nil {
-			return "", err
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for _, protected := range []string{workingDir, chartPath} {
+		inside, err := containsPath(outputDir, target, protected)
+		if err != nil {
+			return "", fmt.Errorf("refusing to remove %s: cannot check whether it contains %s: %w", outputDir, protected, err)
+		}
+		if inside {
+			return "", fmt.Errorf("refusing to remove %s because it contains %s", outputDir, protected)
 		}
 	}
 	return target, nil
 }
 
-// resolvePath also resolves Windows directory junctions, which filepath.EvalSymlinks does not follow.
-func resolvePath(name string) (string, error) {
-	if runtime.GOOS != "windows" {
-		return filepath.EvalSymlinks(name)
-	}
+// containsPath compares directory identity too, because one directory can have several absolute paths.
+func containsPath(dir, resolvedDir, name string) (bool, error) {
 	name, err := filepath.Abs(name)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	for range 255 {
-		link, target := firstLink(name)
-		if link == "" {
-			if resolved, err := filepath.EvalSymlinks(name); err == nil {
-				return resolved, nil
-			}
-			return name, nil
-		}
-		switch {
-		case filepath.IsAbs(target):
-		case os.IsPathSeparator(target[0]):
-			target = filepath.VolumeName(link) + target
-		default:
-			target = filepath.Join(filepath.Dir(link), target)
-		}
-		name = filepath.Join(target, name[len(link):])
+	resolved, err := resolvePath(name)
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-	return "", fmt.Errorf("too many links in %s", name)
-}
-
-func firstLink(name string) (link, target string) {
-	for i := len(filepath.VolumeName(name)) + 1; i <= len(name); i++ {
-		if i < len(name) && !os.IsPathSeparator(name[i]) {
-			continue
-		}
-		info, err := os.Lstat(name[:i])
-		if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
-			continue
-		}
-		if target, err := os.Readlink(name[:i]); err == nil && target != "" {
-			return name[:i], target
-		}
-	}
-	return "", ""
-}
-
-func refuseToRemove(outputDir, chartPath string) error {
-	workingDir, err := os.Getwd()
 	if err != nil {
-		return err
+		return false, err
 	}
-	protectedPaths := []string{workingDir, chartPath}
-	for _, protected := range protectedPaths[:2] {
-		if resolved, err := resolvePath(protected); err == nil {
-			protectedPaths = append(protectedPaths, resolved)
+	dirInfo, err := statIdentity(resolvedDir)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range []string{name, resolved} {
+		for _, dir := range []string{dir, resolvedDir} {
+			if rel, err := filepath.Rel(dir, name); err == nil && !isOutsideOf(rel) {
+				return true, nil
+			}
+		}
+		for {
+			info, err := statIdentity(name)
+			if err != nil {
+				return false, err
+			}
+			if os.SameFile(info, dirInfo) {
+				return true, nil
+			}
+			parent := filepath.Dir(name)
+			if parent == name {
+				break
+			}
+			name = parent
 		}
 	}
-	for _, protected := range protectedPaths {
-		rel, err := filepath.Rel(outputDir, protected)
-		if err != nil {
-			continue
-		}
-		if !isOutsideOf(rel) {
-			return fmt.Errorf("refusing to remove %s because it contains %s", outputDir, protected)
-		}
+	return false, nil
+}
+
+func statIdentity(name string) (os.FileInfo, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	// SameFile reports false instead of an error if Windows cannot read the file ID.
+	if !os.SameFile(info, info) {
+		return nil, fmt.Errorf("cannot identify %s", name)
+	}
+	return info, nil
 }
 
 func isOutsideOf(rel string) bool {
