@@ -125,6 +125,61 @@ spec:
 	require.Contains(t, pod.Containers[0].VolumeMounts, core.VolumeMount{Name: index.Name, MountPath: "/var/lib/grafana-search"})
 }
 
+func TestRoundTripStartupOrder(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  podManagementPolicy: Parallel
+  serviceName: db
+  template:
+    spec:
+      containers: [{name: db, image: postgres, livenessProbe: {exec: {command: [pg_isready]}}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec:
+  template:
+    spec:
+      initContainers: [{name: migrate, image: app}, {name: configure, image: app}]
+      containers: [{name: app, image: app}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: seed}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      initContainers: [{name: fetch, image: app}]
+      containers: [{name: seed, image: app}]
+`)
+	for _, name := range []string{"app-init-migrate", "seed-init-fetch"} {
+		require.Contains(t, p.Services[name].DependsOn, "db-0")
+		require.Contains(t, p.Services[name].DependsOn, "db-1")
+	}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	for _, w := range r.Warnings {
+		require.NotContains(t, w.Message, "depends_on")
+	}
+	docs := render(t, r)
+	inits := func(pod core.PodSpec) []string {
+		var names []string
+		for _, c := range pod.InitContainers {
+			names = append(names, c.Name)
+		}
+		return names
+	}
+	require.Equal(t, []string{"app-init-migrate", "app-init-configure"}, inits(decode[apps.Deployment](t, docs, "Deployment/app").Spec.Template.Spec))
+	require.Empty(t, decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec.Template.Spec.InitContainers)
+	for key := range docs {
+		require.NotContains(t, key, "Deployment/db")
+	}
+}
+
 func TestRoundTripGroupedSelectors(t *testing.T) {
 	p := produceFixture(t, "grouped.yaml")
 	r, err := Convert(p, "")

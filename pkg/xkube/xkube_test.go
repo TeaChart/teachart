@@ -53,6 +53,16 @@ func TestComposeOnly(t *testing.T) {
 	}
 }
 
+func TestComposeOnlyDependsOn(t *testing.T) {
+	w, err := DecodeService("init", map[string]any{Key: map[string]any{"composeOnlyDependsOn": []any{"db"}}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"db"}, w.ComposeOnlyDependsOn)
+	for _, value := range []any{"db", []any{1}, []any{nil}, nil} {
+		_, err := DecodeService("init", map[string]any{Key: map[string]any{"composeOnlyDependsOn": value}})
+		require.ErrorContains(t, err, "services.init.x-kubernetes.composeOnlyDependsOn")
+	}
+}
+
 func TestPodIdentity(t *testing.T) {
 	for field, invalid := range map[string][]any{"pod": {true, 1, nil}, "index": {"1", -1, 1.5, nil}} {
 		for _, value := range invalid {

@@ -64,19 +64,20 @@ type PodSecurityContext struct {
 }
 
 type Workload struct {
-	ComposeOnly        bool                `json:"composeOnly,omitempty"`
-	Container          Container           `json:"container,omitempty"`
-	ServiceAccountName string              `json:"serviceAccountName,omitempty"`
-	PodSecurityContext *PodSecurityContext `json:"podSecurityContext,omitempty"`
-	Environment        map[string]string   `json:"environment,omitempty"`
-	ExcludeVolumes     []string            `json:"excludeVolumes,omitempty"`
-	Files              map[string]string   `json:"files,omitempty"`
-	FileDirectories    []string            `json:"fileDirectories,omitempty"`
-	Ports              []Port              `json:"ports,omitempty"`
-	StatefulSet        *StatefulSet        `json:"statefulSet,omitempty"`
-	LivenessProbe      *corev1.Probe       `json:"livenessProbe,omitempty"`
-	ReadinessProbe     *corev1.Probe       `json:"readinessProbe,omitempty"`
-	StartupProbe       *corev1.Probe       `json:"startupProbe,omitempty"`
+	ComposeOnly          bool                `json:"composeOnly,omitempty"`
+	ComposeOnlyDependsOn []string            `json:"composeOnlyDependsOn,omitempty"`
+	Container            Container           `json:"container,omitempty"`
+	ServiceAccountName   string              `json:"serviceAccountName,omitempty"`
+	PodSecurityContext   *PodSecurityContext `json:"podSecurityContext,omitempty"`
+	Environment          map[string]string   `json:"environment,omitempty"`
+	ExcludeVolumes       []string            `json:"excludeVolumes,omitempty"`
+	Files                map[string]string   `json:"files,omitempty"`
+	FileDirectories      []string            `json:"fileDirectories,omitempty"`
+	Ports                []Port              `json:"ports,omitempty"`
+	StatefulSet          *StatefulSet        `json:"statefulSet,omitempty"`
+	LivenessProbe        *corev1.Probe       `json:"livenessProbe,omitempty"`
+	ReadinessProbe       *corev1.Probe       `json:"readinessProbe,omitempty"`
+	StartupProbe         *corev1.Probe       `json:"startupProbe,omitempty"`
 }
 
 type StatefulSet struct {

@@ -302,7 +302,7 @@ teachart lint ./mychart -p demo
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
 | CronJob | Skipped with a warning |
-| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully` |
+| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. The first one also waits for services with a `healthcheck`, see below |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe (exec) | `healthcheck` |
@@ -325,6 +325,13 @@ to emulate Kubernetes permissions. If the pod sets `fsGroup`, the helper also gi
 and runs `chmod g+rwxs`. It changes only the volume root, never existing files or `hostPath`. Containers join the group through
 `group_add`. These volumes are mounted with `nocopy` because Docker would otherwise reset the permissions to those of the image directory. All containers in the pod wait for it to succeed.
 The helper carries `x-kubernetes.composeOnly: true`.
+
+Compose runs init containers only once, while Kubernetes retries them. The first init container of each workload except a `pre-install` Job
+therefore waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
+workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The added `depends_on` entries use `service_healthy` with
+`required: false`, so if a service becomes unhealthy or exits, Compose prints a warning and continues.
+Installing only selected services also starts the services that their init containers wait for.
+`x-kubernetes.composeOnlyDependsOn` lists these entries so that they are left out when converting back to Helm.
 
 An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
 When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
@@ -438,6 +445,7 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
 | Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
+| Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip and ignores names that are not in `depends_on` |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists absolute container paths that were whole ConfigMap or Secret volumes. Files from `configs` and `secrets` below such a path return to one volume mounted there, including the symlinks Kubernetes creates |

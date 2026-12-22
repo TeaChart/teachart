@@ -79,7 +79,45 @@ func (c *converter) convertWorkloads() error {
 			c.addVolumePermissions(w)
 		}
 	}
-	return c.assignPodIPs()
+	if err := c.assignPodIPs(); err != nil {
+		return err
+	}
+	c.waitForHealthyWorkloads()
+	return nil
+}
+
+// waitForHealthyWorkloads makes up for init containers running only once in Compose, where kubelet
+// would retry them. Only workloads without init containers are awaited, which rules out cycles.
+func (c *converter) waitForHealthyWorkloads() {
+	var healthy []string
+	for _, w := range c.workloads {
+		if len(w.pod.InitContainers) > 0 || restartPolicy(w) != restartAlways || w.replicas != nil && *w.replicas == 0 {
+			continue
+		}
+		for _, name := range w.mainServices {
+			if c.services[name].HealthCheck != nil {
+				healthy = append(healthy, name)
+			}
+		}
+	}
+	if len(healthy) == 0 {
+		return
+	}
+	slices.Sort(healthy)
+	for _, w := range c.workloads {
+		if len(w.pod.InitContainers) == 0 || w.preInstall {
+			continue
+		}
+		svc := c.services[w.allServices[0]]
+		if svc.DependsOn == nil {
+			svc.DependsOn = types.DependsOnConfig{}
+		}
+		for _, name := range healthy {
+			// Optional, so that a service that becomes healthy only after this workload does not fail the project.
+			svc.DependsOn[name] = types.ServiceDependency{Condition: types.ServiceConditionHealthy, Required: false}
+		}
+		svc.Extensions[kubeKey].(map[string]any)["composeOnlyDependsOn"] = healthy
+	}
 }
 
 func (c *converter) assignPodIPs() error {

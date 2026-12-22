@@ -297,10 +297,10 @@ func (b *builder) plan() error {
 	dependencies := make(map[string]types.DependsOnConfig, len(keys))
 	for _, key := range keys {
 		u := b.units[key]
-		if len(composeOnly) > 0 {
+		if len(composeOnly)+len(u.ext.ComposeOnlyDependsOn) > 0 {
 			u.svc.DependsOn = maps.Clone(u.svc.DependsOn)
 			for name := range u.svc.DependsOn {
-				if composeOnly[name] {
+				if composeOnly[name] || slices.Contains(u.ext.ComposeOnlyDependsOn, name) {
 					delete(u.svc.DependsOn, name)
 				}
 			}
