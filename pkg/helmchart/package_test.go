@@ -284,39 +284,36 @@ func TestPackageDestination(t *testing.T) {
 }
 
 func TestPackageRejectsUnloadableArchive(t *testing.T) {
+	const archive = "Chart.yaml-0.1.0.tgz"
+	dir := newChartDir(t, map[string]string{"Chart.yaml": "name: Chart.yaml\nversion: 0.1.0\n"})
+	destination := t.TempDir()
+	_, err := Package(dir, destination)
+	require.ErrorContains(t, err, "packaged chart cannot be loaded: chart yaml not in base directory")
+	require.Empty(t, dirNames(t, destination))
+
+	writeFiles(t, destination, map[string]string{archive: "existing package"})
+	_, err = Package(dir, destination)
+	require.ErrorContains(t, err, "packaged chart cannot be loaded")
+	content, err := os.ReadFile(filepath.Join(destination, archive))
+	require.NoError(t, err)
+	require.Equal(t, "existing package", string(content))
+	require.Equal(t, []string{archive}, dirNames(t, destination))
+}
+
+func TestPackageRejectsParentPrefixInFileName(t *testing.T) {
 	const metadata = "name: demo\nversion: 0.1.0\n"
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		want  string
-	}{
-		{"file name", map[string]string{"Chart.yaml": metadata, "..data": "x"}, "illegally references parent directory"},
-		{"chart name", map[string]string{"Chart.yaml": "name: Chart.yaml\nversion: 0.1.0\n"}, "chart yaml not in base directory"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			destination := t.TempDir()
-			_, err := Package(newChartDir(t, tc.files), destination)
-			require.ErrorContains(t, err, tc.want)
-			require.Empty(t, dirNames(t, destination))
+	for _, name := range []string{"..data", "..dir/file.txt"} {
+		t.Run(name, func(t *testing.T) {
+			destination := filepath.Join(t.TempDir(), "out")
+			_, err := Package(newChartDir(t, map[string]string{"Chart.yaml": metadata, name: "x"}), destination)
+			require.EqualError(t, err, `file name "`+name+`" in chart "demo" is invalid`)
+			require.NoDirExists(t, destination)
 		})
 	}
 
-	t.Run("keeps existing package", func(t *testing.T) {
-		dir := newChartDir(t, map[string]string{"Chart.yaml": metadata})
-		destination := t.TempDir()
-		path, err := Package(dir, destination)
-		require.NoError(t, err)
-		before, err := os.ReadFile(path)
-		require.NoError(t, err)
-
-		writeFiles(t, dir, map[string]string{"..data": "x"})
-		_, err = Package(dir, destination)
-		require.Error(t, err)
-		after, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.Equal(t, before, after)
-		require.Equal(t, []string{filepath.Base(path)}, dirNames(t, destination))
-	})
+	path, err := Package(newChartDir(t, map[string]string{"Chart.yaml": metadata, "files/..data": "x"}), t.TempDir())
+	require.NoError(t, err)
+	require.Contains(t, readPackage(t, path), "demo/files/..data")
 }
 
 func TestPackageRejectsBackslashInFileName(t *testing.T) {
@@ -356,7 +353,7 @@ func TestPackageDependencyDepth(t *testing.T) {
 
 	destination := filepath.Join(t.TempDir(), "out")
 	_, err = Package(nested(10), destination)
-	require.ErrorContains(t, err, "nested deeper than 10 levels")
+	require.EqualError(t, err, "charts/ can contain at most 9 levels of nested charts, so the package can be used as a dependency")
 	require.NoDirExists(t, destination)
 }
 

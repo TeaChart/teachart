@@ -53,7 +53,8 @@ func checkPackage(ch *chart.Chart) error {
 		return fmt.Errorf("chart name %q is invalid", ch.Name())
 	}
 	for _, file := range ch.Raw {
-		if strings.Contains(file.Name, `\`) {
+		// Helm rejects archives with root entries starting with "..", even if they are not parent references.
+		if strings.Contains(file.Name, `\`) || strings.HasPrefix(file.Name, "..") {
 			return fmt.Errorf("file name %q in chart %q is invalid", file.Name, ch.Name())
 		}
 		if file.Name != "Chart.yaml" {
@@ -68,19 +69,27 @@ func checkPackage(ch *chart.Chart) error {
 		}
 	}
 	// A package used as a dependency is already one level below its parent.
-	return checkPackageDependencies(ch, 1)
+	if limit := maxDependencyDepth - 1; vendoredLevels(ch) > limit {
+		return fmt.Errorf("charts/ can contain at most %d levels of nested charts, so the package can be used as a dependency", limit)
+	}
+	return checkPackageDependencies(ch)
 }
 
-func checkPackageDependencies(ch *chart.Chart, depth int) error {
-	if depth > maxDependencyDepth {
-		return fmt.Errorf("chart %q has dependencies nested deeper than %d levels", ch.Name(), maxDependencyDepth)
+func vendoredLevels(ch *chart.Chart) int {
+	levels := 0
+	for _, sub := range ch.Dependencies() {
+		levels = max(levels, 1+vendoredLevels(sub))
 	}
+	return levels
+}
+
+func checkPackageDependencies(ch *chart.Chart) error {
 	present := map[string]bool{}
 	for _, sub := range ch.Dependencies() {
 		present[sub.Name()] = true
 		err := checkTeaChart(sub)
 		if err == nil {
-			err = checkPackageDependencies(sub, depth+1)
+			err = checkPackageDependencies(sub)
 		}
 		if err != nil {
 			return fmt.Errorf("cannot package dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
@@ -121,7 +130,7 @@ func writePackage(target string, ch *chart.Chart) (err error) {
 	}
 	// Helm's archive loader rejects some file and chart names that LoadDir accepts.
 	if _, err := loader.LoadFile(file.Name()); err != nil {
-		return err
+		return fmt.Errorf("packaged chart cannot be loaded: %w", err)
 	}
 	// CreateTemp makes the file private, but a web server must be able to read the package.
 	if err := os.Chmod(file.Name(), 0o644); err != nil {
