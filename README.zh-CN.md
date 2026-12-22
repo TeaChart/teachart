@@ -178,6 +178,7 @@ teachart uninstall
 | `teachart template REPO_NAME` | 在本地渲染模板 |
 | `teachart convert INPUT` | 将标准 Helm chart 转换为 Compose，或将 Compose 项目、TeaChart chart 转换为 Helm chart |
 | `teachart lint [PATHS]` | 检查 chart |
+| `teachart package CHART_DIR` | 将 chart 目录打包为 `<name>-<version>.tgz` |
 | `teachart repo` | 添加、移除、列出或更新 chart 仓库 |
 | `teachart repo add NAME URL` | 添加 chart 仓库 |
 | `teachart repo list` | 列出所有 chart 仓库 |
@@ -585,10 +586,11 @@ dependencies:
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
-将 TeaChart 依赖发布到 Helm 仓库时，请用 `tar` 打包，确保 `Chart.yaml` 中不含 `apiVersion`。`helm package` 会补写 `apiVersion: v1`，导致 TeaChart 将该包识别为标准 Helm chart 并拒绝加载。
+将 TeaChart 依赖发布到 Helm 仓库时，请用 `teachart package` 打包，它会原样保留 `Chart.yaml`。不要使用 `helm package`，它会补写 `apiVersion: v1`，导致 TeaChart 将该包识别为标准 Helm chart 并拒绝加载。
+打包前需将 `file://` 依赖放入 `charts/`，否则打包会失败。
 
 ``` bash
-tar -czf cache-0.1.0.tgz cache
+teachart package ./cache
 helm repo index .
 ```
 
