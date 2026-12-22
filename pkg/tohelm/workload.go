@@ -45,6 +45,10 @@ func (b *builder) skipped(u *unit) {
 func (b *builder) checkFields(u *unit, prefix string, fields object) {
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
 		field := prefix + key
+		// Unset structs such as deploy.placement are serialized as empty objects.
+		if nested, ok := fields[key].(object); ok && len(nested) == 0 && prefix != "" {
+			continue
+		}
 		switch field {
 		case "image", "pull_policy", "restart", "scale", "entrypoint", "command", "environment", "env_file",
 			"working_dir", "user", "privileged", "cap_add", "cap_drop", "expose", "read_only", "deploy.replicas",

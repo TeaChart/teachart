@@ -235,6 +235,36 @@ spec:
 	}
 }
 
+func TestConvertComposeDeployFields(t *testing.T) {
+	for deploy, skipped := range map[string]string{
+		"{replicas: 2}": "",
+		"{replicas: 2, placement: {}, resources: {}}":        "",
+		"{placement: {constraints: []}, update_config: {}}":  "",
+		"{resources: {limits: {}, reservations: {cpus: 1}}}": "",
+		"{placement: {constraints: [node.role == manager]}}": "web: skipped deploy.placement",
+		"{placement: {max_replicas_per_node: 1}}":            "web: skipped deploy.placement",
+		"{update_config: {parallelism: 0}}":                  "web: skipped deploy.update_config",
+		"{resources: {limits: {pids: 5}}}":                   "web: skipped deploy.resources.limits.pids",
+	} {
+		t.Run(deploy, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "compose.yaml")
+			require.NoError(t, os.WriteFile(file, []byte("services: {web: {image: nginx, deploy: "+deploy+"}}\n"), 0o600))
+			_, stderr, err := runTeachart(t, "convert", file, "-p", "demo", "-o", filepath.Join(dir, "out"))
+			require.NoError(t, err)
+			_, _, strictErr := runTeachart(t, "convert", file, "-p", "demo", "-o", filepath.Join(dir, "strict"), "--strict")
+			if skipped == "" {
+				assert.NotContains(t, stderr, "skipped")
+				require.NoError(t, strictErr)
+				return
+			}
+			assert.Equal(t, 1, strings.Count(stderr, "skipped"), stderr)
+			assert.Contains(t, stderr, skipped)
+			require.ErrorContains(t, strictErr, skipped)
+		})
+	}
+}
+
 func TestFindProtected(t *testing.T) {
 	root := t.TempDir()
 	output, chart := filepath.Join(root, "out"), filepath.Join(root, "chart")
