@@ -18,6 +18,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
+	core "k8s.io/api/core/v1"
 )
 
 type podVolumes struct {
@@ -148,7 +149,12 @@ func (p *podVolumes) nextName() string {
 	return p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
 }
 
-func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, dir, secret bool, mode *types.FileMode) error {
+type mountedFile struct {
+	data []byte
+	mode *types.FileMode
+}
+
+func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFile, dir, secret bool) error {
 	name := p.nextName()
 	kind, field, ref := "ConfigMap", "configMap", "name"
 	if secret {
@@ -157,9 +163,10 @@ func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, di
 	data, binary := object{}, object{}
 	obj := object{"apiVersion": "v1", "kind": kind, "metadata": object{"name": name}, "data": data}
 	var items []object
+	modes := map[types.FileMode]bool{}
 	total := 0
 	for i, file := range slices.Sorted(maps.Keys(files)) {
-		content := files[file]
+		content, mode := files[file].data, files[file].mode
 		total += len(content)
 		if total > maxFile {
 			return fmt.Errorf("%s exceeds 1 MiB at %s", kind, file)
@@ -177,6 +184,9 @@ func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, di
 			target = key
 			mount["subPath"] = key
 		}
+		if mode != nil {
+			modes[*mode] = true
+		}
 		items = append(items, object{"key": key, "path": target, "mode": fileMode(file, mode)})
 	}
 	if len(binary) > 0 {
@@ -187,8 +197,10 @@ func (b *builder) files(p *podVolumes, mount object, files map[string][]byte, di
 	mount["name"] = name
 	mount["readOnly"] = true
 	projection := object{ref: name, "items": items}
-	if mode != nil {
-		projection["defaultMode"] = int(*mode)
+	if len(modes) == 1 {
+		for mode := range modes {
+			projection["defaultMode"] = int(mode)
+		}
 	}
 	p.list = append(p.list, object{"name": name, field: projection})
 	return nil
@@ -198,7 +210,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 	if inside(b.renderDir, file) {
 		info, err := os.Stat(file)
 		if err == nil && info.IsDir() {
-			files := map[string][]byte{}
+			files := map[string]mountedFile{}
 			err = filepath.WalkDir(file, func(name string, d fs.DirEntry, err error) error {
 				if err != nil || !d.Type().IsRegular() {
 					return err
@@ -207,13 +219,14 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 				if err != nil {
 					return err
 				}
-				files[slash(rel)], err = readFile(name)
+				data, err := readFile(name)
+				files[slash(rel)] = mountedFile{data: data}
 				return err
 			})
 			if err != nil {
 				return err
 			}
-			return b.files(p, mount, files, true, false, nil)
+			return b.files(p, mount, files, true, false)
 		}
 	} else if !inside(b.project.WorkingDir, file) {
 		name := p.nextName()
@@ -232,7 +245,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 		if err != nil {
 			return err
 		}
-		return b.files(p, mount, map[string][]byte{path.Base(mount["mountPath"].(string)): data}, false, false, nil)
+		return b.files(p, mount, map[string]mountedFile{path.Base(mount["mountPath"].(string)): {data: data}}, false, false)
 	}
 	if info != nil {
 		entries, err := os.ReadDir(file)
@@ -259,6 +272,18 @@ func fileTarget(source, target string, secret bool) string {
 		return path.Join("/run/secrets", target)
 	}
 	return "/" + target
+}
+
+// fileDirectory returns the innermost original ConfigMap or Secret directory that contains target.
+func (u *unit) fileDirectory(target string) string {
+	best := ""
+	for _, dir := range u.ext.FileDirectories {
+		dir = path.Clean(dir)
+		if len(dir) > len(best) && strings.HasPrefix(target, strings.TrimSuffix(dir, "/")+"/") {
+			best = dir
+		}
+	}
+	return best
 }
 
 func (p *podVolumes) emptyDir(source string) string {
@@ -330,6 +355,11 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 		}
 		mounts = append(mounts, mount)
 	}
+	type directory struct {
+		files  map[string]mountedFile
+		secret bool
+	}
+	directories := map[string]directory{}
 	addFile := func(ref types.FileReferenceConfig, cfg types.FileObjectConfig, secret bool) error {
 		target := fileTarget(ref.Source, ref.Target, secret)
 		if skip(target) {
@@ -346,8 +376,23 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			b.warn(convert.WarningSkip, "%s: skipped external or environment file %s", u.key, ref.Source)
 			return nil
 		}
+		file := mountedFile{data: data, mode: ref.Mode}
+		if file.mode == nil && u.fromHelm() {
+			file.mode = new(types.FileMode(core.ConfigMapVolumeSourceDefaultMode))
+		}
+		if dir := u.fileDirectory(target); dir != "" {
+			group, ok := directories[dir]
+			if !ok {
+				group = directory{files: map[string]mountedFile{}, secret: secret}
+				directories[dir] = group
+			}
+			if group.secret == secret {
+				group.files[strings.TrimPrefix(target[len(dir):], "/")] = file
+				return nil
+			}
+		}
 		mount := object{"mountPath": target}
-		if err := b.files(p, mount, map[string][]byte{target: data}, false, secret, ref.Mode); err != nil {
+		if err := b.files(p, mount, map[string]mountedFile{target: file}, false, secret); err != nil {
 			return err
 		}
 		mounts = append(mounts, mount)
@@ -363,9 +408,16 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			return nil, err
 		}
 	}
+	for _, dir := range slices.Sorted(maps.Keys(directories)) {
+		mount := object{"mountPath": dir}
+		if err := b.files(p, mount, directories[dir].files, true, directories[dir].secret); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, mount)
+	}
 	for _, target := range slices.Sorted(maps.Keys(u.ext.Files)) {
 		mount := object{"mountPath": slash(target)}
-		if err := b.files(p, mount, map[string][]byte{target: []byte(u.ext.Files[target])}, false, false, nil); err != nil {
+		if err := b.files(p, mount, map[string]mountedFile{target: {data: []byte(u.ext.Files[target])}}, false, false); err != nil {
 			return nil, err
 		}
 		mounts = append(mounts, mount)

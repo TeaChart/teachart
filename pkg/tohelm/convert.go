@@ -69,6 +69,10 @@ type unit struct {
 func (u *unit) once() bool {
 	return u.ext.StatefulSet == nil && (u.svc.Restart == "no" || strings.SplitN(u.svc.Restart, ":", 2)[0] == "on-failure")
 }
+
+// Helm → Compose always writes container.ports, even when the list is empty.
+func (u *unit) fromHelm() bool { return u.ext.Container.Ports != nil }
+
 func (u *unit) file() string { return "templates/" + u.name + ".yaml" }
 
 func (b *builder) addFile(file, body string) {

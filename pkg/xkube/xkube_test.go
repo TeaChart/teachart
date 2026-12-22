@@ -170,3 +170,13 @@ func TestPodSecurityContext(t *testing.T) {
 		require.ErrorContains(t, err, "services.web.x-kubernetes.podSecurityContext"+field)
 	}
 }
+
+func TestFileDirectories(t *testing.T) {
+	w, err := DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{"/etc/app"}}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/etc/app"}, w.FileDirectories)
+	for _, value := range []any{"etc/app", "", 1, nil} {
+		_, err := DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{value}}})
+		require.ErrorContains(t, err, "services.web.x-kubernetes.fileDirectories[0]")
+	}
+}

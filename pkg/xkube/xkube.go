@@ -70,6 +70,7 @@ type Workload struct {
 	Environment        map[string]string   `json:"environment,omitempty"`
 	ExcludeVolumes     []string            `json:"excludeVolumes,omitempty"`
 	Files              map[string]string   `json:"files,omitempty"`
+	FileDirectories    []string            `json:"fileDirectories,omitempty"`
 	Ports              []Port              `json:"ports,omitempty"`
 	StatefulSet        *StatefulSet        `json:"statefulSet,omitempty"`
 	LivenessProbe      *corev1.Probe       `json:"livenessProbe,omitempty"`
@@ -305,6 +306,11 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		}
 		if !validProtocol(string(p.Protocol)) {
 			return w, fmt.Errorf("%s.container.ports[%d].protocol: expected TCP, UDP or SCTP", path, i)
+		}
+	}
+	for i, dir := range w.FileDirectories {
+		if !strings.HasPrefix(dir, "/") {
+			return w, fmt.Errorf("%s.fileDirectories[%d]: expected absolute path", path, i)
 		}
 	}
 	if s := w.PodSecurityContext; s != nil {

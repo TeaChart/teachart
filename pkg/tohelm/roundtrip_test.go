@@ -873,3 +873,70 @@ func TestGroupAddWithoutPodSecurityContext(t *testing.T) {
 		require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped group_add " + group})
 	}
 }
+
+func TestRoundTripFileDirectories(t *testing.T) {
+	p := produce(t, `apiVersion: v1
+kind: Secret
+metadata: {name: scripts}
+stringData: {run.sh: "true", env: "A=1"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: conf}
+data: {app.conf: "x=1"}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  initContainers:
+    - name: prep
+      image: busybox
+      volumeMounts: [{name: conf, mountPath: /etc/app/app.conf, subPath: app.conf}]
+  containers:
+    - name: web
+      image: nginx
+      volumeMounts:
+        - {name: scripts, mountPath: /scripts/}
+        - {name: conf, mountPath: /etc/app}
+        - {name: conf, mountPath: /etc/app/extra}
+  volumes:
+    - name: scripts
+      secret: {secretName: scripts, items: [{key: run.sh, path: bin/run.sh, mode: 0555}, {key: env, path: env}]}
+    - {name: conf, configMap: {name: conf}}
+`)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	docs := render(t, r)
+	pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+	files := map[string]map[string]int32{}
+	volumes := map[string]core.Volume{}
+	for _, v := range pod.Volumes {
+		volumes[v.Name] = v
+	}
+	for _, c := range append(pod.InitContainers, pod.Containers...) {
+		for _, m := range c.VolumeMounts {
+			require.Equal(t, c.Name != "web", m.SubPath != "", m.MountPath)
+			v, items := volumes[m.Name], []core.KeyToPath(nil)
+			if v.Secret != nil {
+				items = v.Secret.Items
+			} else {
+				items = v.ConfigMap.Items
+			}
+			modes := map[string]int32{}
+			for _, item := range items {
+				modes[item.Path] = *item.Mode
+			}
+			if m.SubPath != "" {
+				require.Equal(t, map[string]int32{m.SubPath: 0644}, modes)
+				continue
+			}
+			files[m.MountPath] = modes
+		}
+	}
+	require.Equal(t, map[string]map[string]int32{
+		"/scripts":       {"bin/run.sh": 0555, "env": 0644},
+		"/etc/app":       {"app.conf": 0644},
+		"/etc/app/extra": {"app.conf": 0644},
+	}, files)
+}

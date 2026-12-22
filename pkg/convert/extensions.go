@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -171,6 +172,9 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	if security := podSecurityMetadata(w.pod.SecurityContext); len(security) > 0 {
 		ext["podSecurityContext"] = security
 	}
+	if dirs := w.fileDirectories(n.container); len(dirs) > 0 {
+		ext["fileDirectories"] = dirs
+	}
 	if w.stateful != nil && !n.init {
 		ext["statefulSet"] = w.statefulMetadata()
 	}
@@ -204,6 +208,23 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 		}
 	}
 	return types.Extensions{kubeKey: ext}
+}
+
+// fileDirectories lists the mount paths of whole ConfigMap and Secret volumes. Compose mounts
+// their files one by one, but some images rely on the symlinks that kubelet creates in the directory.
+func (w *workload) fileDirectories(ctr corev1.Container) []string {
+	sources := map[string]bool{}
+	for _, volume := range w.pod.Volumes {
+		sources[volume.Name] = volume.ConfigMap != nil || volume.Secret != nil
+	}
+	var dirs []string
+	for _, mount := range ctr.VolumeMounts {
+		if sources[mount.Name] && mount.SubPath == "" && mount.SubPathExpr == "" {
+			dirs = append(dirs, path.Clean(mount.MountPath))
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
 }
 
 func podSecurityMetadata(ctx *corev1.PodSecurityContext) map[string]any {
