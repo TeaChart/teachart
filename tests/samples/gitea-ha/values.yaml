@@ -32,6 +32,8 @@ postgresql-ha:
     clusterIP: None
   postgresql:
     usePasswordFiles: false
+    # Without password files, the chart gives Pgpool this password for user gitea.
+    postgresPassword: gitea
     replicaCount: 3
     image:
       repository: bitnamilegacy/postgresql-repmgr
