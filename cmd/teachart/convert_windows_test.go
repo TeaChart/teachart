@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -73,6 +74,45 @@ func TestConvertForceComparesDirectoryIdentity(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(unrelated, "stale"))
 	_, _, err = runTeachart(t, "convert", chart, "-p", "demo", "-o", filepath.Join(victim, "new"), "--force")
 	require.NoError(t, err, "a new directory is allowed")
+}
+
+func TestConvertForceWithDeniedAncestor(t *testing.T) {
+	root := t.TempDir()
+	denied, output := filepath.Join(root, "denied"), filepath.Join(root, "out")
+	parent := filepath.Join(denied, "parent")
+	chart := filepath.Join(parent, "chart")
+	stale := filepath.Join(output, "stale")
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+	require.NoError(t, os.Mkdir(output, 0o755))
+	for name, content := range map[string]string{
+		filepath.Join(chart, "Chart.yaml"):            "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		filepath.Join(chart, "templates", "pod.yaml"): "apiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec: {containers: [{name: web, image: nginx}]}\n",
+		stale: "",
+	} {
+		require.NoError(t, os.WriteFile(name, []byte(content), 0o600))
+	}
+	user, err := user.Current()
+	require.NoError(t, err)
+	icacls := func(args ...string) {
+		out, err := exec.Command("icacls", append([]string{denied}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	t.Cleanup(func() { icacls("/remove:d", "*"+user.Uid) })
+	icacls("/deny", "*"+user.Uid+":F")
+	_, err = statIdentity(denied)
+	require.ErrorIs(t, err, os.ErrPermission)
+
+	_, _, err = runTeachart(t, "convert", chart, "-p", "demo", "-o", parent, "--force")
+	require.ErrorContains(t, err, "refusing to remove")
+	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
+
+	_, _, err = runTeachart(t, "convert", chart, "-p", "demo", "-o", output, "--force")
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
+	assert.FileExists(t, filepath.Join(output, "compose.yaml"))
+
+	_, err = pathIdentities(denied)
+	require.ErrorIs(t, err, os.ErrPermission, "the protected path itself must be identified")
 }
 
 func TestConvertForceThroughJunction(t *testing.T) {

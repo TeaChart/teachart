@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -132,6 +133,41 @@ func TestConvertForceThroughOutputLink(t *testing.T) {
 	_, _, err = runTeachart(t, args...)
 	require.ErrorContains(t, err, "refusing to remove")
 	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
+}
+
+func TestFindProtected(t *testing.T) {
+	root := t.TempDir()
+	output, chart := filepath.Join(root, "out"), filepath.Join(root, "chart")
+	inner := filepath.Join(output, "a", "b")
+	for _, dir := range []string{chart, inner} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	if err := os.Symlink(chart, filepath.Join(output, "link")); err != nil {
+		t.Logf("without a link in the output: %v", err)
+	}
+	for name, want := range map[string]string{output: "x", inner: "x", chart: "", root: ""} {
+		info, err := statIdentity(name)
+		require.NoError(t, err)
+		found, err := findProtected(output, []identity{{info, "x"}})
+		require.NoError(t, err)
+		assert.Equal(t, want, found, name)
+	}
+}
+
+func TestConvertForceRefusesUnreadableOutput(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not deny access to this user")
+	}
+	outputDir, _, _, err := convertHelmTestChart(t)
+	require.NoError(t, err)
+	closed, stale := filepath.Join(outputDir, "closed"), filepath.Join(outputDir, "stale")
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	require.NoError(t, os.Mkdir(closed, 0))
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	_, _, err = runTeachart(t, "convert", helmChartDir, "-p", "demo", "-o", outputDir, "--force")
+	require.ErrorContains(t, err, "refusing to remove")
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.FileExists(t, stale)
 }
 
 func TestConvertStrictFailsAndWritesNothing(t *testing.T) {

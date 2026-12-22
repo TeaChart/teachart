@@ -5,8 +5,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -123,61 +125,103 @@ func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	if !force {
 		return "", fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
 	}
-	workingDir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	for _, protected := range []string{workingDir, chartPath} {
-		inside, err := containsPath(outputDir, target, protected)
-		if err != nil {
-			return "", fmt.Errorf("refusing to remove %s: cannot check whether it contains %s: %w", outputDir, protected, err)
-		}
-		if inside {
-			return "", fmt.Errorf("refusing to remove %s because it contains %s", outputDir, protected)
-		}
+	if err := refuseToRemove(outputDir, target, chartPath); err != nil {
+		return "", fmt.Errorf("refusing to remove %s: %w", outputDir, err)
 	}
 	return target, nil
 }
 
-// containsPath compares directory identity too, because one directory can have several absolute paths.
-func containsPath(dir, resolvedDir, name string) (bool, error) {
+func refuseToRemove(outputDir, target, chartPath string) error {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	var identities []identity
+	for _, protected := range []string{workingDir, chartPath} {
+		names, err := absoluteNames(protected)
+		if err != nil {
+			return fmt.Errorf("cannot identify %s: %w", protected, err)
+		}
+		for _, name := range names {
+			for _, dir := range []string{outputDir, target} {
+				if rel, err := filepath.Rel(dir, name); err == nil && !isOutsideOf(rel) {
+					return fmt.Errorf("it contains %s", protected)
+				}
+			}
+			infos, err := pathIdentities(name)
+			if err != nil {
+				return fmt.Errorf("cannot identify %s: %w", protected, err)
+			}
+			for _, info := range infos {
+				identities = append(identities, identity{info, protected})
+			}
+		}
+	}
+	protected, err := findProtected(target, identities)
+	if err != nil {
+		return fmt.Errorf("cannot check its content: %w", err)
+	}
+	if protected != "" {
+		return fmt.Errorf("it contains %s", protected)
+	}
+	return nil
+}
+
+// identity belongs to a protected path or one of its ancestors.
+type identity struct {
+	info      os.FileInfo
+	protected string
+}
+
+// absoluteNames returns name with and without links resolved, or nothing if it does not exist.
+func absoluteNames(name string) ([]string, error) {
 	name, err := filepath.Abs(name)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	resolved, err := resolvePath(name)
 	if os.IsNotExist(err) {
-		return false, nil
+		return nil, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	dirInfo, err := statIdentity(resolvedDir)
-	if err != nil {
-		return false, err
-	}
-	for _, name := range []string{name, resolved} {
-		for _, dir := range []string{dir, resolvedDir} {
-			if rel, err := filepath.Rel(dir, name); err == nil && !isOutsideOf(rel) {
-				return true, nil
-			}
+	return []string{name, resolved}, err
+}
+
+// pathIdentities returns the identities of name and its ancestors. Ancestors that deny access are left
+// out: they cannot be the output directory, which has been listed.
+func pathIdentities(name string) ([]os.FileInfo, error) {
+	var infos []os.FileInfo
+	for dir := name; ; dir = filepath.Dir(dir) {
+		info, err := statIdentity(dir)
+		switch {
+		case err == nil:
+			infos = append(infos, info)
+		case dir == name || !errors.Is(err, fs.ErrPermission):
+			return nil, err
 		}
-		for {
-			info, err := statIdentity(name)
-			if err != nil {
-				return false, err
-			}
-			if os.SameFile(info, dirInfo) {
-				return true, nil
-			}
-			parent := filepath.Dir(name)
-			if parent == name {
-				break
-			}
-			name = parent
+		if dir == filepath.Dir(dir) {
+			return infos, nil
 		}
 	}
-	return false, nil
+}
+
+// findProtected compares identities, because mounts and shares give a directory several names.
+func findProtected(root string, identities []identity) (string, error) {
+	found := ""
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		info, err := statIdentity(name)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(identities, func(id identity) bool { return os.SameFile(info, id.info) }); i >= 0 {
+			found = identities[i].protected
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }
 
 func statIdentity(name string) (os.FileInfo, error) {
@@ -185,11 +229,16 @@ func statIdentity(name string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	// SameFile reports false instead of an error if Windows cannot read the file ID.
-	if !os.SameFile(info, info) {
-		return nil, fmt.Errorf("cannot identify %s", name)
+	if os.SameFile(info, info) {
+		return info, nil
 	}
-	return info, nil
+	// On Windows, SameFile hides why the file ID cannot be read.
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	_ = file.Close()
+	return nil, fmt.Errorf("%s has no file ID", name)
 }
 
 func isOutsideOf(rel string) bool {
