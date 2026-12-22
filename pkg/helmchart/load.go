@@ -193,25 +193,20 @@ func satisfies(constraint, version string) bool {
 func (d Dependencies) fetchDependency(dep *chart.Dependency, version, baseDir string) (*chart.Chart, string, error) {
 	repository := strings.TrimSpace(dep.Repository)
 	s := d.Source
-	scheme, _, hasScheme := strings.Cut(repository, "://")
-	if d.teachart && hasScheme && (scheme == "http" || scheme == "https" || scheme == "oci") {
-		u, err := url.Parse(repository)
-		if err != nil || u.User != nil {
-			return nil, "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
-		}
+	scheme, err := repositoryScheme(repository, d.teachart, d.FetchGit != nil)
+	if err != nil {
+		return nil, "", err
 	}
 
-	switch {
-	case repository == "":
-		return nil, "", fmt.Errorf("not found in charts/ and no repository is declared")
-	case d.FetchGit != nil && hasScheme && (scheme == "git+https" || scheme == "git+ssh" || scheme == "git+file"):
+	switch scheme {
+	case "git+https", "git+ssh", "git+file":
 		dir, err := d.FetchGit(strings.TrimPrefix(repository, "git+"), version)
 		if err != nil {
 			return nil, "", err
 		}
 		sub, err := loader.Load(dir)
 		return sub, dir, err
-	case strings.HasPrefix(repository, "file://"):
+	case "file":
 		if baseDir == "" {
 			return nil, "", fmt.Errorf("local dependency %q cannot be resolved without a chart directory", repository)
 		}
@@ -221,23 +216,47 @@ func (d Dependencies) fetchDependency(dep *chart.Dependency, version, baseDir st
 			return nil, "", err
 		}
 		return sub, subPath, nil
-	case registry.IsOCI(repository):
+	case "oci":
 		return fetchRemoteDependency(func() (string, error) {
 			ref := strings.TrimSuffix(repository, "/") + "/" + dep.Name
 			username, password := credentialsForHost(repository, s)
 			return locateFromOCI(ref, version, username, password)
 		})
-	case strings.HasPrefix(repository, "http://") || strings.HasPrefix(repository, "https://"):
+	default:
 		return fetchRemoteDependency(func() (string, error) {
 			username, password := credentialsForHost(repository, s)
 			return locateFromRepo(repository, dep.Name, version, username, password)
 		})
-	default:
-		if d.teachart {
-			return nil, "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", scheme)
-		}
-		return nil, "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
 	}
+}
+
+func repositoryScheme(repository string, teachart, allowGit bool) (string, error) {
+	if repository == "" {
+		return "", fmt.Errorf("not found in charts/ and no repository is declared")
+	}
+	scheme, _, hasScheme := strings.Cut(repository, "://")
+	if hasScheme {
+		switch scheme {
+		case "file":
+			return scheme, nil
+		case "http", "https", "oci":
+			if teachart {
+				u, err := url.Parse(repository)
+				if err != nil || u.User != nil {
+					return "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
+				}
+			}
+			return scheme, nil
+		case "git+https", "git+ssh", "git+file":
+			if allowGit {
+				return scheme, nil
+			}
+		}
+	}
+	if teachart {
+		return "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", scheme)
+	}
+	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
 }
 
 func fetchRemoteDependency(locate func() (string, error)) (*chart.Chart, string, error) {

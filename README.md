@@ -178,6 +178,7 @@ Run `teachart <command> -h` for all flags.
 | `teachart template REPO_NAME` | Render templates locally |
 | `teachart convert INPUT` | Convert a standard Helm chart to Compose, or a Compose project or TeaChart chart to Helm |
 | `teachart lint [PATHS]` | Lint charts. |
+| `teachart package CHART_DIR` | Package a chart directory as `<name>-<version>.tgz` |
 | `teachart repo` | Add, remove, list or update chart repositories |
 | `teachart repo add NAME URL` | Add a chart repo. |
 | `teachart repo list` | List all chart repos. |
@@ -592,10 +593,11 @@ In this example, set `cache.enabled` to `false` to render the parent chart witho
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
-To publish a TeaChart dependency in a Helm repository, use `tar` to preserve `Chart.yaml` without `apiVersion`. `helm package` adds `apiVersion: v1`, so TeaChart rejects the package as a standard Helm chart.
+To publish a TeaChart dependency in a Helm repository, package it with `teachart package`, which keeps `Chart.yaml` as it is. Do not use `helm package`: it adds `apiVersion: v1`, so TeaChart rejects the package as a standard Helm chart.
+Place `file://` dependencies in `charts/` before packaging, otherwise packaging fails.
 
 ``` bash
-tar -czf cache-0.1.0.tgz cache
+teachart package ./cache
 helm repo index .
 ```
 

@@ -49,6 +49,7 @@ func NewRootCmd(ctx context.Context, globalOptions *options.GlobalOptions) (*cob
 		NewConvertCmd(ctx, globalOptions),
 		NewShowCmd(ctx, globalOptions),
 		NewLintCmd(ctx, globalOptions),
+		NewPackageCmd(ctx, globalOptions),
 
 		NewRepoCmd(ctx, globalOptions),
 		NewInstallCmd(ctx, globalOptions),

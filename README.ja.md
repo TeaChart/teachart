@@ -178,6 +178,7 @@ teachart uninstall
 | `teachart template REPO_NAME` | テンプレートをローカルでレンダリングします。 |
 | `teachart convert INPUT` | 標準の Helm チャートを Compose に、または Compose プロジェクトや TeaChart チャートを Helm に変換します。 |
 | `teachart lint [PATHS]` | チャートを検査します。 |
+| `teachart package CHART_DIR` | チャートのディレクトリを `<name>-<version>.tgz` にパッケージ化します。 |
 | `teachart repo` | チャートリポジトリの追加、削除、一覧表示、更新を行います。 |
 | `teachart repo add NAME URL` | チャートリポジトリを追加します。 |
 | `teachart repo list` | すべてのチャートリポジトリを一覧表示します。 |
@@ -590,10 +591,11 @@ dependencies:
 teachart template --dir ./demo --set cache.enabled=false
 ```
 
-依存先の TeaChart チャートを Helm リポジトリで公開する場合は、`Chart.yaml` に `apiVersion` を追加せず、チャートのディレクトリを `tar` で圧縮します。`helm package` は `apiVersion: v1` を追加するため、TeaChart はそのパッケージを標準の Helm チャートとみなし、読み込みを拒否します。
+依存先の TeaChart チャートを Helm リポジトリで公開する場合は、`Chart.yaml` をそのまま保持する `teachart package` でパッケージ化します。`helm package` は使わないでください。`apiVersion: v1` を追加するため、TeaChart はそのパッケージを標準の Helm チャートとみなし、読み込みを拒否します。
+`file://` の依存関係は、パッケージ化する前に `charts/` に置いてください。置かないとパッケージ化に失敗します。
 
 ``` bash
-tar -czf cache-0.1.0.tgz cache
+teachart package ./cache
 helm repo index .
 ```
 
