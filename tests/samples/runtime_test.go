@@ -115,22 +115,31 @@ func (r runtime) verifyWeb(t *testing.T, id string) {
 		})
 		return
 	}
-	urls := make(map[string]string, len(ports))
-	for _, port := range ports {
-		urls[port] = r.dockerEndpoint(t, id, port)
-	}
-	eventually(t, timeout, func() error { return r.checkWeb(t.Context(), urls[r.port], urls[management]) })
+	eventually(t, timeout, func() error {
+		// Docker assigns new ephemeral ports when a replica restarts.
+		web, err := r.dockerEndpoint(id, r.port)
+		if err != nil {
+			return err
+		}
+		health, err := r.dockerEndpoint(id, management)
+		if err != nil {
+			return err
+		}
+		return r.checkWeb(t.Context(), web, health)
+	})
 }
 
-func (r runtime) dockerEndpoint(t *testing.T, id, port string) string {
-	t.Helper()
-	ports := run(t, r.dir, "docker", "port", id, port+"/tcp")
-	first, _, _ := strings.Cut(ports, "\n")
-	_, hostPort, err := net.SplitHostPort(first)
+func (r runtime) dockerEndpoint(id, port string) (string, error) {
+	ports, err := command(r.dir, "docker", "port", id, port+"/tcp")
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	return "http://127.0.0.1:" + hostPort
+	first, _, _ := strings.Cut(ports, "\n")
+	_, hostPort, err := net.SplitHostPort(strings.TrimSpace(first))
+	if err != nil {
+		return "", err
+	}
+	return "http://127.0.0.1:" + hostPort, nil
 }
 
 func (r runtime) exec(id string, args ...string) (string, error) {
@@ -182,7 +191,11 @@ func (r runtime) checkHA(t *testing.T, web []string) {
 		})
 	} else {
 		run(t, r.dir, "docker", "stop", web[0])
-		pageErr = giteaPage(t.Context(), r.dockerEndpoint(t, web[1], r.port))
+		endpoint, err := r.dockerEndpoint(web[1], r.port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pageErr = giteaPage(t.Context(), endpoint)
 	}
 	if pageErr != nil {
 		t.Fatalf("surviving replica %s after stopping %s: %v", web[1], web[0], pageErr)
