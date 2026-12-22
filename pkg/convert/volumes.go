@@ -216,6 +216,9 @@ func (c *converter) warnClaimSubPaths(w *workload) {
 func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[volumeKey]int) error {
 	podVolumes := map[string]corev1.Volume{}
 	for _, volume := range w.pod.Volumes {
+		if err := checkItemPaths(volume); err != nil {
+			return fmt.Errorf("%s %s: %w", w.kind, w.name, err)
+		}
 		podVolumes[volume.Name] = volume
 	}
 	linked := c.linkedDirectories(podVolumes, ctr.VolumeMounts)
@@ -443,6 +446,9 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 		return nil
 	}
 	content := configMapData(cm)
+	if err := checkFileNames("ConfigMap", source.Name, content); err != nil {
+		return err
+	}
 	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.DefaultMode, configFileMode, source.Optional)
 	if isFileDirectory(volume, mount) && len(entries) > 0 {
 		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
@@ -473,6 +479,9 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 		return nil
 	}
 	content := secretData(secret)
+	if err := checkFileNames("Secret", source.SecretName, content); err != nil {
+		return err
+	}
 	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.DefaultMode, secretFileMode, source.Optional)
 	if isFileDirectory(volume, mount) && len(entries) > 0 {
 		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
@@ -493,6 +502,50 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 		svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: name, Target: mountTarget(mount, entry), Mode: entry.mountMode})
 	}
 	c.warnMissingSubPath(svc, mount, entries)
+	return nil
+}
+
+// checkItemPaths applies the rules of the Kubernetes API server.
+func checkItemPaths(volume corev1.Volume) error {
+	var items []corev1.KeyToPath
+	switch {
+	case volume.ConfigMap != nil:
+		items = volume.ConfigMap.Items
+	case volume.Secret != nil:
+		items = volume.Secret.Items
+	}
+	for _, item := range items {
+		reason := ""
+		switch name := strings.ReplaceAll(item.Path, `\`, "/"); {
+		case path.IsAbs(name):
+			reason = "must be a relative path"
+		case slices.Contains(strings.Split(name, "/"), ".."):
+			reason = "must not contain \"..\""
+		case strings.HasPrefix(path.Clean(name), ".."):
+			reason = "must not start with \"..\""
+		case path.Clean(name) == ".":
+			reason = "must name a file"
+		}
+		if reason != "" {
+			return fmt.Errorf("volume %s: item path %q of key %s %s", volume.Name, item.Path, item.Key, reason)
+		}
+	}
+	return nil
+}
+
+// checkFileNames rejects names that Kubernetes does not allow and that would change the output path.
+func checkFileNames(kind, name string, content map[string][]byte) error {
+	invalid := func(name string) bool {
+		return name == "" || name == "." || strings.HasPrefix(name, "..") || strings.ContainsAny(name, `/\`)
+	}
+	if invalid(name) {
+		return fmt.Errorf("%s name %q cannot be used as a file name", kind, name)
+	}
+	for _, key := range sortedKeys(content) {
+		if invalid(key) {
+			return fmt.Errorf("key %q of %s %s cannot be used as a file name", key, kind, name)
+		}
+	}
 	return nil
 }
 

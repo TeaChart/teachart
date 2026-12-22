@@ -168,3 +168,45 @@ func TestWriteLinkedDirectories(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode())
 	}
 }
+
+func TestConvertRejectsUnsafeFileNames(t *testing.T) {
+	pod := func(volume string) string {
+		return deployment("web", "containers: [{name: web, image: nginx, volumeMounts: [{name: v, mountPath: /etc/app}]}]\nvolumes: [{name: v, "+volume+"}]")
+	}
+	source := func(kind, name, data string) string {
+		return "apiVersion: v1\nkind: " + kind + "\nmetadata: {name: " + name + "}\n" + data + "\n"
+	}
+	tests := map[string]string{}
+	for item, reason := range map[string]string{
+		"/etc/passwd":   "must be a relative path",
+		"../x":          `must not contain ".."`,
+		"a/../../../x":  `must not contain ".."`,
+		"a/..":          `must not contain ".."`,
+		`a\..\..\x`:     `must not contain ".."`,
+		"..data/x":      `must not start with ".."`,
+		"./..data/x":    `must not start with ".."`,
+		"..2026/secret": `must not start with ".."`,
+		"''":            "must name a file",
+		".":             "must name a file",
+	} {
+		tests[joinDocs(directorySources, pod("configMap: {name: conf, items: [{key: app.conf, path: "+item+"}]}"))] = reason
+		tests[joinDocs(directorySources, pod("secret: {secretName: keys, items: [{key: token, path: "+item+"}]}"))] = reason
+	}
+	const reason = "cannot be used as a file name"
+	for _, name := range []string{"../../compose.yaml", "..data", `..\x`, "a/b", "/x"} {
+		tests[joinDocs(source("ConfigMap", "conf", "data: {'"+name+"': x}"), pod("configMap: {name: conf}"))] = reason
+		tests[joinDocs(source("ConfigMap", "conf", "binaryData: {'"+name+"': eA==}"), pod("configMap: {name: conf}"))] = reason
+		tests[joinDocs(source("Secret", "keys", "stringData: {'"+name+"': x}"), pod("secret: {secretName: keys}"))] = reason
+		tests[joinDocs(source("ConfigMap", "'"+name+"'", "data: {k: x}"), pod("configMap: {name: '"+name+"'}"))] = reason
+		tests[joinDocs(source("Secret", "'"+name+"'", "stringData: {k: x}"), pod("secret: {secretName: '"+name+"'}"))] = reason
+	}
+	for manifest, reason := range tests {
+		for _, noSymlinks := range []bool{false, true} {
+			_, err := Convert([]Input{{Name: "test.yaml", Content: manifest}}, Options{ProjectName: "demo", NoSymlinks: noSymlinks})
+			require.ErrorContains(t, err, reason, manifest)
+		}
+	}
+
+	r := convertDirectories(t, Options{}, "{name: v, mountPath: /v}", "{name: v, configMap: {name: conf, items: [{key: app.conf, path: a..b/..c/x}]}}")
+	assert.True(t, strings.HasSuffix(r.Files[0].Path, "/..data/a..b/..c/x"))
+}
