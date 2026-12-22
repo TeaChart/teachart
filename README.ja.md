@@ -450,7 +450,7 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
-| 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。`depends_on` にない名前は無視する |
+| 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |

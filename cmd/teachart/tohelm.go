@@ -4,19 +4,24 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/template"
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/tohelm"
+	"github.com/yp05327/teachart/pkg/xkube"
 	"gopkg.in/yaml.v3"
 )
 
@@ -144,7 +149,7 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 	if err != nil {
 		return err
 	}
-	project, err := options.LoadProject(ctx)
+	project, missing, err := loadProject(ctx, options)
 	if err != nil {
 		return err
 	}
@@ -153,6 +158,12 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 		return err
 	}
 	warnings := &convert.Result{Warnings: result.Warnings}
+	if len(missing) > 0 {
+		warnings.Warnings = append(warnings.Warnings, convert.Warning{
+			Kind:    convert.WarningNotice,
+			Message: "ignored recorded startup order for missing services: " + strings.Join(missing, ", "),
+		})
+	}
 	if err := checkStrict(opts.helm, warnings); err != nil {
 		return err
 	}
@@ -174,4 +185,62 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), dir)
 	return err
+}
+
+// loadProject also accepts composeOnlyDependsOn entries whose service was deleted, which the loader
+// rejects even if they are optional. It returns the names of those services.
+func loadProject(ctx context.Context, options *cli.ProjectOptions) (*types.Project, []string, error) {
+	project, err := options.LoadProject(ctx)
+	if err == nil {
+		return project, nil, nil
+	}
+	if err := cli.WithConsistency(false)(options); err != nil {
+		return nil, nil, err
+	}
+	unchecked, uncheckedErr := options.LoadProject(ctx)
+	if uncheckedErr != nil {
+		return nil, nil, err
+	}
+	override, missing := resetMissingWaits(unchecked)
+	if len(missing) == 0 {
+		return nil, nil, err
+	}
+	file, err := os.CreateTemp("", "teachart-*.yaml")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	_, err = file.WriteString(override)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return nil, nil, err
+	}
+	options.ConfigPaths = append(options.ConfigPaths, file.Name())
+	if err := cli.WithConsistency(true)(options); err != nil {
+		return nil, nil, err
+	}
+	project, err = options.LoadProject(ctx)
+	return project, missing, err
+}
+
+func resetMissingWaits(project *types.Project) (override string, missing []string) {
+	services := project.AllServices()
+	var out strings.Builder
+	out.WriteString("services:\n")
+	for _, key := range slices.Sorted(maps.Keys(services)) {
+		service := services[key]
+		ext, _ := service.Extensions[xkube.Key].(map[string]any)
+		recorded, _ := ext["composeOnlyDependsOn"].([]any)
+		var resets strings.Builder
+		for name := range service.DependsOn {
+			if _, exists := services[name]; !exists && slices.Contains(recorded, any(name)) {
+				fmt.Fprintf(&resets, "      %q: !reset null\n", name)
+				missing = append(missing, name)
+			}
+		}
+		if resets.Len() > 0 {
+			fmt.Fprintf(&out, "  %q:\n    depends_on:\n%s", key, resets.String())
+		}
+	}
+	slices.Sort(missing)
+	return out.String(), slices.Compact(missing)
 }

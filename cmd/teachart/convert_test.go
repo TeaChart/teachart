@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -133,6 +134,105 @@ func TestConvertForceThroughOutputLink(t *testing.T) {
 	_, _, err = runTeachart(t, args...)
 	require.ErrorContains(t, err, "refusing to remove")
 	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
+}
+
+func TestConvertBackAfterDeletingServices(t *testing.T) {
+	dir := t.TempDir()
+	chart := filepath.Join(dir, "chart")
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+	const manifests = `apiVersion: v1
+kind: Service
+metadata: {name: db}
+spec: {clusterIP: None, selector: {app: db}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      securityContext: {runAsUser: 1001, fsGroup: 1001}
+      containers:
+      - name: db
+        image: postgres
+        livenessProbe: {exec: {command: [pg_isready]}}
+        volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  initContainers: [{name: migrate, image: app}, {name: setup, image: app}]
+  containers: [{name: web, image: app}]
+`
+	for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": manifests} {
+		require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+	}
+	project := filepath.Join(dir, "compose")
+	_, _, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", project)
+	require.NoError(t, err)
+	original, err := os.ReadFile(filepath.Join(project, "compose.yaml"))
+	require.NoError(t, err)
+
+	const notice = "WARNING: ignored recorded startup order for missing services: "
+	for name, tc := range map[string]struct {
+		remove   []string
+		warnings []string
+		replicas string
+		err      string
+	}{
+		"nothing": {replicas: "replicas: 3"},
+		"ordinal 2": {
+			remove:   []string{"db-2"},
+			warnings: []string{notice + "db-2\n", "ignored replicas=3, found 2 distinct ordinals", "ignored selector for missing service db-2"},
+			replicas: "replicas: 2",
+		},
+		"whole workload": {
+			remove:   []string{"db-0", "db-1", "db-2", "db-0-volume-permissions", "db-1-volume-permissions", "db-2-volume-permissions"},
+			warnings: []string{notice + "db-0, db-1, db-2\n"},
+		},
+		"recorded and written": {remove: []string{"db-2", "web-init-migrate"}, err: `depends on undefined service "web-init-migrate"`},
+		"init service":         {remove: []string{"web-init-migrate"}, err: `depends on undefined service "web-init-migrate"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var model map[string]any
+			require.NoError(t, yaml.Unmarshal(original, &model))
+			services := model["services"].(map[string]any)
+			for _, service := range tc.remove {
+				require.Contains(t, services, service)
+				delete(services, service)
+			}
+			data, err := yaml.Marshal(model)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(project, "compose.yaml"), data, 0o600))
+			output := filepath.Join(t.TempDir(), "helm")
+			_, stderr, err := runTeachart(t, "convert", filepath.Join(project, "compose.yaml"), "-o", output)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, min(len(tc.warnings), 1), strings.Count(stderr, notice))
+			for _, warning := range tc.warnings {
+				assert.Contains(t, stderr, warning)
+			}
+			if tc.replicas == "" {
+				assert.NoFileExists(t, filepath.Join(output, "templates", "db.yaml"))
+				return
+			}
+			values, err := os.ReadFile(filepath.Join(output, "values.yaml"))
+			require.NoError(t, err)
+			assert.Contains(t, string(values), tc.replicas)
+		})
+	}
 }
 
 func TestFindProtected(t *testing.T) {
