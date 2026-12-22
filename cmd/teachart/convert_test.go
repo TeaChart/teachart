@@ -254,9 +254,10 @@ func TestConvertComposeWarnsOnce(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			body := "version: \"3\"\n" + tc.prefix + "services:\n  web:\n    image: nginx:$TEACHART_UNSET_TAG\n    restart: always\n    deploy: {restart_policy: {condition: none}}\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
+			body := "version: \"3\"\n" + tc.prefix + "services:\n  web:\n    image: nginx:$TEACHART_UNSET_TAG\n    restart: always\n    deploy: {restart_policy: {condition: none}}\n    env_file: web.env\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(body), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("services: {db: {image: postgres}}\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "web.env"), []byte("FROM_FILE=file-value\nEMPTY=$TEACHART_UNSET_ENV\n"), 0o600))
 			var logs bytes.Buffer
 			out := logrus.StandardLogger().Out
 			logrus.SetOutput(&logs)
@@ -265,6 +266,10 @@ func TestConvertComposeWarnsOnce(t *testing.T) {
 			_, stderr, err := runTeachart(t, "convert", filepath.Join(dir, "compose.yaml"), "-p", "demo", "-o", filepath.Join(dir, "out"))
 			if tc.err == "" {
 				require.NoError(t, err)
+				assert.Equal(t, 1, strings.Count(logs.String(), "TEACHART_UNSET_ENV"), logs.String())
+				values, err := os.ReadFile(filepath.Join(dir, "out", "values.yaml"))
+				require.NoError(t, err)
+				assert.Contains(t, string(values), "file-value")
 			} else {
 				require.ErrorContains(t, err, tc.err)
 			}
@@ -352,6 +357,16 @@ func TestConvertComposeMissingWaits(t *testing.T) {
 		"unrecorded": {files: map[string]string{
 			"compose.yaml": web + waits,
 		}, err: `depends on undefined service "db"`},
+		"missing env_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    env_file: absent.env\n",
+		}, err: "absent.env"},
+		"missing label_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    label_file: absent.labels\n",
+		}, err: "absent.labels"},
+		"invalid env_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    env_file: bad.env\n",
+			"bad.env":      "BAD KEY=1\n",
+		}, err: "bad.env"},
 		"probe fails": {files: map[string]string{
 			"compose.yaml": "include: [absent.yaml]\n" + web + waits + records,
 		}, err: "absent.yaml"},

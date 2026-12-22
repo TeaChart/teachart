@@ -148,6 +148,10 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 			cli.WithDefaultProfiles(), cli.WithDiscardEnvFile,
 			cli.WithLoadOptions(interpolationWarnings(warnings)),
 			cli.WithConsistency(consistency),
+			cli.WithLoadOptions(func(o *loader.Options) {
+				o.SkipResolveEnvironment = !consistency
+				o.SkipResolveLabels = !consistency
+			}),
 		)
 		if err != nil {
 			return nil, err
@@ -219,7 +223,8 @@ func loadProject(load loadFunc, warnings io.Writer) (*types.Project, []string, e
 	return project, missing, err
 }
 
-// probeProject loads the project silently, without the consistency check.
+// probeProject loads the project silently, without the consistency check and the env and label files,
+// whose errors would otherwise hide the missing waits.
 func probeProject(load loadFunc) (*types.Project, error) {
 	logger := logrus.StandardLogger()
 	formatter := logger.Formatter
