@@ -7,10 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
-	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -168,72 +165,15 @@ func escapeDollars(node *yaml.Node) {
 	}
 }
 
-// Write writes compose.yaml and the auxiliary files into dir, creating it if
-// needed. Secret files get mode 0600 where the platform supports it.
-func (r *Result) Write(dir string) error {
+// Write makes dir contain compose.yaml, the auxiliary files and the top-level names in keep, and
+// removes everything else. Secret files get mode 0600 where the platform supports it.
+func (r *Result) Write(dir string, keep ...string) error {
 	content, err := r.MarshalYAML()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(dir, composeFileName), content, 0o644); err != nil {
-		return err
-	}
-	for _, file := range r.Files {
-		target := filepath.Join(dir, filepath.FromSlash(file.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		if err := file.write(target); err != nil {
-			return err
-		}
-	}
-	return r.openDirectories(dir)
-}
-
-func (f File) write(target string) error {
-	switch f.Mode.Type() {
-	case os.ModeDir:
-		return os.MkdirAll(target, f.Mode.Perm())
-	case os.ModeSymlink:
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return os.Symlink(filepath.FromSlash(string(f.Content)), target)
-	default:
-		return writeFile(target, f.Content, f.Mode)
-	}
-}
-
-// openDirectories lets container users enter mounted directories despite a restrictive umask.
-func (r *Result) openDirectories(root string) error {
-	mounted := map[string]bool{}
-	for _, file := range r.Files {
-		if file.Mode.Type() == os.ModeSymlink {
-			mounted[path.Dir(file.Path)] = true
-		}
-	}
-	for dir := range mounted {
-		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir)), func(name string, entry fs.DirEntry, err error) error {
-			if err != nil || !entry.IsDir() {
-				return err
-			}
-			return os.Chmod(name, 0o755)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeFile(path string, content []byte, mode os.FileMode) error {
-	if err := os.WriteFile(path, content, mode); err != nil {
-		return err
-	}
-	return os.Chmod(path, mode)
+	compose := File{Path: composeFileName, Content: content, Mode: 0o644}
+	return SyncFiles(dir, append([]File{compose}, r.Files...), keep...)
 }
 
 func validate(content []byte) error {

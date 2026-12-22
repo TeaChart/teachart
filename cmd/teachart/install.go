@@ -358,10 +358,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions,
 	opts.serviceIdentities = result.ServiceIdentities
 
 	tempDir := opts.GetTempDir()
-	if err := release.CleanDir(tempDir); err != nil {
-		return "", errors.Wrap(err, "Remove temp directory error")
-	}
-	if err := result.Write(tempDir); err != nil {
+	if err := result.Write(tempDir, release.FileName); err != nil {
 		return "", errors.Wrap(err, "Write compose project error")
 	}
 

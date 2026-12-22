@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,15 +26,11 @@ type Result struct {
 }
 
 func (r *Result) Write(dir string) error {
-	if err := os.MkdirAll(filepath.Join(dir, "templates"), 0755); err != nil {
-		return err
-	}
+	files := []convert.File{{Path: "templates", Mode: os.ModeDir | 0755}}
 	for _, name := range slices.Sorted(maps.Keys(r.Files)) {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(r.Files[name]), 0600); err != nil {
-			return err
-		}
+		files = append(files, convert.File{Path: name, Content: []byte(r.Files[name]), Mode: 0600})
 	}
-	return nil
+	return convert.SyncFiles(dir, files)
 }
 
 type builder struct {

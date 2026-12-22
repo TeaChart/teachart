@@ -165,10 +165,11 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 	if err != nil {
 		return err
 	}
-	if err := prepareOutputDir(dir, input, opts.force); err != nil {
+	target, err := checkOutputDir(dir, input, opts.force)
+	if err != nil {
 		return err
 	}
-	if err := result.Write(dir); err != nil {
+	if err := result.Write(target); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), dir)

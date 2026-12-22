@@ -76,10 +76,62 @@ func TestConvertRefusesNonEmptyOutputUnlessForced(t *testing.T) {
 	assert.Contains(t, err.Error(), "not empty")
 	assert.FileExists(t, marker)
 
+	mounted, err := os.Open(filepath.Join(outputDir, "files"))
+	require.NoError(t, err)
+	defer func() { _ = mounted.Close() }()
 	_, _, err = runTeachart(t, append(args, "--force")...)
 	require.NoError(t, err)
 	assert.NoFileExists(t, marker)
 	assert.FileExists(t, filepath.Join(outputDir, "compose.yaml"))
+	entries, err := mounted.ReadDir(-1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries, "a mounted directory is updated in place")
+}
+
+func TestConvertForceUpdatesHelmChartInPlace(t *testing.T) {
+	dir := t.TempDir()
+	input, output := filepath.Join(dir, "compose.yaml"), filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(input, []byte("name: demo\nservices: {web: {image: nginx}}\n"), 0o600))
+	_, _, err := runTeachart(t, "convert", input, "-o", output)
+	require.NoError(t, err)
+	stale := filepath.Join(output, "templates", "stale", "x.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	templates, err := os.Open(filepath.Join(output, "templates"))
+	require.NoError(t, err)
+	defer func() { _ = templates.Close() }()
+
+	_, _, err = runTeachart(t, "convert", input, "-o", output, "--force")
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Dir(stale))
+	assert.FileExists(t, filepath.Join(output, "Chart.yaml"))
+	entries, err := templates.ReadDir(-1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+}
+
+func TestConvertForceThroughOutputLink(t *testing.T) {
+	root := t.TempDir()
+	real, link := filepath.Join(root, "real"), filepath.Join(root, "link")
+	require.NoError(t, os.Mkdir(real, 0o755))
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("this host cannot create symbolic links")
+	}
+	stale := filepath.Join(real, "stale")
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	args := []string{"convert", helmChartDir, "-p", "demo", "-o", link, "--force"}
+	_, _, err := runTeachart(t, args...)
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
+	assert.FileExists(t, filepath.Join(real, "compose.yaml"))
+
+	chart := filepath.Join(real, "chart")
+	require.NoError(t, os.Mkdir(chart, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n"), 0o600))
+	args[1] = chart
+	_, _, err = runTeachart(t, args...)
+	require.ErrorContains(t, err, "refusing to remove")
+	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
 }
 
 func TestConvertStrictFailsAndWritesNothing(t *testing.T) {

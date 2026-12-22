@@ -82,10 +82,11 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	}
 	printWarnings(cmd.ErrOrStderr(), result)
 
-	if err := prepareOutputDir(outputDir, chart.path, opts.force); err != nil {
+	target, err := checkOutputDir(outputDir, chart.path, opts.force)
+	if err != nil {
 		return err
 	}
-	if err := result.Write(outputDir); err != nil {
+	if err := result.Write(target); err != nil {
 		return errors.Wrap(err, "Write compose project error")
 	}
 
@@ -93,32 +94,39 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	return err
 }
 
-func prepareOutputDir(outputDir, chartPath string, force bool) error {
+// checkOutputDir returns the directory to write to, with symbolic links resolved.
+func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	info, err := os.Stat(outputDir)
 	if os.IsNotExist(err) {
-		return nil
+		return outputDir, nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("output path %s exists and is not a directory", outputDir)
+		return "", fmt.Errorf("output path %s exists and is not a directory", outputDir)
 	}
-	entries, err := os.ReadDir(outputDir)
+	target, err := filepath.EvalSymlinks(outputDir)
 	if err != nil {
-		return err
+		return "", err
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return "", err
 	}
 	if len(entries) == 0 {
-		return nil
+		return target, nil
 	}
 	if !force {
-		return fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
+		return "", fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
 	}
 
-	if err := refuseToRemove(outputDir, chartPath); err != nil {
-		return err
+	for _, dir := range []string{outputDir, target} {
+		if err := refuseToRemove(dir, chartPath); err != nil {
+			return "", err
+		}
 	}
-	return os.RemoveAll(outputDir)
+	return target, nil
 }
 
 func refuseToRemove(outputDir, chartPath string) error {
@@ -126,7 +134,13 @@ func refuseToRemove(outputDir, chartPath string) error {
 	if err != nil {
 		return err
 	}
-	for _, protected := range []string{workingDir, chartPath} {
+	protectedPaths := []string{workingDir, chartPath}
+	for _, protected := range protectedPaths[:2] {
+		if resolved, err := filepath.EvalSymlinks(protected); err == nil {
+			protectedPaths = append(protectedPaths, resolved)
+		}
+	}
+	for _, protected := range protectedPaths {
 		rel, err := filepath.Rel(outputDir, protected)
 		if err != nil {
 			continue
