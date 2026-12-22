@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -54,18 +55,26 @@ type Container struct {
 	Ports   []corev1.ContainerPort `json:"ports,omitzero"`
 }
 
+// PodSecurityContext holds the pod-level groups that Compose can only set per container.
+type PodSecurityContext struct {
+	FSGroup             *int64  `json:"fsGroup,omitempty"`
+	FSGroupChangePolicy string  `json:"fsGroupChangePolicy,omitempty"`
+	SupplementalGroups  []int64 `json:"supplementalGroups,omitempty"`
+}
+
 type Workload struct {
-	ComposeOnly        bool              `json:"composeOnly,omitempty"`
-	Container          Container         `json:"container,omitempty"`
-	ServiceAccountName string            `json:"serviceAccountName,omitempty"`
-	Environment        map[string]string `json:"environment,omitempty"`
-	ExcludeVolumes     []string          `json:"excludeVolumes,omitempty"`
-	Files              map[string]string `json:"files,omitempty"`
-	Ports              []Port            `json:"ports,omitempty"`
-	StatefulSet        *StatefulSet      `json:"statefulSet,omitempty"`
-	LivenessProbe      *corev1.Probe     `json:"livenessProbe,omitempty"`
-	ReadinessProbe     *corev1.Probe     `json:"readinessProbe,omitempty"`
-	StartupProbe       *corev1.Probe     `json:"startupProbe,omitempty"`
+	ComposeOnly        bool                `json:"composeOnly,omitempty"`
+	Container          Container           `json:"container,omitempty"`
+	ServiceAccountName string              `json:"serviceAccountName,omitempty"`
+	PodSecurityContext *PodSecurityContext `json:"podSecurityContext,omitempty"`
+	Environment        map[string]string   `json:"environment,omitempty"`
+	ExcludeVolumes     []string            `json:"excludeVolumes,omitempty"`
+	Files              map[string]string   `json:"files,omitempty"`
+	Ports              []Port              `json:"ports,omitempty"`
+	StatefulSet        *StatefulSet        `json:"statefulSet,omitempty"`
+	LivenessProbe      *corev1.Probe       `json:"livenessProbe,omitempty"`
+	ReadinessProbe     *corev1.Probe       `json:"readinessProbe,omitempty"`
+	StartupProbe       *corev1.Probe       `json:"startupProbe,omitempty"`
 }
 
 type StatefulSet struct {
@@ -298,6 +307,11 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 			return w, fmt.Errorf("%s.container.ports[%d].protocol: expected TCP, UDP or SCTP", path, i)
 		}
 	}
+	if s := w.PodSecurityContext; s != nil {
+		if err := validatePodSecurity(path+".podSecurityContext", s); err != nil {
+			return w, err
+		}
+	}
 	if s := w.StatefulSet; s != nil {
 		if s.Name == "" || s.ServiceName == "" || s.Ordinal < 0 || s.Replicas < 0 {
 			return w, fmt.Errorf("%s.statefulSet: invalid name, serviceName, ordinal or replicas", path)
@@ -317,6 +331,24 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		}
 	}
 	return w, validatePorts(path, w.Ports)
+}
+
+func validatePodSecurity(path string, s *PodSecurityContext) error {
+	valid := func(gid int64) bool { return gid >= 0 && gid <= math.MaxInt32 }
+	if s.FSGroup != nil && !valid(*s.FSGroup) {
+		return fmt.Errorf("%s.fsGroup: expected group ID", path)
+	}
+	switch s.FSGroupChangePolicy {
+	case "", "Always", "OnRootMismatch":
+	default:
+		return fmt.Errorf("%s.fsGroupChangePolicy: expected Always or OnRootMismatch", path)
+	}
+	for i, gid := range s.SupplementalGroups {
+		if !valid(gid) {
+			return fmt.Errorf("%s.supplementalGroups[%d]: expected group ID", path, i)
+		}
+	}
+	return nil
 }
 
 func DecodeVolume(name string, ext map[string]any) (Volume, error) {

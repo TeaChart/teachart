@@ -75,7 +75,7 @@ func (c *converter) convertWorkloads() error {
 		}
 	}
 	for _, w := range c.workloads {
-		if w.nonRoot && len(w.sharedVolumes) > 0 {
+		if w.nonRoot && len(w.sharedVolumes)+len(w.fsGroupVolumes) > 0 {
 			c.addVolumePermissions(w)
 		}
 	}
@@ -168,13 +168,15 @@ func (c *converter) convertWorkload(w *workload) error {
 	} else if len(names) > 0 {
 		w.primaryService = names[0].name
 	}
-	w.sharedVolumes = map[string]string{}
+	w.sharedVolumes = map[volumeKey]string{}
+	w.fsGroupVolumes = map[string]bool{}
 	w.nonRoot = needsVolumePermissions(w.pod)
-	mounts := countVolumeMounts(w.pod)
+	w.splitVolumes = splitEmptyDirs(w.pod)
+	mounts := w.countVolumeMounts()
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}
 		for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
-			if !w.split && mounts[claim.Name].mounts == 0 {
+			if !w.split && mounts[volumeKey{name: claim.Name}].mounts == 0 {
 				continue
 			}
 			name := c.claimTemplateVolume(w, claim.Name)
@@ -243,7 +245,7 @@ func intPtr(v int) *int {
 	return &v
 }
 
-func (c *converter) buildService(w *workload, n serviceName, mounts map[string]volumeUsage) (*types.ServiceConfig, error) {
+func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKey]volumeUsage) (*types.ServiceConfig, error) {
 	ctr := n.container
 	if _, err := reference.ParseNormalizedNamed(ctr.Image); err != nil {
 		return nil, fmt.Errorf("service %s: invalid image %q: %w", n.name, ctr.Image, err)
@@ -309,6 +311,18 @@ func (c *converter) applySecurity(svc *types.ServiceConfig, w *workload, ctr cor
 		svc.User = strconv.FormatInt(*uid, 10)
 	case gid != nil:
 		c.warn(WarningSkip, "skipped runAsGroup of service %s: runAsUser is not set", svc.Name)
+	}
+	if podCtx := w.pod.SecurityContext; podCtx != nil {
+		for _, group := range podCtx.SupplementalGroups {
+			addGroup(svc, group)
+		}
+	}
+}
+
+func addGroup(svc *types.ServiceConfig, gid int64) {
+	group := strconv.FormatInt(gid, 10)
+	if _, primary, _ := strings.Cut(svc.User, ":"); primary != group && !slices.Contains(svc.GroupAdd, group) {
+		svc.GroupAdd = append(svc.GroupAdd, group)
 	}
 }
 

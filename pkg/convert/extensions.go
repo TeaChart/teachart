@@ -168,6 +168,9 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	if w.pod.ServiceAccountName != "" {
 		ext["serviceAccountName"] = w.pod.ServiceAccountName
 	}
+	if security := podSecurityMetadata(w.pod.SecurityContext); len(security) > 0 {
+		ext["podSecurityContext"] = security
+	}
 	if w.stateful != nil && !n.init {
 		ext["statefulSet"] = w.statefulMetadata()
 	}
@@ -201,6 +204,23 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 		}
 	}
 	return types.Extensions{kubeKey: ext}
+}
+
+func podSecurityMetadata(ctx *corev1.PodSecurityContext) map[string]any {
+	m := map[string]any{}
+	if ctx == nil {
+		return m
+	}
+	if ctx.FSGroup != nil {
+		m["fsGroup"] = *ctx.FSGroup
+	}
+	if ctx.FSGroupChangePolicy != nil {
+		m["fsGroupChangePolicy"] = string(*ctx.FSGroupChangePolicy)
+	}
+	if len(ctx.SupplementalGroups) > 0 {
+		m["supplementalGroups"] = ctx.SupplementalGroups
+	}
+	return m
 }
 
 func (w *workload) statefulMetadata() map[string]any {

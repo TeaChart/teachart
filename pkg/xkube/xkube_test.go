@@ -150,3 +150,23 @@ func TestStrictProjectAndVolume(t *testing.T) {
 	_, err = DecodeService("web", map[string]any{Key: []any{}})
 	require.ErrorContains(t, err, "services.web.x-kubernetes: expected object")
 }
+
+func TestPodSecurityContext(t *testing.T) {
+	decode := func(raw any) (Workload, error) {
+		return DecodeService("web", map[string]any{Key: map[string]any{"podSecurityContext": raw}})
+	}
+	w, err := decode(map[string]any{"fsGroup": 0, "fsGroupChangePolicy": "Always", "supplementalGroups": []any{1, 2}})
+	require.NoError(t, err)
+	require.Equal(t, &PodSecurityContext{FSGroup: new(int64), FSGroupChangePolicy: "Always", SupplementalGroups: []int64{1, 2}}, w.PodSecurityContext)
+	for field, raw := range map[string]any{
+		"":                       nil,
+		".fsGroup":               map[string]any{"fsGroup": -1},
+		".fsGroupChangePolicy":   map[string]any{"fsGroupChangePolicy": "Never"},
+		".supplementalGroups[0]": map[string]any{"supplementalGroups": []any{"1000"}},
+		".supplementalGroups[1]": map[string]any{"supplementalGroups": []any{1, 1 << 31}},
+		".runAsUser":             map[string]any{"runAsUser": 1000},
+	} {
+		_, err = decode(raw)
+		require.ErrorContains(t, err, "services.web.x-kubernetes.podSecurityContext"+field)
+	}
+}

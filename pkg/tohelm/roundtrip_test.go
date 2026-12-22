@@ -824,3 +824,52 @@ spec:
 	require.NoError(t, err)
 	require.Zero(t, *decode[apps.StatefulSet](t, render(t, r), "StatefulSet/idle").Spec.Replicas)
 }
+
+func TestRoundTripFSGroup(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  serviceName: peers
+  template:
+    spec:
+      securityContext: {fsGroup: 1001, fsGroupChangePolicy: OnRootMismatch, supplementalGroups: [3000]}
+      initContainers: [{name: prep, image: busybox, volumeMounts: [{name: work, mountPath: /prep, subPath: conf}]}]
+      containers:
+        - name: db
+          image: postgres
+          securityContext: {runAsUser: 1001}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: work, mountPath: /conf, subPath: conf}
+            - {name: work, mountPath: /tmp, subPath: tmp}
+      volumes: [{name: work, emptyDir: {}}]
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce]}}]
+`)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	for _, w := range r.Warnings {
+		require.NotRegexp(t, "group_add|nocopy|volume-permissions", w.Message)
+	}
+	pod := decode[apps.StatefulSet](t, render(t, r), "StatefulSet/db").Spec.Template.Spec
+	policy := core.FSGroupChangeOnRootMismatch
+	require.Equal(t, &core.PodSecurityContext{FSGroup: new(int64(1001)), FSGroupChangePolicy: &policy, SupplementalGroups: []int64{3000}}, pod.SecurityContext)
+	require.Len(t, pod.Volumes, 2)
+	names := map[string]string{}
+	for _, m := range pod.Containers[0].VolumeMounts {
+		require.Empty(t, m.SubPath)
+		names[m.MountPath] = m.Name
+	}
+	require.Equal(t, "data", names["/data"])
+	require.NotEqual(t, names["/conf"], names["/tmp"])
+	require.Equal(t, names["/conf"], pod.InitContainers[0].VolumeMounts[0].Name)
+}
+
+func TestGroupAddWithoutPodSecurityContext(t *testing.T) {
+	r, err := Convert(&types.Project{Name: "demo", Services: types.Services{"web": {Image: "nginx", GroupAdd: []string{"1000", "docker"}}}}, "")
+	require.NoError(t, err)
+	for _, group := range []string{"1000", "docker"} {
+		require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped group_add " + group})
+	}
+}

@@ -3,12 +3,15 @@
 package convert
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	corev1 "k8s.io/api/core/v1"
@@ -55,12 +58,10 @@ func (c *converter) addVolumePermissions(w *workload) {
 		Image:      volumePermissionsImage,
 		User:       "root",
 		Restart:    restartNever,
-		Command:    types.ShellCommand{"chmod", "0777"},
 		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
 	}
-	for i, source := range slices.Compact(slices.Sorted(maps.Values(w.sharedVolumes))) {
-		target := fmt.Sprintf("/teachart-volumes/%d", i)
-		helper.Command = append(helper.Command, target)
+	mount := func(source string) string {
+		target := fmt.Sprintf("/teachart-volumes/%d", len(helper.Volumes))
 		helper.Volumes = append(helper.Volumes, types.ServiceVolumeConfig{
 			Type:   types.VolumeTypeVolume,
 			Source: source,
@@ -68,6 +69,26 @@ func (c *converter) addVolumePermissions(w *workload) {
 			// The helper image must not populate the application's empty directory.
 			Volume: &types.ServiceVolumeVolume{NoCopy: true},
 		})
+		return target
+	}
+	var emptyDirs, claims []string
+	for _, source := range slices.Compact(slices.Sorted(maps.Values(w.sharedVolumes))) {
+		emptyDirs = append(emptyDirs, mount(source))
+	}
+	for _, source := range sortedKeys(w.fsGroupVolumes) {
+		claims = append(claims, mount(source))
+	}
+	helper.Command = append(types.ShellCommand{"chmod", "0777"}, emptyDirs...)
+	if len(claims) > 0 {
+		fsGroup, targets := *w.pod.SecurityContext.FSGroup, strings.Join(claims, " ")
+		script := fmt.Sprintf("chgrp %d %s && chmod g+rwxs %s", fsGroup, targets, targets)
+		if len(emptyDirs) > 0 {
+			script = strings.Join(helper.Command, " ") + " && " + script
+		}
+		helper.Command = types.ShellCommand{"sh", "-c", script}
+		for _, service := range w.allServices {
+			addGroup(c.services[service], fsGroup)
+		}
 	}
 	for _, service := range w.allServices {
 		c.addDependency(c.services[service], name)
@@ -76,30 +97,96 @@ func (c *converter) addVolumePermissions(w *workload) {
 	w.allServices = append(w.allServices, name)
 }
 
+// volumeKey has a subPath only for an emptyDir split into one volume per subPath.
+type volumeKey struct{ name, subPath string }
+
+func (k volumeKey) String() string {
+	if k.subPath == "" {
+		return k.name
+	}
+	return fmt.Sprintf("%s (subPath %s)", k.name, k.subPath)
+}
+
+var invalidVolumeName = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
+
+func (k volumeKey) volumeName() string {
+	if k.subPath == "" {
+		return k.name
+	}
+	name := invalidVolumeName.ReplaceAllString(k.subPath, "-")
+	// Paths such as a/b and a-b need distinct names that do not depend on mount order.
+	if name != k.subPath || len(name) > 63 {
+		sum := sha256.Sum256([]byte(k.subPath))
+		name = fmt.Sprintf("%s-%x", name[:min(len(name), 54)], sum[:4])
+	}
+	return k.name + "-" + name
+}
+
+func cleanSubPath(subPath string) string {
+	if clean := path.Clean(subPath); clean != "." {
+		return clean
+	}
+	return ""
+}
+
+func (w *workload) volumeKey(mount corev1.VolumeMount) volumeKey {
+	key := volumeKey{name: mount.Name}
+	if w.splitVolumes[mount.Name] {
+		key.subPath = cleanSubPath(mount.SubPath)
+	}
+	return key
+}
+
+// splitEmptyDirs returns the emptyDirs whose mounts all use subPaths that do not contain each other.
+func splitEmptyDirs(pod corev1.PodSpec) map[string]bool {
+	subPaths := map[string][]string{}
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for _, ctr := range containers {
+			for _, mount := range ctr.VolumeMounts {
+				if mount.SubPathExpr == "" {
+					subPaths[mount.Name] = append(subPaths[mount.Name], cleanSubPath(mount.SubPath))
+				}
+			}
+		}
+	}
+	split := map[string]bool{}
+	for _, volume := range pod.Volumes {
+		paths := subPaths[volume.Name]
+		if volume.EmptyDir == nil || len(paths) == 0 {
+			continue
+		}
+		split[volume.Name] = !slices.ContainsFunc(paths, func(parent string) bool {
+			return parent == "" || slices.ContainsFunc(paths, func(child string) bool { return strings.HasPrefix(child, parent+"/") })
+		})
+	}
+	return split
+}
+
 type volumeUsage struct {
 	mounts, containers int
 }
 
-func countVolumeMounts(pod corev1.PodSpec) map[string]volumeUsage {
-	counts := map[string]volumeUsage{}
-	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+func (w *workload) countVolumeMounts() map[volumeKey]volumeUsage {
+	counts := map[volumeKey]volumeUsage{}
+	for _, containers := range [][]corev1.Container{w.pod.InitContainers, w.pod.Containers} {
 		for _, ctr := range containers {
-			seen := map[string]bool{}
+			seen := map[volumeKey]bool{}
 			for _, mount := range ctr.VolumeMounts {
-				usage := counts[mount.Name]
+				key := w.volumeKey(mount)
+				usage := counts[key]
 				usage.mounts++
-				if !seen[mount.Name] {
+				if !seen[key] {
 					usage.containers++
-					seen[mount.Name] = true
+					seen[key] = true
 				}
-				counts[mount.Name] = usage
+				counts[key] = usage
 			}
 		}
 	}
 	return counts
 }
 
-func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[string]volumeUsage) error {
+func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[volumeKey]volumeUsage) error {
 	podVolumes := map[string]corev1.Volume{}
 	for _, volume := range w.pod.Volumes {
 		podVolumes[volume.Name] = volume
@@ -107,7 +194,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 	for _, mount := range ctr.VolumeMounts {
 		if name, found := w.claimVolumes[mount.Name]; found {
-			c.mountNamedVolume(svc, name, mount)
+			c.mountClaim(svc, w, name, mount)
 			continue
 		}
 		volume, ok := podVolumes[mount.Name]
@@ -126,9 +213,9 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 				return err
 			}
 		case volume.PersistentVolumeClaim != nil:
-			c.mountPersistentVolumeClaim(svc, w.namespace, volume.PersistentVolumeClaim.ClaimName, mount)
+			c.mountPersistentVolumeClaim(svc, w, volume.PersistentVolumeClaim, mount)
 		case volume.EmptyDir != nil:
-			c.mountEmptyDir(svc, w, volume, mount, mounts[volume.Name])
+			c.mountEmptyDir(svc, w, volume, mount, mounts[w.volumeKey(mount)])
 		case volume.HostPath != nil:
 			source := volume.HostPath.Path
 			if mount.SubPath != "" {
@@ -197,7 +284,8 @@ func (c *converter) reserveVolume(base, owner string) string {
 	return name
 }
 
-func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mount corev1.VolumeMount) {
+// noCopy keeps Docker from resetting the ownership and mode of an empty volume to those of the image directory.
+func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mount corev1.VolumeMount, noCopy bool) {
 	if _, exists := c.volumes[volume]; !exists {
 		c.volumes[volume] = types.VolumeConfig{}
 	}
@@ -206,32 +294,50 @@ func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mo
 		Source:   volume,
 		Target:   mount.MountPath,
 		ReadOnly: mount.ReadOnly,
-		Volume:   &types.ServiceVolumeVolume{},
+		Volume:   &types.ServiceVolumeVolume{NoCopy: noCopy},
 	})
 }
 
-func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, namespace, claim string, mount corev1.VolumeMount) {
+func (c *converter) mountClaim(svc *types.ServiceConfig, w *workload, volume string, mount corev1.VolumeMount) {
+	ctx := w.pod.SecurityContext
+	managed := w.nonRoot && ctx != nil && ctx.FSGroup != nil
+	if managed {
+		w.fsGroupVolumes[volume] = true
+	}
+	c.mountNamedVolume(svc, volume, mount, managed)
+}
+
+func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *workload, source *corev1.PersistentVolumeClaimVolumeSource, mount corev1.VolumeMount) {
 	if mount.SubPath != "" {
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on a persistent volume claim is not supported", mount.Name, svc.Name)
 		return
 	}
-	owner := c.reservePVC(namespace, claim)
-	name := c.reserveVolume(claim, owner)
-	c.mountNamedVolume(svc, name, mount)
+	owner := c.reservePVC(w.namespace, source.ClaimName)
+	name := c.reserveVolume(source.ClaimName, owner)
+	if source.ReadOnly {
+		c.mountNamedVolume(svc, name, mount, false)
+	} else {
+		c.mountClaim(svc, w, name, mount)
+	}
 	if spec, ok := c.claims[owner]; ok {
 		c.volumes[name] = claimVolume(spec)
 	}
 }
 
 func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, usage volumeUsage) {
-	if mount.SubPath != "" {
-		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on an emptyDir is not supported", mount.Name, svc.Name)
+	if mount.SubPathExpr != "" {
+		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPathExpr on an emptyDir is not supported", mount.Name, svc.Name)
 		return
 	}
+	if subPath := cleanSubPath(mount.SubPath); subPath != "" && !w.splitVolumes[volume.Name] {
+		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath %s overlaps another mount of the same emptyDir", mount.Name, svc.Name, subPath)
+		return
+	}
+	key := w.volumeKey(mount)
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	scaled := w.replicas != nil && *w.replicas > 1
 	if scaled && usage.containers > 1 {
-		c.warn(WarningNotice, "emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", volume.Name, w.kind, w.name, svc.Name)
+		c.warn(WarningNotice, "emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", key, w.kind, w.name, svc.Name)
 	}
 	switch {
 	case memory && (usage.containers == 1 || scaled):
@@ -246,20 +352,23 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 			Tmpfs:    tmpfs,
 		})
 	case !scaled && (usage.mounts > 1 || w.nonRoot):
-		name, ok := w.sharedVolumes[volume.Name]
+		name, ok := w.sharedVolumes[key]
 		if !ok {
 			owner := w.podID + "/emptyDir/" + volume.Name
-			name = c.reserveVolume(w.name+"-"+volume.Name, owner)
-			w.sharedVolumes[volume.Name] = name
+			if key.subPath != "" {
+				owner += "/" + key.subPath
+			}
+			name = c.reserveVolume(w.name+"-"+key.volumeName(), owner)
+			w.sharedVolumes[key] = name
 			c.volumes[name] = types.VolumeConfig{Extensions: types.Extensions{kubeKey: map[string]any{"emptyDir": true}}}
 			if memory {
-				c.warn(WarningNotice, "emptyDir %s of %s %s uses a named volume instead of medium Memory because Compose services cannot share tmpfs", volume.Name, w.kind, w.name)
+				c.warn(WarningNotice, "emptyDir %s of %s %s uses a named volume instead of medium Memory because Compose services cannot share tmpfs", key, w.kind, w.name)
 			}
 		}
-		c.mountNamedVolume(svc, name, mount)
+		c.mountNamedVolume(svc, name, mount, w.nonRoot)
 	default:
 		if scaled && w.nonRoot {
-			c.warn(WarningNotice, "emptyDir %s of replicated %s %s: Compose does not adjust non-root write permissions on per-replica anonymous volumes", volume.Name, w.kind, w.name)
+			c.warn(WarningNotice, "emptyDir %s of replicated %s %s: Compose does not adjust non-root write permissions on per-replica anonymous volumes", key, w.kind, w.name)
 		}
 		svc.Volumes = append(svc.Volumes, types.ServiceVolumeConfig{
 			Type:     types.VolumeTypeVolume,
