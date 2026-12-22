@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,6 +100,9 @@ func serviceMetadata(svc corev1.Service, matched []*workload) map[string]any {
 	if svc.Spec.ClusterIP == headlessClusterIP {
 		m["headless"] = true
 	}
+	if svc.Spec.PublishNotReadyAddresses {
+		m["publishNotReadyAddresses"] = true
+	}
 	return m
 }
 
@@ -168,6 +172,12 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	if w.pod.ServiceAccountName != "" {
 		ext["serviceAccountName"] = w.pod.ServiceAccountName
 	}
+	if security := podSecurityMetadata(w.pod.SecurityContext); len(security) > 0 {
+		ext["podSecurityContext"] = security
+	}
+	if dirs := w.fileDirectories(n.container); len(dirs) > 0 {
+		ext["fileDirectories"] = dirs
+	}
 	if w.stateful != nil && !n.init {
 		ext["statefulSet"] = w.statefulMetadata()
 	}
@@ -201,6 +211,65 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 		}
 	}
 	return types.Extensions{kubeKey: ext}
+}
+
+// fileDirectories describes whole ConfigMap and Secret mounts, whose kind and modes Compose cannot express.
+func (w *workload) fileDirectories(ctr corev1.Container) []any {
+	volumes := map[string]corev1.Volume{}
+	for _, volume := range w.pod.Volumes {
+		volumes[volume.Name] = volume
+	}
+	mounts := slices.Clone(ctr.VolumeMounts)
+	slices.SortStableFunc(mounts, func(a, b corev1.VolumeMount) int {
+		return strings.Compare(path.Clean(a.MountPath), path.Clean(b.MountPath))
+	})
+	var dirs []any
+	for _, mount := range mounts {
+		volume := volumes[mount.Name]
+		if !isFileDirectory(volume, mount) {
+			continue
+		}
+		dir := map[string]any{"path": path.Clean(mount.MountPath)}
+		var items []corev1.KeyToPath
+		var mode *int32
+		if source := volume.Secret; source != nil {
+			dir["secret"] = true
+			items, mode = source.Items, source.DefaultMode
+		} else {
+			items, mode = volume.ConfigMap.Items, volume.ConfigMap.DefaultMode
+		}
+		if mode != nil {
+			dir["defaultMode"] = int(*mode)
+		}
+		modes := map[string]any{}
+		for _, item := range items {
+			if item.Mode != nil {
+				modes[path.Clean(item.Path)] = int(*item.Mode)
+			}
+		}
+		if len(modes) > 0 {
+			dir["modes"] = modes
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
+func podSecurityMetadata(ctx *corev1.PodSecurityContext) map[string]any {
+	m := map[string]any{}
+	if ctx == nil {
+		return m
+	}
+	if ctx.FSGroup != nil {
+		m["fsGroup"] = *ctx.FSGroup
+	}
+	if ctx.FSGroupChangePolicy != nil {
+		m["fsGroupChangePolicy"] = string(*ctx.FSGroupChangePolicy)
+	}
+	if len(ctx.SupplementalGroups) > 0 {
+		m["supplementalGroups"] = ctx.SupplementalGroups
+	}
+	return m
 }
 
 func (w *workload) statefulMetadata() map[string]any {

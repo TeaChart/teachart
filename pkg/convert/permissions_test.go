@@ -24,6 +24,7 @@ func checkGrafanaPermissions(t *testing.T, project *types.Project, name string) 
 	require.Len(t, helper.Volumes, 3)
 	paths := map[string]string{}
 	for _, mount := range app.Volumes {
+		assert.True(t, mount.Volume.NoCopy, mount.Target)
 		paths[mount.Target] = mount.Source
 	}
 	var sources []string
@@ -47,12 +48,10 @@ containers:
   - {name: search, mountPath: /var/lib/grafana-search}
   - {name: tmp, mountPath: /tmp}
   - {name: storage, mountPath: /var/lib/grafana}
-  - {name: other, mountPath: /other}
 volumes:
 - {name: tmp, emptyDir: {}}
 - {name: storage, emptyDir: {}}
-- {name: search, emptyDir: {}}
-- {name: other, persistentVolumeClaim: {claimName: other}}`))
+- {name: search, emptyDir: {}}`))
 	require.Empty(t, r.Warnings)
 	assert.NotContains(t, r.ServiceIdentities, "grafana-volume-permissions")
 	assert.Equal(t, "default/Deployment/grafana/emptyDir/search", r.VolumeOwners["grafana-search"])
@@ -104,8 +103,8 @@ containers:
   image: nginx
   volumeMounts:
   - {name: cache, mountPath: /cache}
-  - {name: cache, mountPath: /readonly, readOnly: true}
-volumes: [{name: cache, emptyDir: {medium: Memory, sizeLimit: 32Mi}}]`))
+  - {name: ro, mountPath: /readonly, readOnly: true}
+volumes: [{name: cache, emptyDir: {medium: Memory, sizeLimit: 32Mi}}, {name: ro, emptyDir: {medium: Memory, sizeLimit: 32Mi}}]`))
 	assert.Empty(t, r.Warnings)
 	p := reloadCompose(t, r)
 	require.Len(t, p.Services, 1)
@@ -207,4 +206,88 @@ volumes: [{name: work, emptyDir: {}}]`))
 containers: [{name: app, image: busybox}]
 volumes: [{name: unused, emptyDir: {}}]`))
 	assert.Len(t, r.Project.Services, 1)
+}
+
+func fsGroupPod(security, container string) string {
+	return deployment("app", `securityContext: `+security+`
+initContainers:
+- name: prep
+  image: busybox
+  volumeMounts: [{name: data, mountPath: /data}]
+containers:
+- name: app
+  image: busybox
+  securityContext: `+container+`
+  volumeMounts:
+  - {name: data, mountPath: /data}
+  - {name: host, mountPath: /host}
+volumes:
+- {name: data, persistentVolumeClaim: {claimName: data}}
+- {name: host, hostPath: {path: /srv}}`)
+}
+
+func TestConvertFSGroupClaim(t *testing.T) {
+	p := reloadCompose(t, convertManifest(t, fsGroupPod("{fsGroup: 1000}", "{runAsUser: 1000}")))
+	helper := p.Services["app-volume-permissions"]
+	assert.Equal(t, types.ShellCommand{"sh", "-c", "chgrp 1000 /teachart-volumes/0 && chmod g+rwxs /teachart-volumes/0"}, helper.Command)
+	require.Len(t, helper.Volumes, 1)
+	assert.Equal(t, "data", helper.Volumes[0].Source)
+	assert.Empty(t, helper.GroupAdd)
+	for _, name := range []string{"app", "app-init-prep"} {
+		svc := p.Services[name]
+		assert.Equal(t, []string{"1000"}, svc.GroupAdd, name)
+		assert.Equal(t, conditionCompleted, svc.DependsOn["app-volume-permissions"].Condition, name)
+		assert.True(t, svc.Volumes[0].Volume.NoCopy, name)
+		assert.Equal(t, map[string]any{"fsGroup": 1000}, svc.Extensions[kubeKey].(map[string]any)["podSecurityContext"], name)
+	}
+}
+
+func TestConvertFSGroupTriggers(t *testing.T) {
+	for _, tc := range []struct {
+		name, pod, container string
+		helper               bool
+		groups               []string
+	}{
+		{"no fsGroup", "{runAsUser: 1000}", "{}", false, nil},
+		{"root", "{fsGroup: 1000}", "{runAsUser: 0}", false, nil},
+		{"image user unknown", "{fsGroup: 1000}", "{}", false, nil},
+		{"primary group", "{fsGroup: 1000, runAsUser: 1000, runAsGroup: 1000}", "{}", true, nil},
+		{"other primary group", "{fsGroup: 2000, runAsUser: 1000, runAsGroup: 1000}", "{}", true, []string{"2000"}},
+		{"root group", "{fsGroup: 0, runAsNonRoot: true}", "{}", true, []string{"0"}},
+		{"supplemental", "{fsGroup: 2000, runAsUser: 1000, supplementalGroups: [3000, 2000]}", "{}", true, []string{"3000", "2000"}},
+		{"supplemental only", "{supplementalGroups: [3000]}", "{}", false, []string{"3000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := reloadCompose(t, convertManifest(t, fsGroupPod(tc.pod, tc.container)))
+			_, present := p.Services["app-volume-permissions"]
+			assert.Equal(t, tc.helper, present)
+			assert.Equal(t, tc.groups, []string(p.Services["app"].GroupAdd))
+			assert.Equal(t, tc.helper, p.Services["app"].Volumes[0].Volume.NoCopy)
+		})
+	}
+}
+
+func TestConvertFSGroupClaimTemplates(t *testing.T) {
+	p := reloadCompose(t, convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", `replicas: 2
+serviceName: peers
+volumeClaimTemplates:
+- metadata: {name: data}
+  spec: {accessModes: [ReadWriteOnce]}`, `securityContext: {runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001}
+containers:
+- name: db
+  image: busybox
+  volumeMounts:
+  - {name: data, mountPath: /data}
+  - {name: work, mountPath: /tmp, subPath: tmp}
+  - {name: work, mountPath: /conf, subPath: conf}
+volumes: [{name: work, emptyDir: {}}]`)))
+	for name, claim := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
+		helper := p.Services[name+"-volume-permissions"]
+		var sources []string
+		for _, v := range helper.Volumes {
+			sources = append(sources, v.Source)
+		}
+		assert.Equal(t, []string{name + "-work-conf", name + "-work-tmp", claim}, sources)
+		assert.Equal(t, types.ShellCommand{"sh", "-c", "chmod 0777 /teachart-volumes/0 /teachart-volumes/1 && chgrp 1001 /teachart-volumes/2 && chmod g+rwxs /teachart-volumes/2"}, helper.Command)
+	}
 }

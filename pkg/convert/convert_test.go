@@ -270,10 +270,10 @@ services:
     depends_on:
       web-init-first: {condition: service_completed_successfully, required: true}
       web-init-second: {condition: service_completed_successfully, required: true}
-  web-init-first: {image: busybox, restart: "no"}
+  web-init-first: {image: busybox, restart: on-failure}
   web-init-second:
     image: busybox
-    restart: "no"
+    restart: on-failure
     depends_on:
       web-init-first: {condition: service_completed_successfully, required: true}
 `,

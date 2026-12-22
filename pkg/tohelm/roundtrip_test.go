@@ -24,7 +24,12 @@ import (
 
 func produce(t *testing.T, manifest string) *types.Project {
 	t.Helper()
-	r, err := convert.Convert([]convert.Input{{Name: "input.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns"})
+	return produceWith(t, manifest, !convert.SymlinksSupported(t.TempDir()))
+}
+
+func produceWith(t *testing.T, manifest string, noSymlinks bool) *types.Project {
+	t.Helper()
+	r, err := convert.Convert([]convert.Input{{Name: "input.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns", NoSymlinks: noSymlinks})
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, r.Write(dir))
@@ -123,6 +128,61 @@ spec:
 		}
 	}
 	require.Contains(t, pod.Containers[0].VolumeMounts, core.VolumeMount{Name: index.Name, MountPath: "/var/lib/grafana-search"})
+}
+
+func TestRoundTripStartupOrder(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  podManagementPolicy: Parallel
+  serviceName: db
+  template:
+    spec:
+      containers: [{name: db, image: postgres, livenessProbe: {exec: {command: [pg_isready]}}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec:
+  template:
+    spec:
+      initContainers: [{name: migrate, image: app}, {name: configure, image: app}]
+      containers: [{name: app, image: app}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: seed}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      initContainers: [{name: fetch, image: app}]
+      containers: [{name: seed, image: app}]
+`)
+	for _, name := range []string{"app-init-migrate", "seed-init-fetch"} {
+		require.Contains(t, p.Services[name].DependsOn, "db-0")
+		require.Contains(t, p.Services[name].DependsOn, "db-1")
+	}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	for _, w := range r.Warnings {
+		require.NotContains(t, w.Message, "depends_on")
+	}
+	docs := render(t, r)
+	inits := func(pod core.PodSpec) []string {
+		var names []string
+		for _, c := range pod.InitContainers {
+			names = append(names, c.Name)
+		}
+		return names
+	}
+	require.Equal(t, []string{"app-init-migrate", "app-init-configure"}, inits(decode[apps.Deployment](t, docs, "Deployment/app").Spec.Template.Spec))
+	require.Empty(t, decode[apps.StatefulSet](t, docs, "StatefulSet/db").Spec.Template.Spec.InitContainers)
+	for key := range docs {
+		require.NotContains(t, key, "Deployment/db")
+	}
 }
 
 func TestRoundTripGroupedSelectors(t *testing.T) {
@@ -823,4 +883,335 @@ spec:
 	r, err := Convert(p, "")
 	require.NoError(t, err)
 	require.Zero(t, *decode[apps.StatefulSet](t, render(t, r), "StatefulSet/idle").Spec.Replicas)
+}
+
+func TestRoundTripFSGroup(t *testing.T) {
+	p := produce(t, `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  serviceName: peers
+  template:
+    spec:
+      securityContext: {fsGroup: 1001, fsGroupChangePolicy: OnRootMismatch, supplementalGroups: [3000]}
+      initContainers: [{name: prep, image: busybox, volumeMounts: [{name: work, mountPath: /prep, subPath: conf}]}]
+      containers:
+        - name: db
+          image: postgres
+          securityContext: {runAsUser: 1001}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: work, mountPath: /conf, subPath: conf}
+            - {name: work, mountPath: /tmp, subPath: tmp}
+      volumes: [{name: work, emptyDir: {}}]
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce]}}]
+`)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	for _, w := range r.Warnings {
+		require.NotRegexp(t, "group_add|nocopy|volume-permissions", w.Message)
+	}
+	pod := decode[apps.StatefulSet](t, render(t, r), "StatefulSet/db").Spec.Template.Spec
+	policy := core.FSGroupChangeOnRootMismatch
+	require.Equal(t, &core.PodSecurityContext{FSGroup: new(int64(1001)), FSGroupChangePolicy: &policy, SupplementalGroups: []int64{3000}}, pod.SecurityContext)
+	require.Len(t, pod.Volumes, 2)
+	names := map[string]string{}
+	for _, m := range pod.Containers[0].VolumeMounts {
+		require.Empty(t, m.SubPath)
+		names[m.MountPath] = m.Name
+	}
+	require.Equal(t, "data", names["/data"])
+	require.NotEqual(t, names["/conf"], names["/tmp"])
+	require.Equal(t, names["/conf"], pod.InitContainers[0].VolumeMounts[0].Name)
+}
+
+func TestGroupAddWithoutPodSecurityContext(t *testing.T) {
+	r, err := Convert(&types.Project{Name: "demo", Services: types.Services{"web": {Image: "nginx", GroupAdd: []string{"1000", "docker"}}}}, "")
+	require.NoError(t, err)
+	for _, group := range []string{"1000", "docker"} {
+		require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped group_add " + group})
+	}
+}
+
+// eachLayout runs test with linked directories and with the file by file fallback.
+func eachLayout(t *testing.T, test func(t *testing.T, noSymlinks bool)) {
+	for name, noSymlinks := range map[string]bool{"links": false, "files": true} {
+		t.Run(name, func(t *testing.T) {
+			if !noSymlinks && !convert.SymlinksSupported(t.TempDir()) {
+				t.Skip("this host cannot create symbolic links")
+			}
+			test(t, noSymlinks)
+		})
+	}
+}
+
+func TestRoundTripFileDirectories(t *testing.T) {
+	eachLayout(t, testRoundTripFileDirectories)
+}
+
+func testRoundTripFileDirectories(t *testing.T, noSymlinks bool) {
+	p := produceWith(t, `apiVersion: v1
+kind: Secret
+metadata: {name: scripts}
+stringData: {run.sh: "true", env: "A=1"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: conf}
+data: {app.conf: "x=1"}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  initContainers:
+    - name: prep
+      image: busybox
+      volumeMounts: [{name: conf, mountPath: /etc/app/app.conf, subPath: app.conf}]
+  containers:
+    - name: web
+      image: nginx
+      volumeMounts:
+        - {name: scripts, mountPath: /scripts/}
+        - {name: conf, mountPath: /etc/app}
+        - {name: conf, mountPath: /etc/app/extra}
+  volumes:
+    - name: scripts
+      secret: {secretName: scripts, items: [{key: run.sh, path: bin/run.sh, mode: 0555}, {key: env, path: env}]}
+    - {name: conf, configMap: {name: conf}}
+`, noSymlinks)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	for _, w := range r.Warnings {
+		require.NotContains(t, w.Message, "skipped")
+	}
+	docs := render(t, r)
+	pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+	files := map[string]map[string]int32{}
+	volumes := map[string]core.Volume{}
+	for _, v := range pod.Volumes {
+		volumes[v.Name] = v
+	}
+	for _, c := range append(pod.InitContainers, pod.Containers...) {
+		for _, m := range c.VolumeMounts {
+			require.Equal(t, c.Name != "web", m.SubPath != "", m.MountPath)
+			v, items := volumes[m.Name], []core.KeyToPath(nil)
+			if v.Secret != nil {
+				items = v.Secret.Items
+			} else {
+				items = v.ConfigMap.Items
+			}
+			modes := map[string]int32{}
+			for _, item := range items {
+				modes[item.Path] = *item.Mode
+			}
+			if m.SubPath != "" {
+				require.Equal(t, map[string]int32{m.SubPath: 0644}, modes)
+				continue
+			}
+			files[m.MountPath] = modes
+		}
+	}
+	require.Equal(t, map[string]map[string]int32{
+		"/scripts":       {"bin/run.sh": 0555, "env": 0644},
+		"/etc/app":       {"app.conf": 0644},
+		"/etc/app/extra": {"app.conf": 0644},
+	}, files)
+}
+
+const mixedDirectories = `apiVersion: v1
+kind: Secret
+metadata: {name: keys}
+stringData: {token: t0p-secret, run.sh: "true"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: conf}
+data: {app.conf: "x=1"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: nginx
+          volumeMounts:
+            - {name: keys, mountPath: /etc/keys}
+            - {name: conf, mountPath: /etc/app}
+      volumes:
+        - {name: keys, secret: {secretName: keys, defaultMode: 0400, items: [{key: token, path: token}, {key: run.sh, path: bin/run.sh, mode: 0550}]}}
+        - {name: conf, configMap: {name: conf}}
+`
+
+func TestFilesAddedInsideDirectories(t *testing.T) {
+	type source struct {
+		secret bool
+		modes  map[string]int32
+	}
+	keys := source{true, map[string]int32{"token": 0400, "bin/run.sh": 0550}}
+	conf := source{false, map[string]int32{"app.conf": 0644}}
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, p *types.Project, web *types.ServiceConfig)
+		want   map[string][]source
+	}{
+		"nothing": {func(*testing.T, *types.Project, *types.ServiceConfig) {}, map[string][]source{"/etc/keys": {keys}, "/etc/app": {conf}}},
+		"bind file": {func(t *testing.T, p *types.Project, web *types.ServiceConfig) {
+			file := filepath.Join(p.WorkingDir, "extra.conf")
+			require.NoError(t, os.WriteFile(file, []byte("extra"), 0o644))
+			for _, dir := range []string{"/etc/app/", "/etc/keys/"} {
+				web.Volumes = append(web.Volumes, types.ServiceVolumeConfig{Type: "bind", Source: file, Target: dir + "conf.d/extra.conf"})
+			}
+		}, map[string][]source{
+			"/etc/keys": {{false, map[string]int32{"conf.d/extra.conf": 0444}}, keys},
+			"/etc/app":  {{false, map[string]int32{"app.conf": 0644, "conf.d/extra.conf": 0444}}},
+		}},
+		"x-kubernetes.files": {func(_ *testing.T, _ *types.Project, web *types.ServiceConfig) {
+			web.Extensions[xkube.Key].(map[string]any)["files"] = map[string]any{"/etc/keys/note": "n", "/etc/app/start.sh": "s"}
+		}, map[string][]source{
+			"/etc/keys": {{false, map[string]int32{"note": 0444}}, keys},
+			"/etc/app":  {{false, map[string]int32{"app.conf": 0644, "start.sh": 0755}}},
+		}},
+		"config in Secret directory": {func(_ *testing.T, p *types.Project, web *types.ServiceConfig) {
+			p.Configs["added"] = types.ConfigObjConfig{Content: "added"}
+			web.Configs = append(web.Configs, types.ServiceConfigObjConfig{Source: "added", Target: "/etc/keys/added", Mode: new(types.FileMode(0o440))})
+		}, map[string][]source{"/etc/keys": {{false, map[string]int32{"added": 0440}}, keys}, "/etc/app": {conf}}},
+		"secret in ConfigMap directory": {func(_ *testing.T, p *types.Project, web *types.ServiceConfig) {
+			p.Secrets["added"] = types.SecretConfig{Content: "t0p-secret"}
+			web.Secrets = append(web.Secrets, types.ServiceSecretConfig{Source: "added", Target: "/etc/app/added"})
+		}, map[string][]source{"/etc/keys": {keys}, "/etc/app": {conf, {true, map[string]int32{"added": 0644}}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachLayout(t, func(t *testing.T, noSymlinks bool) {
+				p := produceWith(t, mixedDirectories, noSymlinks)
+				if p.Configs == nil {
+					p.Configs = types.Configs{}
+				}
+				if p.Secrets == nil {
+					p.Secrets = types.Secrets{}
+				}
+				web := p.Services["web"]
+				tc.change(t, p, &web)
+				p.Services["web"] = web
+				r, err := Convert(p, "")
+				require.NoError(t, err)
+				docs := render(t, r)
+				pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+				volumes := map[string]core.Volume{}
+				for _, v := range pod.Volumes {
+					volumes[v.Name] = v
+				}
+				modes := func(items []core.KeyToPath) map[string]int32 {
+					m := map[string]int32{}
+					for _, item := range items {
+						m[item.Path] = *item.Mode
+					}
+					return m
+				}
+				got := map[string][]source{}
+				for _, m := range pod.Containers[0].VolumeMounts {
+					require.Empty(t, m.SubPath, "a file cannot be mounted inside a read-only directory")
+					v := volumes[m.Name]
+					switch {
+					case v.Secret != nil:
+						got[m.MountPath] = []source{{true, modes(v.Secret.Items)}}
+					case v.ConfigMap != nil:
+						got[m.MountPath] = []source{{false, modes(v.ConfigMap.Items)}}
+					default:
+						require.NotNil(t, v.Projected)
+						for _, s := range v.Projected.Sources {
+							if s.Secret != nil {
+								got[m.MountPath] = append(got[m.MountPath], source{true, modes(s.Secret.Items)})
+							} else {
+								got[m.MountPath] = append(got[m.MountPath], source{false, modes(s.ConfigMap.Items)})
+							}
+						}
+					}
+				}
+				require.Equal(t, tc.want, got)
+				for key, doc := range docs {
+					if strings.HasPrefix(key, "ConfigMap/") {
+						require.NotContains(t, doc, "t0p-secret")
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestHostFileInsideDirectoryIsSkipped(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "host.conf")
+	require.NoError(t, os.WriteFile(outside, []byte("host"), 0o600))
+	p := produceWith(t, mixedDirectories, true)
+	web := p.Services["web"]
+	web.Volumes = append(web.Volumes, types.ServiceVolumeConfig{Type: "bind", Source: outside, Target: "/etc/app/host.conf"})
+	p.Services["web"] = web
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped bind mount /etc/app/host.conf, Kubernetes cannot mount a host file inside the ConfigMap or Secret directory /etc/app"})
+	for _, v := range decode[apps.Deployment](t, render(t, r), "Deployment/web").Spec.Template.Spec.Volumes {
+		require.Nil(t, v.HostPath)
+	}
+}
+
+func TestReadDirectoryRejectsOutsideLinks(t *testing.T) {
+	if !convert.SymlinksSupported(t.TempDir()) {
+		t.Skip("this host cannot create symbolic links")
+	}
+	for _, target := range []string{"../outside", "."} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "dir")
+		require.NoError(t, os.Mkdir(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "outside"), []byte("private"), 0o600))
+		require.NoError(t, os.Symlink(target, filepath.Join(dir, "link")))
+		_, err := readDirectory(dir)
+		require.ErrorContains(t, err, "symbolic link must point to a file or directory below")
+	}
+}
+
+func TestReadDirectoryRejectsSiblingLinkCycles(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "b", "shared"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "shared", "x"), []byte("1"), 0o600))
+	link := func(target, name string) {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skip("this host cannot create symbolic links")
+		}
+	}
+	link("../shared", "a/one")
+	link("../shared", "b/two")
+	files, err := readDirectory(root)
+	require.NoError(t, err)
+	require.Len(t, files, 3, "different paths may lead to the same directory")
+	link("../b", "a/next")
+	link("../a", "b/next")
+	_, err = readDirectory(root)
+	require.ErrorContains(t, err, "symbolic link must point to a file or directory below")
+}
+
+func TestRoundTripPublishNotReadyAddresses(t *testing.T) {
+	manifest := func(publish bool) string {
+		return fmt.Sprintf(`apiVersion: v1
+kind: Service
+metadata: {name: peers}
+spec: {clusterIP: None, publishNotReadyAddresses: %t, selector: {app: cache}, ports: [{port: 6379}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: cache, labels: {app: cache}}
+spec: {containers: [{name: cache, image: valkey}]}
+`, publish)
+	}
+	for _, publish := range []bool{false, true} {
+		r, err := Convert(produce(t, manifest(publish)), "")
+		require.NoError(t, err)
+		require.Equal(t, publish, decode[core.Service](t, render(t, r), "Service/peers").Spec.PublishNotReadyAddresses)
+	}
 }

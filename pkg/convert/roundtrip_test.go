@@ -473,7 +473,7 @@ func TestExpandedClaimNamesAreUnique(t *testing.T) {
 }
 
 func TestExplicitMountMode(t *testing.T) {
-	r := convertManifest(t, joinDocs(`apiVersion: v1
+	r := convertWithoutSymlinks(t, joinDocs(`apiVersion: v1
 kind: ConfigMap
 metadata: {name: cfg}
 data: {run: sample}`, `apiVersion: v1

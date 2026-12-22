@@ -53,6 +53,16 @@ func TestComposeOnly(t *testing.T) {
 	}
 }
 
+func TestComposeOnlyDependsOn(t *testing.T) {
+	w, err := DecodeService("init", map[string]any{Key: map[string]any{"composeOnlyDependsOn": []any{"db"}}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"db"}, w.ComposeOnlyDependsOn)
+	for _, value := range []any{"db", []any{1}, []any{nil}, nil} {
+		_, err := DecodeService("init", map[string]any{Key: map[string]any{"composeOnlyDependsOn": value}})
+		require.ErrorContains(t, err, "services.init.x-kubernetes.composeOnlyDependsOn")
+	}
+}
+
 func TestPodIdentity(t *testing.T) {
 	for field, invalid := range map[string][]any{"pod": {true, 1, nil}, "index": {"1", -1, 1.5, nil}} {
 		for _, value := range invalid {
@@ -149,4 +159,41 @@ func TestStrictProjectAndVolume(t *testing.T) {
 	require.ErrorContains(t, err, "volumes.data.x-kubernetes.Size: unknown field")
 	_, err = DecodeService("web", map[string]any{Key: []any{}})
 	require.ErrorContains(t, err, "services.web.x-kubernetes: expected object")
+}
+
+func TestPodSecurityContext(t *testing.T) {
+	decode := func(raw any) (Workload, error) {
+		return DecodeService("web", map[string]any{Key: map[string]any{"podSecurityContext": raw}})
+	}
+	w, err := decode(map[string]any{"fsGroup": 0, "fsGroupChangePolicy": "Always", "supplementalGroups": []any{1, 2}})
+	require.NoError(t, err)
+	require.Equal(t, &PodSecurityContext{FSGroup: new(int64), FSGroupChangePolicy: "Always", SupplementalGroups: []int64{1, 2}}, w.PodSecurityContext)
+	for field, raw := range map[string]any{
+		"":                       nil,
+		".fsGroup":               map[string]any{"fsGroup": -1},
+		".fsGroupChangePolicy":   map[string]any{"fsGroupChangePolicy": "Never"},
+		".supplementalGroups[0]": map[string]any{"supplementalGroups": []any{"1000"}},
+		".supplementalGroups[1]": map[string]any{"supplementalGroups": []any{1, 1 << 31}},
+		".runAsUser":             map[string]any{"runAsUser": 1000},
+	} {
+		_, err = decode(raw)
+		require.ErrorContains(t, err, "services.web.x-kubernetes.podSecurityContext"+field)
+	}
+}
+
+func TestFileDirectories(t *testing.T) {
+	decode := func(dir any) (Workload, error) {
+		return DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{dir}}})
+	}
+	w, err := decode(map[string]any{"path": "/etc/app", "secret": true, "defaultMode": 0o400, "modes": map[string]any{"bin/run.sh": 0o555}})
+	require.NoError(t, err)
+	mode := 0o400
+	require.Equal(t, []FileDirectory{{Path: "/etc/app", Secret: true, DefaultMode: &mode, Modes: map[string]int{"bin/run.sh": 0o555}}}, w.FileDirectories)
+	for _, value := range []any{
+		"/etc/app", nil, map[string]any{}, map[string]any{"path": "etc/app"}, map[string]any{"path": "/a", "kind": "Secret"},
+		map[string]any{"path": "/a", "defaultMode": 0o1000}, map[string]any{"path": "/a", "modes": map[string]any{"x": -1}},
+	} {
+		_, err := decode(value)
+		require.ErrorContains(t, err, "services.web.x-kubernetes.fileDirectories")
+	}
 }

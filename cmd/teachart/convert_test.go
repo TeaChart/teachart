@@ -7,13 +7,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -76,10 +79,380 @@ func TestConvertRefusesNonEmptyOutputUnlessForced(t *testing.T) {
 	assert.Contains(t, err.Error(), "not empty")
 	assert.FileExists(t, marker)
 
+	mounted, err := os.Open(filepath.Join(outputDir, "files"))
+	require.NoError(t, err)
+	defer func() { _ = mounted.Close() }()
 	_, _, err = runTeachart(t, append(args, "--force")...)
 	require.NoError(t, err)
 	assert.NoFileExists(t, marker)
 	assert.FileExists(t, filepath.Join(outputDir, "compose.yaml"))
+	entries, err := mounted.ReadDir(-1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries, "a mounted directory is updated in place")
+}
+
+func TestConvertForceUpdatesHelmChartInPlace(t *testing.T) {
+	dir := t.TempDir()
+	input, output := filepath.Join(dir, "compose.yaml"), filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(input, []byte("name: demo\nservices: {web: {image: nginx}}\n"), 0o600))
+	_, _, err := runTeachart(t, "convert", input, "-o", output)
+	require.NoError(t, err)
+	stale := filepath.Join(output, "templates", "stale", "x.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	templates, err := os.Open(filepath.Join(output, "templates"))
+	require.NoError(t, err)
+	defer func() { _ = templates.Close() }()
+
+	_, _, err = runTeachart(t, "convert", input, "-o", output, "--force")
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Dir(stale))
+	assert.FileExists(t, filepath.Join(output, "Chart.yaml"))
+	entries, err := templates.ReadDir(-1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+}
+
+func TestConvertForceThroughOutputLink(t *testing.T) {
+	root := t.TempDir()
+	real, link := filepath.Join(root, "real"), filepath.Join(root, "link")
+	require.NoError(t, os.Mkdir(real, 0o755))
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("this host cannot create symbolic links")
+	}
+	stale := filepath.Join(real, "stale")
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	args := []string{"convert", helmChartDir, "-p", "demo", "-o", link, "--force"}
+	_, _, err := runTeachart(t, args...)
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
+	assert.FileExists(t, filepath.Join(real, "compose.yaml"))
+
+	chart := filepath.Join(real, "chart")
+	require.NoError(t, os.Mkdir(chart, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: demo\nversion: 1.0.0\n"), 0o600))
+	args[1] = chart
+	_, _, err = runTeachart(t, args...)
+	require.ErrorContains(t, err, "refusing to remove")
+	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
+}
+
+func TestConvertBackAfterDeletingServices(t *testing.T) {
+	dir := t.TempDir()
+	chart := filepath.Join(dir, "chart")
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+	const manifests = `apiVersion: v1
+kind: Service
+metadata: {name: db}
+spec: {clusterIP: None, selector: {app: db}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      securityContext: {runAsUser: 1001, fsGroup: 1001}
+      containers:
+      - name: db
+        image: postgres
+        livenessProbe: {exec: {command: [pg_isready]}}
+        volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  initContainers: [{name: migrate, image: app}, {name: setup, image: app}]
+  containers: [{name: web, image: app}]
+`
+	for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": manifests} {
+		require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+	}
+	project := filepath.Join(dir, "compose")
+	_, _, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", project)
+	require.NoError(t, err)
+	original, err := os.ReadFile(filepath.Join(project, "compose.yaml"))
+	require.NoError(t, err)
+
+	const notice = "WARNING: ignored recorded startup order for missing services: "
+	for name, tc := range map[string]struct {
+		remove   []string
+		warnings []string
+		replicas string
+		err      string
+	}{
+		"nothing": {replicas: "replicas: 3"},
+		"ordinal 2": {
+			remove:   []string{"db-2"},
+			warnings: []string{notice + "db-2\n", "ignored replicas=3, found 2 distinct ordinals", "ignored selector for missing service db-2"},
+			replicas: "replicas: 2",
+		},
+		"whole workload": {
+			remove:   []string{"db-0", "db-1", "db-2", "db-0-volume-permissions", "db-1-volume-permissions", "db-2-volume-permissions"},
+			warnings: []string{notice + "db-0, db-1, db-2\n"},
+		},
+		"recorded and written": {remove: []string{"db-2", "web-init-migrate"}, err: `depends on undefined service "web-init-migrate"`},
+		"init service":         {remove: []string{"web-init-migrate"}, err: `depends on undefined service "web-init-migrate"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var model map[string]any
+			require.NoError(t, yaml.Unmarshal(original, &model))
+			services := model["services"].(map[string]any)
+			for _, service := range tc.remove {
+				require.Contains(t, services, service)
+				delete(services, service)
+			}
+			data, err := yaml.Marshal(model)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(project, "compose.yaml"), data, 0o600))
+			output := filepath.Join(t.TempDir(), "helm")
+			_, stderr, err := runTeachart(t, "convert", filepath.Join(project, "compose.yaml"), "-o", output)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, min(len(tc.warnings), 1), strings.Count(stderr, notice))
+			for _, warning := range tc.warnings {
+				assert.Contains(t, stderr, warning)
+			}
+			if tc.replicas == "" {
+				assert.NoFileExists(t, filepath.Join(output, "templates", "db.yaml"))
+				return
+			}
+			values, err := os.ReadFile(filepath.Join(output, "values.yaml"))
+			require.NoError(t, err)
+			assert.Contains(t, string(values), tc.replicas)
+		})
+	}
+}
+
+func TestConvertComposeWarnsOnce(t *testing.T) {
+	const recorded = "    depends_on: {db: {condition: service_healthy, required: false}}\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n"
+	const included = "include: [other.yaml]\n"
+	for name, tc := range map[string]struct {
+		prefix, service string
+		notice          bool
+		err             string
+	}{
+		"complete":       {},
+		"deleted":        {service: recorded, notice: true},
+		"short form":     {service: "    depends_on: [db]\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n", notice: true},
+		"included":       {prefix: included, service: recorded},
+		"mistyped":       {service: "    depends_on: [dv]\n", err: `depends on undefined service "dv"`},
+		"both":           {service: "    depends_on: [db, dv]\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n", err: `depends on undefined service "dv"`},
+		"invalid schema": {service: recorded + "    imagee: x\n", err: "imagee"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "version: \"3\"\n" + tc.prefix + "services:\n  web:\n    image: nginx:$TEACHART_UNSET_TAG\n    restart: always\n    deploy: {restart_policy: {condition: none}}\n    env_file: web.env\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(body), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("services: {db: {image: postgres}}\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "web.env"), []byte("FROM_FILE=file-value\nEMPTY=$TEACHART_UNSET_ENV\n"), 0o600))
+			var logs bytes.Buffer
+			out := logrus.StandardLogger().Out
+			logrus.SetOutput(&logs)
+			t.Cleanup(func() { logrus.SetOutput(out) })
+
+			_, stderr, err := runTeachart(t, "convert", filepath.Join(dir, "compose.yaml"), "-p", "demo", "-o", filepath.Join(dir, "out"))
+			if tc.err == "" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, strings.Count(logs.String(), "TEACHART_UNSET_ENV"), logs.String())
+				values, err := os.ReadFile(filepath.Join(dir, "out", "values.yaml"))
+				require.NoError(t, err)
+				assert.Contains(t, string(values), "file-value")
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
+			if name != "invalid schema" {
+				assert.Equal(t, 1, strings.Count(logs.String(), "external.name is deprecated"), logs.String())
+				assert.Equal(t, 1, strings.Count(logs.String(), "`version` is obsolete"), logs.String())
+				assert.Equal(t, 1, strings.Count(logs.String(), "'restart' (always) and 'deploy.restart_policy'"), logs.String())
+			}
+			assert.Equal(t, 1, strings.Count(logs.String(), "for boolean is not supported"), logs.String())
+			assert.Equal(t, 1, strings.Count(stderr, "TEACHART_UNSET_TAG is not set"), stderr)
+			assert.Equal(t, tc.notice, strings.Contains(stderr, "WARNING: ignored recorded startup order for missing services: db\n"), stderr)
+		})
+	}
+}
+
+func TestConvertComposeMissingWaits(t *testing.T) {
+	const (
+		web     = "services:\n  web:\n    image: nginx\n"
+		waits   = "    depends_on: {db: {condition: service_healthy, required: false}}\n"
+		records = "    x-kubernetes: {composeOnlyDependsOn: [db]}\n"
+		db      = "  db: {image: postgres}\n"
+	)
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		notices int
+		err     string
+	}{
+		"include": {files: map[string]string{
+			"compose.yaml": "include: [other.yaml]\nservices: {app: {image: nginx}}\n",
+			"other.yaml":   web + waits + records,
+		}, notices: 1},
+		"extends same file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {extends: {service: web}}\n",
+		}, notices: 1},
+		"extends other file": {files: map[string]string{
+			"compose.yaml": "services:\n  app: {extends: {file: other.yaml, service: web}}\n",
+			"other.yaml":   web + waits + records,
+		}, notices: 1},
+		"anchors": {files: map[string]string{
+			"compose.yaml": "x-waits: &waits {db: {condition: service_healthy, required: false}}\nx-kube: &kube {composeOnlyDependsOn: [db]}\n" +
+				web + "    depends_on: *waits\n    x-kubernetes: *kube\n",
+		}, notices: 1},
+		"merge key": {files: map[string]string{
+			"compose.yaml": "x-base: &base\n  depends_on: {db: {condition: service_healthy, required: false}}\n  x-kubernetes: {composeOnlyDependsOn: [db]}\n" +
+				web + "    <<: *base\n",
+		}, notices: 1},
+		"several documents": {files: map[string]string{
+			"compose.yaml": web + waits + "---\nservices:\n  web:\n" + records,
+		}, notices: 1},
+		"service in a later document": {files: map[string]string{
+			"compose.yaml": web + waits + records + "---\nservices:\n" + db,
+		}},
+		"several files": {files: map[string]string{
+			"Chart.yaml":       "name: demo\nversion: 0.1.0\n",
+			"templates/a.yaml": web + waits,
+			"templates/b.yaml": "services:\n  web:\n" + records,
+		}, notices: 1},
+		"interpolated name": {files: map[string]string{
+			"compose.yaml": web + "    depends_on: [\"${DB:-db}\"]\n    x-kubernetes: {composeOnlyDependsOn: [\"${DB:-db}\"]}\n",
+		}, notices: 1},
+		"dotted service name": {files: map[string]string{
+			"compose.yaml": strings.Replace(web, "web:", "web.app:", 1) + waits + records,
+		}, notices: 1},
+		"dependency reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + "---\nservices:\n  web:\n    depends_on: !reset null\n",
+		}},
+		"waiting service reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {image: nginx}\n---\nservices:\n  web: !reset null\n",
+		}},
+		"deleted service reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + db + "---\nservices:\n  db: !reset null\n",
+		}, notices: 1},
+		"inactive waiting service": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    profiles: [debug]\n  app: {image: nginx}\n",
+		}},
+		"inactive awaited service": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  db: {image: postgres, profiles: [debug]}\n",
+		}},
+		"invalid x-kubernetes elsewhere": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {image: nginx, x-kubernetes: {composeOnlyDependsOn: 1}}\n",
+		}, err: "services.app.x-kubernetes.composeOnlyDependsOn"},
+		"invalid x-kubernetes": {files: map[string]string{
+			"compose.yaml": web + waits + "    x-kubernetes: {composeOnlyDependsOn: db}\n",
+		}, err: "services.web.x-kubernetes.composeOnlyDependsOn"},
+		"unrecorded": {files: map[string]string{
+			"compose.yaml": web + waits,
+		}, err: `depends on undefined service "db"`},
+		"missing env_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    env_file: absent.env\n",
+		}, err: "absent.env"},
+		"missing label_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    label_file: absent.labels\n",
+		}, err: "absent.labels"},
+		"invalid env_file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    env_file: bad.env\n",
+			"bad.env":      "BAD KEY=1\n",
+		}, err: "bad.env"},
+		"probe fails": {files: map[string]string{
+			"compose.yaml": "include: [absent.yaml]\n" + web + waits + records,
+		}, err: "absent.yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, content := range tc.files {
+				file = filepath.Join(dir, filepath.FromSlash(file))
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+			}
+			_, stderr, err := runTeachart(t, "convert", dir, "-p", "demo", "-o", filepath.Join(t.TempDir(), "out"))
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
+			assert.Equal(t, tc.notices, strings.Count(stderr, "WARNING: ignored recorded startup order for missing services: db\n"), stderr)
+			assert.Equal(t, tc.notices, strings.Count(stderr, "ignored recorded startup order"), stderr)
+		})
+	}
+}
+
+func TestConvertComposeDeployFields(t *testing.T) {
+	for deploy, skipped := range map[string]string{
+		"{replicas: 2}": "",
+		"{replicas: 2, placement: {}, resources: {}}":        "",
+		"{placement: {constraints: []}, update_config: {}}":  "",
+		"{resources: {limits: {}, reservations: {cpus: 1}}}": "",
+		"{placement: {constraints: [node.role == manager]}}": "web: skipped deploy.placement",
+		"{placement: {max_replicas_per_node: 1}}":            "web: skipped deploy.placement",
+		"{update_config: {parallelism: 0}}":                  "web: skipped deploy.update_config",
+		"{resources: {limits: {pids: 5}}}":                   "web: skipped deploy.resources.limits.pids",
+	} {
+		t.Run(deploy, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "compose.yaml")
+			require.NoError(t, os.WriteFile(file, []byte("services: {web: {image: nginx, deploy: "+deploy+"}}\n"), 0o600))
+			_, stderr, err := runTeachart(t, "convert", file, "-p", "demo", "-o", filepath.Join(dir, "out"))
+			require.NoError(t, err)
+			_, _, strictErr := runTeachart(t, "convert", file, "-p", "demo", "-o", filepath.Join(dir, "strict"), "--strict")
+			if skipped == "" {
+				assert.NotContains(t, stderr, "skipped")
+				require.NoError(t, strictErr)
+				return
+			}
+			assert.Equal(t, 1, strings.Count(stderr, "skipped"), stderr)
+			assert.Contains(t, stderr, skipped)
+			require.ErrorContains(t, strictErr, skipped)
+		})
+	}
+}
+
+func TestFindProtected(t *testing.T) {
+	root := t.TempDir()
+	output, chart := filepath.Join(root, "out"), filepath.Join(root, "chart")
+	inner := filepath.Join(output, "a", "b")
+	for _, dir := range []string{chart, inner} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	if err := os.Symlink(chart, filepath.Join(output, "link")); err != nil {
+		t.Logf("without a link in the output: %v", err)
+	}
+	for name, want := range map[string]string{output: "x", inner: "x", chart: "", root: ""} {
+		info, err := statIdentity(name)
+		require.NoError(t, err)
+		found, err := findProtected(output, []identity{{info, "x"}})
+		require.NoError(t, err)
+		assert.Equal(t, want, found, name)
+	}
+}
+
+func TestConvertForceRefusesUnreadableOutput(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not deny access to this user")
+	}
+	outputDir, _, _, err := convertHelmTestChart(t)
+	require.NoError(t, err)
+	closed, stale := filepath.Join(outputDir, "closed"), filepath.Join(outputDir, "stale")
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	require.NoError(t, os.Mkdir(closed, 0))
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	_, _, err = runTeachart(t, "convert", helmChartDir, "-p", "demo", "-o", outputDir, "--force")
+	require.ErrorContains(t, err, "refusing to remove")
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.FileExists(t, stale)
 }
 
 func TestConvertStrictFailsAndWritesNothing(t *testing.T) {

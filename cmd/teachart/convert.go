@@ -5,8 +5,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -67,12 +69,6 @@ directories. Values flags apply when rendering charts.`,
 }
 
 func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) error {
-	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
-	if err != nil {
-		return err
-	}
-	printWarnings(cmd.ErrOrStderr(), result)
-
 	output := opts.output
 	if output == "" {
 		output = opts.GetProjectName() + "-compose"
@@ -81,60 +77,168 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	if err != nil {
 		return err
 	}
-	if err := prepareOutputDir(outputDir, chart.path, opts.force); err != nil {
+	opts.helm.outputDir = outputDir
+	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if err != nil {
 		return err
 	}
-	if err := result.Write(outputDir); err != nil {
+	printWarnings(cmd.ErrOrStderr(), result)
+
+	target, err := checkOutputDir(outputDir, chart.path, opts.force)
+	if err != nil {
+		return err
+	}
+	if err := result.Write(target); err != nil {
 		return errors.Wrap(err, "Write compose project error")
+	}
+	if err := result.Prune(target); err != nil {
+		return errors.Wrap(err, "Remove stale files error")
 	}
 
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), outputDir)
 	return err
 }
 
-func prepareOutputDir(outputDir, chartPath string, force bool) error {
+// checkOutputDir returns the directory to write to, with symbolic links and junctions resolved.
+func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	info, err := os.Stat(outputDir)
 	if os.IsNotExist(err) {
-		return nil
+		return outputDir, nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("output path %s exists and is not a directory", outputDir)
+		return "", fmt.Errorf("output path %s exists and is not a directory", outputDir)
 	}
-	entries, err := os.ReadDir(outputDir)
+	target, err := resolvePath(outputDir)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("resolve output directory %s: %w", outputDir, err)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return "", err
 	}
 	if len(entries) == 0 {
-		return nil
+		return target, nil
 	}
 	if !force {
-		return fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
+		return "", fmt.Errorf("output directory %s is not empty, use --force to overwrite it", outputDir)
 	}
-
-	if err := refuseToRemove(outputDir, chartPath); err != nil {
-		return err
+	if err := refuseToRemove(outputDir, target, chartPath); err != nil {
+		return "", fmt.Errorf("refusing to remove %s: %w", outputDir, err)
 	}
-	return os.RemoveAll(outputDir)
+	return target, nil
 }
 
-func refuseToRemove(outputDir, chartPath string) error {
+func refuseToRemove(outputDir, target, chartPath string) error {
 	workingDir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
+	var identities []identity
 	for _, protected := range []string{workingDir, chartPath} {
-		rel, err := filepath.Rel(outputDir, protected)
+		names, err := absoluteNames(protected)
 		if err != nil {
-			continue
+			return fmt.Errorf("cannot identify %s: %w", protected, err)
 		}
-		if !isOutsideOf(rel) {
-			return fmt.Errorf("refusing to remove %s because it contains %s", outputDir, protected)
+		for _, name := range names {
+			for _, dir := range []string{outputDir, target} {
+				if rel, err := filepath.Rel(dir, name); err == nil && !isOutsideOf(rel) {
+					return fmt.Errorf("it contains %s", protected)
+				}
+			}
+			infos, err := pathIdentities(name)
+			if err != nil {
+				return fmt.Errorf("cannot identify %s: %w", protected, err)
+			}
+			for _, info := range infos {
+				identities = append(identities, identity{info, protected})
+			}
 		}
 	}
+	protected, err := findProtected(target, identities)
+	if err != nil {
+		return fmt.Errorf("cannot check its content: %w", err)
+	}
+	if protected != "" {
+		return fmt.Errorf("it contains %s", protected)
+	}
 	return nil
+}
+
+// identity belongs to a protected path or one of its ancestors.
+type identity struct {
+	info      os.FileInfo
+	protected string
+}
+
+// absoluteNames returns name with and without links resolved, or nothing if it does not exist.
+func absoluteNames(name string) ([]string, error) {
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := resolvePath(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return []string{name, resolved}, err
+}
+
+// pathIdentities returns the identities of name and its ancestors. Ancestors that deny access are left
+// out: they cannot be the output directory, which has been listed.
+func pathIdentities(name string) ([]os.FileInfo, error) {
+	var infos []os.FileInfo
+	for dir := name; ; dir = filepath.Dir(dir) {
+		info, err := statIdentity(dir)
+		switch {
+		case err == nil:
+			infos = append(infos, info)
+		case dir == name || !errors.Is(err, fs.ErrPermission):
+			return nil, err
+		}
+		if dir == filepath.Dir(dir) {
+			return infos, nil
+		}
+	}
+}
+
+// findProtected compares identities, because mounts and shares give a directory several names.
+func findProtected(root string, identities []identity) (string, error) {
+	found := ""
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		info, err := statIdentity(name)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(identities, func(id identity) bool { return os.SameFile(info, id.info) }); i >= 0 {
+			found = identities[i].protected
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found, err
+}
+
+func statIdentity(name string) (os.FileInfo, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if os.SameFile(info, info) {
+		return info, nil
+	}
+	// On Windows, SameFile hides why the file ID cannot be read.
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	_ = file.Close()
+	return nil, fmt.Errorf("%s has no file ID", name)
 }
 
 func isOutsideOf(rel string) bool {

@@ -3,9 +3,11 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -24,6 +26,8 @@ import (
 )
 
 type helmOptions struct {
+	// outputDir is where the project will be written, empty if it is only printed.
+	outputDir            string
 	expectedSource       string
 	previousVolumeOwners map[string]string
 
@@ -227,6 +231,7 @@ func convertHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *he
 		Namespace:            h.namespace,
 		PublishAll:           h.publishAll,
 		PreviousVolumeOwners: h.previousVolumeOwners,
+		NoSymlinks:           !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
 	})
 	if err != nil {
 		return nil, nil, err

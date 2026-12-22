@@ -32,7 +32,9 @@ type skipGroup struct {
 
 type workload struct {
 	claimVolumes   map[string]string
-	sharedVolumes  map[string]string
+	sharedVolumes  map[volumeKey]string
+	splitVolumes   map[string]bool
+	fsGroupVolumes map[string]bool
 	nonRoot        bool
 	workloadID     string
 	podID          string
@@ -83,6 +85,8 @@ type converter struct {
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
+
+	warnedSymlinks bool
 }
 
 func newConverter(opts Options) *converter {

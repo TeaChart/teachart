@@ -302,26 +302,41 @@ teachart lint ./mychart -p demo
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | 警告を表示してスキップ |
-| initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存 |
+| initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
 | image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe (exec) | `healthcheck` |
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
-| ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
-| ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下に書き込み、元のパスにマウント。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
+| ボリュームとしてマウントする ConfigMap | `files/` 配下のディレクトリ全体を元のパスに読み取り専用でマウントし、Kubernetes が作成するシンボリックリンクも再現。`subPath` があれば該当キーのみを Compose の `configs` でマウント。例外は下記を参照 |
+| ボリュームとしてマウントする Secret | デコードして ConfigMap と同じ方法でマウントし、`subPath` があれば Compose の `secrets` を使う。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 単独の PVC には PVC 名を使った名前付きボリュームを作成。StatefulSet の序数 0 は単一レプリカ時の名前 `<claim>`（使用済みなら `<claim>-<set>`）を維持し、後続のレプリカは `<claim>-<set>-<ordinal>` を使用。さらに重複する場合は末尾に `-1`、`-2` などを付ける |
-| `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`medium: Memory` はコンテナ間で共有しない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
+| `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` は Pod 内で複数回マウントしない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
 
-`emptyDir` をマウントする Pod の通常コンテナか初期化コンテナのいずれかで `runAsUser` が 0 以外、または `runAsNonRoot` が `true` の場合、
+`emptyDir` をマウントする Pod、または `fsGroup` を設定して PVC をマウントする Pod の通常コンテナか初期化コンテナのいずれかで `runAsUser` が 0 以外、または `runAsNonRoot` が `true` の場合、
 teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。コンテナの設定は Pod の既定値を上書きします。
-明示的に指定した UID 0 が優先され、`fsGroup` だけではヘルパーは追加されません。
+明示的に指定した UID 0 が優先され、`fsGroup` だけではヘルパーは追加されません。イメージ内だけで指定されたユーザーは teachart では判別できません。
 `<service>` には最初の通常コンテナのサービス名を使い、名前が重複する場合は末尾に番号を付けます。
-このヘルパーは `alpine:3.25.0` 上で root として各ボリュームの `/teachart-volumes/<n>` に一度ずつ `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
+このヘルパーは `alpine:3.25.1` 上で root として `/teachart-volumes/<n>` にある各 `emptyDir` ボリュームに `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
+Pod に `fsGroup` が設定されている場合は、各 PVC ボリュームの所有グループをそのグループに変更し、`chmod g+rwxs` も実行します。変更するのはボリュームのルートだけで、既存のファイルや `hostPath` は変更しません。
+コンテナは `group_add` でそのグループに参加します。Docker が権限をイメージ内のディレクトリの権限に戻すのを防ぐため、これらのボリュームは `nocopy` でマウントします。
 Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
+
+ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` のような相対リンクが含まれます。出力をコピーするときは、`cp -r` や `tar` などでリンクを保持してください。
+開発者モードも管理者権限もない Windows など、ホストでシンボリックリンクを作成できない場合、teachart は警告を表示し、`configs` または `secrets` としてファイルを 1 つずつマウントします。この場合、リンクを必要とするプログラムは動作しない可能性があります。
+ディレクトリ内に別のファイルをマウントする場合も、警告を表示してファイルを 1 つずつマウントします。
+`install`、`upgrade`、`convert --force` の実行後、実行中のコンテナからは Kubernetes と同様にこれらのディレクトリ内の変更後のファイルが見えますが、起動時にしか設定を読み込まないプログラムと、1 つずつマウントされたファイルについては、コンテナの再起動が必要です。
+`convert --force` の後は `docker compose up -d` も実行してください。マウントの変更によりディレクトリ名が変わることがあり、古いディレクトリはすぐに削除されるためです。
+
+失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
+失敗を減らすため、`pre-install` Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
+Job、初期化コンテナを持つワークロード、レプリカ数が 0 のワークロード、`restartPolicy` が `Always` 以外の Pod は待ちません。
+追加する `depends_on` 項目には `service_healthy` と `required: false` を使います。待機先のサービスが unhealthy になるか終了した場合、Compose は警告を表示して続行します。
+一部のサービスだけをインストールする場合も、その初期化コンテナが待つサービスを起動します。
+これらの項目は `x-kubernetes.composeOnlyDependsOn` に記録され、Helm への逆変換時に省かれます。
 
 共有しない `medium: Memory` ボリュームには元のサイズ制限とモード `01777` を設定した tmpfs を使い、ヘルパーは使いません。
 Compose が同じサービスを複数のレプリカに拡張する場合、各レプリカは個別の匿名ボリュームまたは tmpfs を使います。
@@ -405,7 +420,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
-| `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444` |
+| `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444`。Helm から変換したサービスでは代わりに Kubernetes の既定値 `0644` を使用 |
 
 #### `x-kubernetes`
 
@@ -435,13 +450,16 @@ x-kubernetes:
 |---|---|
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
+| 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
+| 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
+| 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
 | `services.<name>.x-kubernetes.container` | `pod` は元の Pod を識別する。Helm に戻す際、teachart は `pod` が同じ常駐 Compose サービスを複数のコンテナを持つ一つのワークロードにまとめ、0 から始まる `index` で元のコンテナ順を復元する |
 | 同じ `container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は最初の通常コンテナを示す。Service の転送先は復元された Pod になる。`pod` がない旧形式のプロジェクトでは、数値で指定した転送先ポートをどのコンテナも宣言していない場合、最初の通常コンテナに対応するサービスを使う |
 | 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` 項目を保存。`env` は同名の項目も含めて宣言順を維持する。`configMapKeyRef` と `secretKeyRef` は解決した値をリテラルとして保存。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
-| トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定 |
+| トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定。`publishNotReadyAddresses: true` で準備が完了していない Pod の DNS レコードも維持 |
 | トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
@@ -460,8 +478,8 @@ Job を削除して作成し直すか、Helm リリースをアンインスト�
 
 ### kind でテストする
 
-通常のテストには 2 GB 以上、Gitea HA サンプルには 8 GB 以上のメモリを確保してください。WSL2 の既定の上限はホストメモリの半分です。
-上限を引き上げるには `%UserProfile%\.wslconfig` の `[wsl2]` に `memory=8GB` 以上を設定します。作業を保存してから PowerShell で
+通常のテストには 2 GB 以上、Gitea HA サンプルには 4 GB 以上のメモリを確保してください。このサンプルの実測ピークは、kind ではノード全体で約 2.9 GiB、Compose では約 810 MiB でした。WSL2 の既定の上限はホストメモリの半分です。
+上限を引き上げるには `%UserProfile%\.wslconfig` の `[wsl2]` に `memory=4GB` 以上を設定します。作業を保存してから PowerShell で
 `wsl --shutdown` を実行し、WSL と Docker を再起動してください。
 
 1. PowerShell で `wsl --install -d Ubuntu` を実行して Ubuntu をインストールします。WSL2 エンジンを使う設定で Docker Desktop をインストールし、
@@ -479,7 +497,7 @@ kubectl --context kind-teachart get nodes
 make test-e2e-kind
 ```
 
-`make kind-tools` は kind v0.33.0、kubectl v1.37.4、Helm v4.3.3 を `bin/` にインストールします。
+`make kind-tools` は kind v0.33.0、kubectl v1.38.0、Helm v4.3.3 を `bin/` にインストールします。
 `make kind-up` は `teachart` クラスター（固定イメージ `kindest/node:v1.37.0`）を作成または再利用し、local-path-provisioner v0.0.39 で
 単一ノードの ReadWriteMany テスト用に `teachart-rwx` を設定します。
 
@@ -521,7 +539,12 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `runAsUser` のない `runAsGroup` | グループをスキップ |
 | レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
 | 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
-| PVC ボリュームや `emptyDir` の `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
+| 単独の PVC ボリュームの `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
+| `volumeClaimTemplates` ボリュームの `subPath` | `subPath` を無視してボリューム全体をマウントし、警告を表示。同じクレームの異なる `subPath` は同じファイルを共有する |
+| `emptyDir` 全体と `subPath` の両方をマウントする場合、または `a` と `a/b` のように `subPath` が入れ子の場合 | 別々のボリュームではファイルを共有できないため、`subPath` のマウントをスキップ。`emptyDir` の `subPathExpr` もスキップ |
+| 複数レプリカの Deployment のコンテナが共有する `emptyDir` | 通知。Compose ではレプリカ内だけで共有できないため、各サービスが個別のマウントを使用 |
+| 複数レプリカの Deployment で非 root コンテナが使う `emptyDir` | 通知。Compose はレプリカごとの匿名ボリュームの書き込み権限を調整しない |
+| `fsGroup` | 非 root ユーザーを指定するコンテナがある場合、PVC ボリュームのルートに適用（上記の対応表の説明を参照）。それ以外は Helm に戻すために `x-kubernetes` に保存するだけ |
 | `medium: Memory` の共有 `emptyDir` | サービス間で tmpfs を共有できないため、通知して名前付きボリュームに変更。Compose で拡張するサービスには個別の tmpfs を使用 |
 | Windows | `hostPath` をそのまま出力。動作は Docker Desktop に依存。Secret のモード `0600` は強制されない |
 
@@ -532,7 +555,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all` と `--kube-version` は通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
-| 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy` |
+| 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリュームや `podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
+| `group_add` | `x-kubernetes.podSecurityContext` にないグループをそれぞれスキップ |
 | `depends_on.<service>.restart: true` または `required: false` | 依存先が initContainer になる場合も各オプションをスキップ |
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
 | 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |

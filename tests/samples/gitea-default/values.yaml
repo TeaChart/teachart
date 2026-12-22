@@ -16,6 +16,8 @@ postgresql-ha:
     clusterIP: None
   postgresql:
     usePasswordFiles: false
+    # Without password files, the chart gives Pgpool this password for user gitea.
+    postgresPassword: gitea
     image:
       repository: bitnamilegacy/postgresql-repmgr
       tag: "17.6.0-debian-12-r2"

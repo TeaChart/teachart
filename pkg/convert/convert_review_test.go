@@ -16,7 +16,17 @@ func podManifest(name, podSpec string) string {
 
 func convertManifest(t *testing.T, manifest string) *Result {
 	t.Helper()
-	result, err := Convert([]Input{{Name: "chart/templates/all.yaml", Content: manifest}}, Options{ProjectName: "demo"})
+	return convertWith(t, manifest, Options{ProjectName: "demo"})
+}
+
+func convertWithoutSymlinks(t *testing.T, manifest string) *Result {
+	t.Helper()
+	return convertWith(t, manifest, Options{ProjectName: "demo", NoSymlinks: true})
+}
+
+func convertWith(t *testing.T, manifest string, opts Options) *Result {
+	t.Helper()
+	result, err := Convert([]Input{{Name: "chart/templates/all.yaml", Content: manifest}}, opts)
 	require.NoError(t, err)
 	return result
 }
@@ -32,22 +42,27 @@ func TestConvertRejectsInvalidImage(t *testing.T) {
 func TestConvertRestartPolicy(t *testing.T) {
 	runConvertCases(t, []convertCase{
 		{
-			name: "long-running workloads restart always, pods follow their restartPolicy, jobs and init services never restart",
+			name: "long-running workloads restart always, pods follow their restartPolicy, jobs never restart, init services retry unless the pod never restarts",
 			manifest: joinDocs(
 				deployment("web", "containers:\n- {name: web, image: nginx}\ninitContainers:\n- {name: prep, image: busybox}"),
 				podManifest("failing", "restartPolicy: OnFailure\ncontainers:\n- {name: c, image: nginx}"),
-				podManifest("once", "restartPolicy: Never\ncontainers:\n- {name: c, image: nginx}"),
+				podManifest("once", "restartPolicy: Never\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: c, image: nginx}"),
 				podManifest("plain", "containers:\n- {name: c, image: nginx}"),
-				workloadManifest("batch/v1", "Job", "task", "", "restartPolicy: Never\ncontainers:\n- {name: t, image: task}"),
+				workloadManifest("batch/v1", "Job", "task", "", "restartPolicy: Never\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: t, image: task}"),
+				workloadManifest("batch/v1", "Job", "retried", "", "restartPolicy: OnFailure\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: t, image: task}"),
 			),
 			want: `
 services:
   web: {restart: always}
-  web-init-prep: {restart: "no"}
+  web-init-prep: {restart: on-failure}
   failing: {restart: on-failure}
   once: {restart: "no"}
+  once-init-prep: {restart: "no"}
   plain: {restart: always}
   task: {restart: "no"}
+  task-init-prep: {restart: "no"}
+  retried: {restart: "no"}
+  retried-init-prep: {restart: on-failure}
 `,
 		},
 	})
@@ -119,6 +134,64 @@ volumes:
 	assert.Empty(t, result.Project.Volumes)
 }
 
+func TestConvertMemoryEmptyDirMountedTwiceInOneContainer(t *testing.T) {
+	for name, tc := range map[string]struct{ first, second, source string }{
+		"whole":   {"", "", "web-cache"},
+		"subPath": {", subPath: tmp", ", subPath: tmp/", "web-cache-tmp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := `containers:
+- name: web
+  image: nginx
+  volumeMounts: [{name: cache, mountPath: /a` + tc.first + `}, {name: cache, mountPath: /b` + tc.second + `}]
+volumes: [{name: cache, emptyDir: {medium: Memory}}]`
+			mounts := convertManifest(t, deployment("web", pod)).Project.Services["web"].Volumes
+			require.Len(t, mounts, 2)
+			for _, mount := range mounts {
+				assert.Equal(t, "volume", mount.Type)
+				assert.Equal(t, tc.source, mount.Source)
+			}
+			scaled := convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "replicas: 2", pod))
+			assert.Equal(t, "tmpfs", scaled.Project.Services["web"].Volumes[0].Type)
+			require.Len(t, scaled.Warnings, 1)
+			assert.Contains(t, scaled.Warnings[0].Message, "service web uses a private mount because Compose cannot share it")
+		})
+	}
+}
+
+func TestConvertClaimTemplateSubPath(t *testing.T) {
+	const skipped = " in StatefulSet db: the whole volume is mounted instead"
+	for name, tc := range map[string]struct{ mounts, warning string }{
+		"none": {"[{name: data, mountPath: /data}]", ""},
+		"one":  {"[{name: data, mountPath: /data, subPath: pg}]", "skipped subPath pg of volume claim template data" + skipped},
+		"same": {"[{name: data, mountPath: /data, subPath: pg}, {name: data, mountPath: /alias, subPath: pg/}]", "skipped subPath pg of volume claim template data" + skipped},
+		"different": {
+			"[{name: data, mountPath: /conf, subPath: conf}, {name: data, mountPath: /data, subPath: pg}]",
+			"skipped subPath conf, pg of volume claim template data" + skipped + ", so these paths share the same files",
+		},
+		"whole and subPath": {
+			"[{name: data, mountPath: /all}, {name: data, mountPath: /data, subPath: pg}]",
+			"skipped subPath pg of volume claim template data" + skipped + ", so this path shares the same files with the other mounts of the claim",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
+				"containers: [{name: db, image: postgres, volumeMounts: "+tc.mounts+"}]"))
+			for service, source := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
+				for _, mount := range r.Project.Services[service].Volumes {
+					assert.Equal(t, source, mount.Source)
+					assert.Empty(t, mount.Volume.Subpath)
+				}
+			}
+			if tc.warning == "" {
+				assert.Empty(t, r.Warnings)
+				return
+			}
+			assert.Equal(t, []Warning{{WarningSkip, tc.warning}}, r.Warnings)
+		})
+	}
+}
+
 func countWarnings(result *Result, kind WarningKind, message string) int {
 	count := 0
 	for _, w := range result.Warnings {
@@ -165,7 +238,7 @@ volumes:
     items: [{key: ykey, path: ykey}]
 `),
 	)
-	result := convertManifest(t, manifest)
+	result := convertWithoutSymlinks(t, manifest)
 	modes := map[string]os.FileMode{}
 	for _, file := range result.Files {
 		modes[file.Path] = file.Mode
@@ -225,7 +298,7 @@ volumes:
     items: [{key: key, path: key, mode: 0444}]
 `),
 	)
-	result := convertManifest(t, manifest)
+	result := convertWithoutSymlinks(t, manifest)
 	modes := map[string]os.FileMode{}
 	for _, file := range result.Files {
 		modes[file.Path] = file.Mode

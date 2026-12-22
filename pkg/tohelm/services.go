@@ -331,6 +331,9 @@ func (b *builder) service(key string, s xkube.Service, selector map[string]strin
 	if s.Headless {
 		spec["clusterIP"] = "None"
 	}
+	if s.PublishNotReadyAddresses {
+		spec["publishNotReadyAddresses"] = true
+	}
 	out := fmt.Sprintf(`---
 apiVersion: v1
 kind: Service

@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -36,6 +35,8 @@ type Options struct {
 	PublishAll bool
 	// PreviousVolumeOwners maps Compose volume names to owner keys from the previous release.
 	PreviousVolumeOwners map[string]string
+	// NoSymlinks mounts ConfigMap and Secret directories file by file, without the links kubelet creates.
+	NoSymlinks bool
 }
 
 type WarningKind int
@@ -54,7 +55,8 @@ type Warning struct {
 
 type File struct {
 	// Path is relative to the output directory and uses forward slashes.
-	Path    string
+	Path string
+	// Content is the link target if Mode has os.ModeSymlink set.
 	Content []byte
 	Mode    os.FileMode
 }
@@ -163,36 +165,23 @@ func escapeDollars(node *yaml.Node) {
 	}
 }
 
-// Write writes compose.yaml and the auxiliary files into dir, creating it if
-// needed. Secret files get mode 0600 where the platform supports it.
+// Write updates dir in place. What only an earlier result mounts stays until Prune.
 func (r *Result) Write(dir string) error {
 	content, err := r.MarshalYAML()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(dir, composeFileName), content, 0o644); err != nil {
-		return err
-	}
-	for _, file := range r.Files {
-		target := filepath.Join(dir, filepath.FromSlash(file.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		if err := writeFile(target, file.Content, file.Mode); err != nil {
-			return err
-		}
-	}
-	return nil
+	return WriteFiles(dir, r.outputFiles(content))
 }
 
-func writeFile(path string, content []byte, mode os.FileMode) error {
-	if err := os.WriteFile(path, content, mode); err != nil {
-		return err
-	}
-	return os.Chmod(path, mode)
+// Prune removes everything from dir except this result and the top-level names in keep. Containers
+// created from an earlier result may lose mounted files.
+func (r *Result) Prune(dir string, keep ...string) error {
+	return PruneFiles(dir, r.outputFiles(nil), keep...)
+}
+
+func (r *Result) outputFiles(compose []byte) []File {
+	return append([]File{{Path: composeFileName, Content: compose, Mode: 0o644}}, r.Files...)
 }
 
 func validate(content []byte) error {

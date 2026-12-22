@@ -45,12 +45,23 @@ func (b *builder) skipped(u *unit) {
 func (b *builder) checkFields(u *unit, prefix string, fields object) {
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
 		field := prefix + key
+		// Unset structs such as deploy.placement are serialized as empty objects.
+		if nested, ok := fields[key].(object); ok && len(nested) == 0 && prefix != "" {
+			continue
+		}
 		switch field {
 		case "image", "pull_policy", "restart", "scale", "entrypoint", "command", "environment", "env_file",
 			"working_dir", "user", "privileged", "cap_add", "cap_drop", "expose", "read_only", "deploy.replicas",
 			"healthcheck.test", "healthcheck.timeout", "healthcheck.interval", "healthcheck.retries", "healthcheck.start_period", "healthcheck.disable",
 			"deploy.resources.limits.cpus", "deploy.resources.limits.memory",
 			"deploy.resources.reservations.cpus", "deploy.resources.reservations.memory":
+			continue
+		case "group_add":
+			for _, group := range u.svc.GroupAdd {
+				if !u.keepsGroup(group) {
+					b.warn(convert.WarningSkip, "%s: skipped group_add %s", u.key, group)
+				}
+			}
 			continue
 		case "networks":
 			if conf, ok := u.svc.Networks["default"]; ok && len(u.svc.Networks) == 1 && conf == nil {
@@ -93,6 +104,12 @@ func (b *builder) checkFields(u *unit, prefix string, fields object) {
 	}
 }
 
+func (u *unit) keepsGroup(group string) bool {
+	ctx := u.ext.PodSecurityContext
+	gid, err := strconv.ParseInt(group, 10, 64)
+	return err == nil && ctx != nil && (ctx.FSGroup != nil && *ctx.FSGroup == gid || slices.Contains(ctx.SupplementalGroups, gid))
+}
+
 func (b *builder) checkReference(u *unit, kind, path string, entry object) {
 	for _, key := range slices.Sorted(maps.Keys(entry)) {
 		switch kind + "." + key {
@@ -106,6 +123,15 @@ func (b *builder) checkReference(u *unit, kind, path string, entry object) {
 			}
 		case "volumes.bind", "volumes.volume":
 			nested, _ := entry[key].(object)
+			target, _ := entry["target"].(string)
+			if u.listedDirectory(slash(target)) != nil {
+				delete(nested, "create_host_path")
+			}
+			source, _ := entry["source"].(string)
+			if ctx := u.ext.PodSecurityContext; b.volumes[source].EmptyDir || ctx != nil && ctx.FSGroup != nil {
+				// Kubernetes never copies image contents into these volumes.
+				delete(nested, "nocopy")
+			}
 			b.checkReference(u, key, path+"."+key, nested)
 			continue
 		}
@@ -391,6 +417,9 @@ func (b *builder) workload(u *unit) error {
 	}
 	if u.ext.ServiceAccountName != "" {
 		podSpec["serviceAccountName"] = u.ext.ServiceAccountName
+	}
+	if u.ext.PodSecurityContext != nil {
+		podSpec["securityContext"] = u.ext.PodSecurityContext
 	}
 	switch {
 	case u.once():

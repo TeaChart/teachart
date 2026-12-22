@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,16 +25,16 @@ type Result struct {
 	Warnings []convert.Warning
 }
 
+// Write makes dir contain exactly this chart.
 func (r *Result) Write(dir string) error {
-	if err := os.MkdirAll(filepath.Join(dir, "templates"), 0755); err != nil {
+	files := []convert.File{{Path: "templates", Mode: os.ModeDir | 0755}}
+	for _, name := range slices.Sorted(maps.Keys(r.Files)) {
+		files = append(files, convert.File{Path: name, Content: []byte(r.Files[name]), Mode: 0600})
+	}
+	if err := convert.WriteFiles(dir, files); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(r.Files)) {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(r.Files[name]), 0600); err != nil {
-			return err
-		}
-	}
-	return nil
+	return convert.PruneFiles(dir, files)
 }
 
 type builder struct {
@@ -69,6 +68,10 @@ type unit struct {
 func (u *unit) once() bool {
 	return u.ext.StatefulSet == nil && (u.svc.Restart == "no" || strings.SplitN(u.svc.Restart, ":", 2)[0] == "on-failure")
 }
+
+// Helm → Compose always writes container.ports, even when the list is empty.
+func (u *unit) fromHelm() bool { return u.ext.Container.Ports != nil }
+
 func (u *unit) file() string { return "templates/" + u.name + ".yaml" }
 
 func (b *builder) addFile(file, body string) {
@@ -293,10 +296,10 @@ func (b *builder) plan() error {
 	dependencies := make(map[string]types.DependsOnConfig, len(keys))
 	for _, key := range keys {
 		u := b.units[key]
-		if len(composeOnly) > 0 {
+		if len(composeOnly)+len(u.ext.ComposeOnlyDependsOn) > 0 {
 			u.svc.DependsOn = maps.Clone(u.svc.DependsOn)
 			for name := range u.svc.DependsOn {
-				if composeOnly[name] {
+				if composeOnly[name] || slices.Contains(u.ext.ComposeOnlyDependsOn, name) {
 					delete(u.svc.DependsOn, name)
 				}
 			}
