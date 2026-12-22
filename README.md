@@ -474,8 +474,9 @@ delete and re-create the Job to run it with the new value, or uninstall and rein
 
 ### Testing with kind
 
-Allow at least 2 GB for normal tests and 8 GB for the Gitea HA sample. WSL2 defaults to half of host RAM.
-To raise the limit, set `memory=8GB` or more under `[wsl2]` in `%UserProfile%\.wslconfig`, run `wsl --shutdown`
+Allow at least 2 GB for normal tests and 4 GB for the Gitea HA sample. In our measurements, that sample peaked at about 2.55 GiB
+for the whole kind node and about 640 MiB in Compose. WSL2 defaults to half of host RAM.
+To raise the limit, set `memory=4GB` or more under `[wsl2]` in `%UserProfile%\.wslconfig`, run `wsl --shutdown`
 in PowerShell after saving your work, then restart WSL and Docker.
 
 1. Install Ubuntu with `wsl --install -d Ubuntu` in PowerShell. Install Docker Desktop with the WSL2 engine,

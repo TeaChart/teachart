@@ -467,8 +467,8 @@ Helm 渲染该 Pod 继承环境变量所用的 Secret 清单，并将清单列�
 
 ### 使用 kind 测试
 
-普通测试至少需要 2 GB 内存，Gitea HA 样本至少需要 8 GB。WSL2 默认使用宿主机一半的内存。
-如需提高上限，在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下设置 `memory=8GB` 或更大值，保存工作后在 PowerShell 中运行
+普通测试至少需要 2 GB 内存，Gitea HA 样本至少需要 4 GB。实测该样本的内存峰值在 kind 中约为 2.55 GiB（整个节点），在 Compose 中约为 640 MiB。WSL2 默认使用宿主机一半的内存。
+如需提高上限，在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下设置 `memory=4GB` 或更大值，保存工作后在 PowerShell 中运行
 `wsl --shutdown`，再重启 WSL 和 Docker。
 
 1. 在 PowerShell 中用 `wsl --install -d Ubuntu` 安装 Ubuntu。安装 Docker Desktop，选用 WSL2 引擎，
