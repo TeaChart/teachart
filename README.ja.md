@@ -302,14 +302,14 @@ teachart lint ./mychart -p demo
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | 警告を表示してスキップ |
-| initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
+| initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
 | image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe (exec) | `healthcheck` |
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
-| ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
-| ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下に書き込み、元のパスにマウント。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
+| ボリュームとしてマウントする ConfigMap | `files/` 配下のディレクトリ全体を元のパスに読み取り専用でマウントし、Kubernetes が作成するシンボリックリンクも再現。`subPath` があれば該当キーのみを Compose の `configs` でマウント。例外は下記を参照 |
+| ボリュームとしてマウントする Secret | デコードして ConfigMap と同じ方法でマウントし、`subPath` があれば Compose の `secrets` を使う。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 単独の PVC には PVC 名を使った名前付きボリュームを作成。StatefulSet の序数 0 は単一レプリカ時の名前 `<claim>`（使用済みなら `<claim>-<set>`）を維持し、後続のレプリカは `<claim>-<set>-<ordinal>` を使用。さらに重複する場合は末尾に `-1`、`-2` などを付ける |
 | `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` は Pod 内で複数回マウントしない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
@@ -325,7 +325,12 @@ Pod に `fsGroup` が設定されている場合は、各 PVC ボリュームの
 コンテナは `group_add` でそのグループに参加します。Docker が権限をイメージ内のディレクトリの権限に戻すのを防ぐため、これらのボリュームは `nocopy` でマウントします。
 Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
 
-Kubernetes は初期化コンテナを再試行しますが、Compose は一度しか実行しません。そのため、`pre-install` Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
+ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` のような相対リンクが含まれます。出力をコピーするときは、`cp -r` や `tar` などでリンクを保持してください。
+開発者モードも管理者権限もない Windows など、ホストでシンボリックリンクを作成できない場合、teachart は警告を表示し、`configs` または `secrets` としてファイルを 1 つずつマウントします。この場合、リンクを必要とするプログラムは動作しない可能性があります。
+ディレクトリ内に別のファイルをマウントする場合も、警告を表示してファイルを 1 つずつマウントします。
+
+失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
+失敗を減らすため、`pre-install` Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
 Job、初期化コンテナを持つワークロード、レプリカ数が 0 のワークロード、`restartPolicy` が `Always` 以外の Pod は待ちません。
 追加する `depends_on` 項目には `service_healthy` と `required: false` を使います。待機先のサービスが unhealthy になるか終了した場合、Compose は警告を表示して続行します。
 一部のサービスだけをインストールする場合も、その初期化コンテナが待つサービスを起動します。
@@ -446,7 +451,7 @@ x-kubernetes:
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。`depends_on` にない名前は無視する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
-| 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内の絶対パスのリスト。そのパス以下にある `configs` と `secrets` のファイルは、同じパスにマウントする単一のボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される |
+| 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
 | `services.<name>.x-kubernetes.container` | `pod` は元の Pod を識別する。Helm に戻す際、teachart は `pod` が同じ常駐 Compose サービスを複数のコンテナを持つ一つのワークロードにまとめ、0 から始まる `index` で元のコンテナ順を復元する |
 | 同じ `container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は最初の通常コンテナを示す。Service の転送先は復元された Pod になる。`pod` がない旧形式のプロジェクトでは、数値で指定した転送先ポートをどのコンテナも宣言していない場合、最初の通常コンテナに対応するサービスを使う |
 | 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` 項目を保存。`env` は同名の項目も含めて宣言順を維持する。`configMapKeyRef` と `secretKeyRef` は解決した値をリテラルとして保存。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |

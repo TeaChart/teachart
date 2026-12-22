@@ -302,14 +302,14 @@ teachart lint ./mychart -p demo
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
 | CronJob | Skipped with a warning |
-| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. The first one also waits for services with a `healthcheck`, see below |
+| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe (exec) | `healthcheck` |
 | Service | Network aliases on the selected workload, see "Port publishing" |
 | Service ports | Published as described in "Port publishing" |
-| ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
-| Secret mounted as volume | Compose `secrets`, decoded under `files/` and mounted at the original path. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
+| ConfigMap mounted as volume | Mounted read-only at the original path as one directory under `files/`, with the symbolic links Kubernetes creates. With `subPath`, only that key is mounted, as a Compose `configs` entry. See below for exceptions |
+| Secret mounted as volume | Decoded and mounted like a ConfigMap, with Compose `secrets` for `subPath`. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
 | `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless mounted more than once in the pod. See scaling limits below |
 | hostPath | Bind mount of the same path |
@@ -326,8 +326,14 @@ and runs `chmod g+rwxs`. It changes only the volume root, never existing files o
 `group_add`. These volumes are mounted with `nocopy` because Docker would otherwise reset the permissions to those of the image directory. All containers in the pod wait for it to succeed.
 The helper carries `x-kubernetes.composeOnly: true`.
 
-Compose runs init containers only once, while Kubernetes retries them. The first init container of each workload except a `pre-install` Job
-therefore waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
+ConfigMap and Secret directories contain relative links such as `app.conf -> ..data/app.conf`. Copy the output with links preserved, for example
+with `cp -r` or `tar`. If the host cannot create symbolic links, as on Windows without Developer Mode or administrator rights, teachart prints a
+warning and mounts each file separately as `configs` or `secrets`. Programs that expect the links may then not work.
+A directory is also mounted file by file, with a warning, if another file is mounted inside it.
+
+A failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
+read the reason with `teachart logs` and clean up with `teachart uninstall`. To avoid failed attempts, the first init container of each workload except
+a `pre-install` Job waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
 workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The added `depends_on` entries use `service_healthy` with
 `required: false`, so if a service becomes unhealthy or exits, Compose prints a warning and continues.
 Installing only selected services also starts the services that their init containers wait for.
@@ -448,7 +454,7 @@ x-kubernetes:
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip and ignores names that are not in `depends_on` |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
-| Same service | `fileDirectories` lists absolute container paths that were whole ConfigMap or Secret volumes. Files from `configs` and `secrets` below such a path return to one volume mounted there, including the symlinks Kubernetes creates |
+| Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
 | Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
 | Same `container` | To preserve `$(VAR)` expressions or downward API references, teachart saves the original `command`, `args` and explicit `env` entries in declaration order, including duplicate names. It stores resolved `configMapKeyRef` and `secretKeyRef` values as literals. Overrides from `x-kubernetes.environment` or Helm values replace only the last definition of each name |

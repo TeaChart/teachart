@@ -302,14 +302,14 @@ teachart lint ./mychart -p demo
 | DaemonSet | 只有 1 个副本的服务，并显示警告 |
 | Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
 | CronJob | 跳过并显示警告 |
-| initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
+| initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
 | image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe (exec) | `healthcheck` |
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |
 | Service 端口 | 按“端口发布”一节的规则发布 |
-| 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
-| 作为卷挂载的 Secret | Compose `secrets`。解码后写入 `files/`，挂载到原路径。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
+| 作为卷挂载的 ConfigMap | 以只读方式将 `files/` 下的整个目录挂载到原路径，并保留 Kubernetes 创建的符号链接。指定 `subPath` 时只通过 Compose `configs` 挂载对应的键。例外情况见下文 |
+| 作为卷挂载的 Secret | 解码后按与 ConfigMap 相同的方式挂载，指定 `subPath` 时使用 Compose `secrets`。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
 | `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在 Pod 中只挂载一次时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
@@ -324,7 +324,12 @@ teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`�
 容器通过 `group_add` 加入该组。这些卷使用 `nocopy` 挂载，否则 Docker 会将权限重置为镜像中对应目录的权限。
 Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
 
-Compose 只运行一次初始化容器，而 Kubernetes 会重试。因此，除 `pre-install` Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
+ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/app.conf`。复制输出目录时需保留链接，例如使用 `cp -r` 或 `tar`。
+如果宿主机无法创建符号链接（例如 Windows 未启用开发者模式且没有管理员权限），teachart 会显示警告，并通过 `configs` 或 `secrets` 逐个挂载文件。此时依赖这些链接的程序可能无法工作。
+如果目录内还挂载了其他文件，该目录也会改为逐个文件挂载，并显示警告。
+
+与 Kubernetes 一样，失败的初始化容器会一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
+为减少失败的尝试，除 `pre-install` Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
 不等待的对象包括 Job、自身带有初始化容器的工作负载、副本数为 0 的工作负载，以及 `restartPolicy` 不是 `Always` 的 Pod。
 添加的 `depends_on` 条目使用 `service_healthy` 和 `required: false`，如果被等待的服务变为不健康或退出，Compose 会显示警告并继续。
 只安装指定服务时，也会启动其初始化容器所等待的服务。
@@ -442,7 +447,7 @@ x-kubernetes:
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过。不在 `depends_on` 中的名称会被忽略 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
-| 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内绝对路径。`configs` 和 `secrets` 中位于该路径下的文件会还原为挂载到该路径的同一个卷，并保留 Kubernetes 创建的符号链接 |
+| 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
 | `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
 | 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
 | 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
