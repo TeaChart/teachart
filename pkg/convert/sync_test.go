@@ -78,6 +78,25 @@ func TestWriteFilesKeepsStaleFiles(t *testing.T) {
 	assert.Equal(t, map[string]string{"new": "/", "new/a": "a", "d": "/", "d/c": "c"}, tree(t, dir))
 }
 
+func TestWriteFilesRemovesDroppedKeys(t *testing.T) {
+	requireSymlinks(t)
+	keys := func(dir string, names ...string) []File {
+		var files []File
+		for _, name := range names {
+			files = append(files, File{dir + "/..data/" + name, []byte(name), 0o644}, File{dir + "/" + name, []byte("..data/" + name), os.ModeSymlink})
+		}
+		return files
+	}
+	dir := t.TempDir()
+	require.NoError(t, WriteFiles(dir, append(append(keys("files/kept", "a", "b"), keys("files/renamed", "a")...), File{"files/single/a", []byte("a"), 0o644})))
+	require.NoError(t, WriteFiles(dir, keys("files/kept", "a")))
+	assert.Equal(t, map[string]string{
+		"files": "/", "files/kept": "/", "files/kept/..data": "/", "files/kept/..data/a": "a", "files/kept/a": "-> ..data/a",
+		"files/renamed": "/", "files/renamed/..data": "/", "files/renamed/..data/a": "a", "files/renamed/a": "-> ..data/a",
+		"files/single": "/", "files/single/a": "a",
+	}, tree(t, dir))
+}
+
 func TestWriteFilesUpdatesInPlace(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
 	require.NoError(t, syncFiles(dir, []File{

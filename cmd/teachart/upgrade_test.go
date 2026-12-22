@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/compose"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
@@ -343,6 +344,7 @@ func TestInstallReleaseHelm(t *testing.T) {
 
 type fakeCompose struct {
 	up       func() error
+	upErr    error
 	services []string
 	oneOff   []string
 	listErr  error
@@ -368,11 +370,20 @@ metadata: {name: "conf-{{ .Values.conf }}"}
 data: {app.conf: "x"}
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata: {name: kept}
+data:
+  app.conf: "x"
+  {{- if eq .Values.conf "old" }}
+  dropped.conf: "x"
+  {{- end }}
+---
+apiVersion: v1
 kind: Pod
 metadata: {name: web}
 spec:
-  containers: [{name: web, image: nginx, volumeMounts: [{name: conf, mountPath: /conf}]}]
-  volumes: [{name: conf, configMap: {name: "conf-{{ .Values.conf }}"}}]
+  containers: [{name: web, image: nginx, volumeMounts: [{name: conf, mountPath: /conf}, {name: kept, mountPath: /kept}]}]
+  volumes: [{name: kept, configMap: {name: kept}}, {name: conf, configMap: {name: "conf-{{ .Values.conf }}"}}]
 `,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(chartDir, name), []byte(content), 0600))
@@ -385,7 +396,7 @@ spec:
 		warning string
 	}{
 		"success":           {pruned: true},
-		"up fails":          {change: func(_ *installOptions, c *fakeCompose) { c.up = func() error { return upErr } }, err: upErr},
+		"up fails":          {change: func(_ *installOptions, c *fakeCompose) { c.upErr = upErr }, err: upErr},
 		"service selection": {change: func(o *installOptions, _ *fakeCompose) { o.services = []string{"web"} }},
 		"no recreate":       {change: func(o *installOptions, _ *fakeCompose) { o.noRecreate = true }},
 		"no start":          {change: func(o *installOptions, _ *fakeCompose) { o.noStart = true }},
@@ -398,6 +409,8 @@ spec:
 			g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "generated"}
 			files := filepath.Join(g.GetTempDir(), "files")
 			client := &fakeCompose{services: []string{"web"}}
+			linked := convert.SymlinksSupported(g.ProjectDir)
+			ups := 0
 			deploy := func(conf string, change func(*installOptions, *fakeCompose)) (string, error) {
 				opts := newInstallOptions(g)
 				opts.Dir = chartDir
@@ -413,8 +426,22 @@ spec:
 				_, err = prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
 				require.NoError(t, err)
 				client.up = func() error {
+					ups++
+					if linked {
+						want := []string{"..data", "app.conf"}
+						if conf == "old" {
+							want = append(want, "dropped.conf")
+						}
+						entries, err := os.ReadDir(filepath.Join(files, "configmap-kept"))
+						require.NoError(t, err)
+						var names []string
+						for _, entry := range entries {
+							names = append(names, entry.Name())
+						}
+						assert.Equal(t, want, names, "a container must not read a removed key")
+					}
 					assert.DirExists(t, filepath.Join(files, "configmap-conf-old"), "up replaces containers that still use it")
-					return nil
+					return client.upErr
 				}
 				if change != nil {
 					change(opts, client)
@@ -431,6 +458,7 @@ spec:
 			require.NoError(t, err)
 
 			stderr, err := deploy("new", tc.change)
+			assert.Equal(t, 2, ups)
 			require.ErrorIs(t, err, tc.err)
 			assert.Contains(t, stderr, tc.warning)
 			assert.Equal(t, tc.warning == "", stderr == "")
@@ -445,7 +473,7 @@ spec:
 			assert.Equal(t, tc.err != nil, bytes.Equal(before, after), "the record describes the last successful release")
 
 			if !tc.pruned {
-				client.services, client.oneOff, client.listErr = []string{"web"}, nil, nil
+				client.services, client.oneOff, client.listErr, client.upErr = []string{"web"}, nil, nil, nil
 				_, err = deploy("new", nil)
 				require.NoError(t, err)
 				assert.NoDirExists(t, filepath.Join(files, "configmap-conf-old"))

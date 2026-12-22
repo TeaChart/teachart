@@ -166,7 +166,8 @@ func escapeDollars(node *yaml.Node) {
 }
 
 // Write writes compose.yaml and the auxiliary files into dir, creating it if needed. Secret files
-// get mode 0600 where the platform supports it. Files of an earlier result stay until Prune.
+// get mode 0600 where the platform supports it. Directories and single
+// files that only an earlier result mounts stay until Prune.
 func (r *Result) Write(dir string) error {
 	content, err := r.MarshalYAML()
 	if err != nil {

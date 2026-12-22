@@ -15,6 +15,7 @@ import (
 )
 
 // WriteFiles writes files into dir in place, so running containers keep the directories they mounted.
+// Stale entries of the mounted directories in files are removed, as Kubernetes does for dropped keys.
 // Everything else stays in dir until PruneFiles is called.
 func WriteFiles(dir string, files []File) error {
 	want, err := outputLayout(files)
@@ -50,7 +51,24 @@ func WriteFiles(dir string, files []File) error {
 			}
 		}
 	}
+	for _, mounted := range mountedDirectories(files) {
+		if err := removeStale(root, mounted, want, nil); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// mountedDirectories returns the directories that containers mount whole, which are those with links.
+func mountedDirectories(files []File) []string {
+	var dirs []string
+	for _, file := range files {
+		if dir := path.Dir(file.Path); dir != "." && file.Mode.Type() == os.ModeSymlink {
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs)
 }
 
 // PruneFiles removes everything from dir except files and the top-level names in keep.
@@ -88,7 +106,6 @@ func outputLayout(files []File) (map[string]os.FileMode, error) {
 		}
 		want[file.Path] = file.Mode
 	}
-	var mounted []string
 	for _, file := range files {
 		for dir := path.Dir(file.Path); dir != "."; dir = path.Dir(dir) {
 			mode, exists := want[dir]
@@ -97,12 +114,10 @@ func outputLayout(files []File) (map[string]os.FileMode, error) {
 			}
 			want[dir] = mode | os.ModeDir
 		}
-		if file.Mode.Type() == os.ModeSymlink {
-			mounted = append(mounted, path.Dir(file.Path)+"/")
-		}
 	}
+	mounted := mountedDirectories(files)
 	for name, mode := range want {
-		if mode.IsDir() && slices.ContainsFunc(mounted, func(dir string) bool { return strings.HasPrefix(name+"/", dir) }) {
+		if mode.IsDir() && slices.ContainsFunc(mounted, func(dir string) bool { return strings.HasPrefix(name+"/", dir+"/") }) {
 			want[name] = os.ModeDir | 0o755
 		}
 	}
