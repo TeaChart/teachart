@@ -330,6 +330,7 @@ ConfigMap and Secret directories contain relative links such as `app.conf -> ..d
 with `cp -r` or `tar`. If the host cannot create symbolic links, as on Windows without Developer Mode or administrator rights, teachart prints a
 warning and mounts each file separately as `configs` or `secrets`. Programs that expect the links may then not work.
 A directory is also mounted file by file, with a warning, if another file is mounted inside it.
+After `install`, `upgrade` or `convert --force`, running containers see changed files in these directories as in Kubernetes, but programs that read their configuration only at start-up, and files mounted one by one, still need a container restart.
 
 A failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
 read the reason with `teachart logs` and clean up with `teachart uninstall`. To avoid failed attempts, the first init container of each workload except
