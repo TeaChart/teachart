@@ -103,8 +103,8 @@ containers:
   image: nginx
   volumeMounts:
   - {name: cache, mountPath: /cache}
-  - {name: cache, mountPath: /readonly, readOnly: true}
-volumes: [{name: cache, emptyDir: {medium: Memory, sizeLimit: 32Mi}}]`))
+  - {name: ro, mountPath: /readonly, readOnly: true}
+volumes: [{name: cache, emptyDir: {medium: Memory, sizeLimit: 32Mi}}, {name: ro, emptyDir: {medium: Memory, sizeLimit: 32Mi}}]`))
 	assert.Empty(t, r.Warnings)
 	p := reloadCompose(t, r)
 	require.Len(t, p.Services, 1)

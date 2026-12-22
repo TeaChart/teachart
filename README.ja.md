@@ -311,7 +311,7 @@ teachart lint ./mychart -p demo
 | ボリュームとしてマウントする ConfigMap | Compose の `configs`。キーごとに `files/` 配下にファイルを書き込み、元のパスにマウント（`subPath` があれば該当キーのみ） |
 | ボリュームとしてマウントする Secret | Compose の `secrets`。デコードして `files/` 配下に書き込み、元のパスにマウント。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 単独の PVC には PVC 名を使った名前付きボリュームを作成。StatefulSet の序数 0 は単一レプリカ時の名前 `<claim>`（使用済みなら `<claim>-<set>`）を維持し、後続のレプリカは `<claim>-<set>-<ordinal>` を使用。さらに重複する場合は末尾に `-1`、`-2` などを付ける |
-| `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` はコンテナ間で共有しない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
+| `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` は Pod 内で複数回マウントしない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
@@ -532,7 +532,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `runAsUser` のない `runAsGroup` | グループをスキップ |
 | レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
 | 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
-| PVC ボリュームの `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
+| 単独の PVC ボリュームの `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
+| `volumeClaimTemplates` ボリュームの `subPath` | `subPath` を無視してボリューム全体をマウントし、警告を表示。同じクレームの異なる `subPath` は同じファイルを共有する |
 | `emptyDir` 全体と `subPath` の両方をマウントする場合、または `a` と `a/b` のように `subPath` が入れ子の場合 | 別々のボリュームではファイルを共有できないため、`subPath` のマウントをスキップ。`emptyDir` の `subPathExpr` もスキップ |
 | 複数レプリカの Deployment のコンテナが共有する `emptyDir` | 通知。Compose ではレプリカ内だけで共有できないため、各サービスが個別のマウントを使用 |
 | 複数レプリカの Deployment で非 root コンテナが使う `emptyDir` | 通知。Compose はレプリカごとの匿名ボリュームの書き込み権限を調整しない |

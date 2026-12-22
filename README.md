@@ -311,7 +311,7 @@ teachart lint ./mychart -p demo
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
 | Secret mounted as volume | Compose `secrets`, decoded under `files/` and mounted at the original path. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
-| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
+| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless mounted more than once in the pod. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
@@ -536,7 +536,8 @@ for each affected image from the sample tables.
 | `runAsGroup` without `runAsUser` | Skip the group |
 | Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
-| `subPath` on a PVC volume, or no matching ConfigMap/Secret key | Skip the mount |
+| `subPath` on a standalone PVC volume, or no matching ConfigMap/Secret key | Skip the mount |
+| `subPath` on a `volumeClaimTemplates` volume | Ignore the `subPath` and mount the whole volume, with a warning. Different `subPath` values of one claim then share the same files |
 | `emptyDir` mounted both whole and by `subPath`, or with nested `subPath` values such as `a` and `a/b` | Skip the `subPath` mounts because separate volumes could not share their files. `subPathExpr` on an `emptyDir` is also skipped |
 | `emptyDir` shared by containers of a replicated Deployment | Notice. Each service uses a private mount because Compose cannot share it only within each replica |
 | Non-root access to an `emptyDir` of a replicated Deployment | Notice. Compose does not adjust write permissions on per-replica anonymous volumes |

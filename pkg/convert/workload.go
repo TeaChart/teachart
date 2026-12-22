@@ -211,10 +211,11 @@ func (c *converter) convertWorkload(w *workload) error {
 	w.nonRoot = needsVolumePermissions(w.pod)
 	w.splitVolumes = splitEmptyDirs(w.pod)
 	mounts := w.countVolumeMounts()
+	c.warnClaimSubPaths(w)
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}
 		for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
-			if !w.split && mounts[volumeKey{name: claim.Name}].mounts == 0 {
+			if !w.split && mounts[volumeKey{name: claim.Name}] == 0 {
 				continue
 			}
 			name := c.claimTemplateVolume(w, claim.Name)
@@ -283,7 +284,7 @@ func intPtr(v int) *int {
 	return &v
 }
 
-func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKey]volumeUsage) (*types.ServiceConfig, error) {
+func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKey]int) (*types.ServiceConfig, error) {
 	ctr := n.container
 	if _, err := reference.ParseNormalizedNamed(ctr.Image); err != nil {
 		return nil, fmt.Errorf("service %s: invalid image %q: %w", n.name, ctr.Image, err)

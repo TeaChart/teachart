@@ -162,31 +162,58 @@ func splitEmptyDirs(pod corev1.PodSpec) map[string]bool {
 	return split
 }
 
-type volumeUsage struct {
-	mounts, containers int
-}
-
-func (w *workload) countVolumeMounts() map[volumeKey]volumeUsage {
-	counts := map[volumeKey]volumeUsage{}
+func (w *workload) countVolumeMounts() map[volumeKey]int {
+	counts := map[volumeKey]int{}
 	for _, containers := range [][]corev1.Container{w.pod.InitContainers, w.pod.Containers} {
 		for _, ctr := range containers {
-			seen := map[volumeKey]bool{}
 			for _, mount := range ctr.VolumeMounts {
-				key := w.volumeKey(mount)
-				usage := counts[key]
-				usage.mounts++
-				if !seen[key] {
-					usage.containers++
-					seen[key] = true
-				}
-				counts[key] = usage
+				counts[w.volumeKey(mount)]++
 			}
 		}
 	}
 	return counts
 }
 
-func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[volumeKey]volumeUsage) error {
+// warnClaimSubPaths reports subPaths of volume claim templates once per StatefulSet. Mounting them
+// separately would hide data that existing installations keep at the root of the volume.
+func (c *converter) warnClaimSubPaths(w *workload) {
+	if w.stateful == nil || w.ordinal > 0 {
+		return
+	}
+	for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
+		paths := map[string]bool{}
+		for _, ctr := range slices.Concat(w.pod.InitContainers, w.pod.Containers) {
+			for _, mount := range ctr.VolumeMounts {
+				if mount.Name != claim.Name {
+					continue
+				}
+				subPath := cleanSubPath(mount.SubPath)
+				if mount.SubPathExpr != "" {
+					subPath = mount.SubPathExpr
+				}
+				paths[subPath] = true
+			}
+		}
+		names := sortedKeys(paths)
+		whole := paths[""]
+		if whole {
+			names = names[1:]
+		}
+		if len(names) == 0 {
+			continue
+		}
+		effect := "the whole volume is mounted instead"
+		switch {
+		case len(names) > 1:
+			effect += ", so these paths share the same files"
+		case whole:
+			effect += ", so this path shares the same files with the other mounts of the claim"
+		}
+		c.warn(WarningSkip, "skipped subPath %s of volume claim template %s in StatefulSet %s: %s", strings.Join(names, ", "), claim.Name, w.stateful.Name, effect)
+	}
+}
+
+func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr corev1.Container, mounts map[volumeKey]int) error {
 	podVolumes := map[string]corev1.Volume{}
 	for _, volume := range w.pod.Volumes {
 		podVolumes[volume.Name] = volume
@@ -324,7 +351,7 @@ func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *work
 	}
 }
 
-func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, usage volumeUsage) {
+func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, mounts int) {
 	if mount.SubPathExpr != "" {
 		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPathExpr on an emptyDir is not supported", mount.Name, svc.Name)
 		return
@@ -336,11 +363,14 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 	key := w.volumeKey(mount)
 	memory := volume.EmptyDir.Medium == corev1.StorageMediumMemory
 	scaled := w.replicas != nil && *w.replicas > 1
-	if scaled && usage.containers > 1 {
-		c.warn(WarningNotice, "emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", key, w.kind, w.name, svc.Name)
+	if scaled && mounts > 1 {
+		private := Warning{WarningNotice, fmt.Sprintf("emptyDir %s of replicated %s %s: service %s uses a private mount because Compose cannot share it only within each replica", key, w.kind, w.name, svc.Name)}
+		if !slices.Contains(c.warnings, private) {
+			c.warnings = append(c.warnings, private)
+		}
 	}
 	switch {
-	case memory && (usage.containers == 1 || scaled):
+	case memory && (mounts == 1 || scaled):
 		tmpfs := &types.ServiceVolumeTmpfs{Mode: 0o1777}
 		if limit := volume.EmptyDir.SizeLimit; limit != nil {
 			tmpfs.Size = types.UnitBytes(limit.Value())
@@ -351,7 +381,7 @@ func (c *converter) mountEmptyDir(svc *types.ServiceConfig, w *workload, volume 
 			ReadOnly: mount.ReadOnly,
 			Tmpfs:    tmpfs,
 		})
-	case !scaled && (usage.mounts > 1 || w.nonRoot):
+	case !scaled && (mounts > 1 || w.nonRoot):
 		name, ok := w.sharedVolumes[key]
 		if !ok {
 			owner := w.podID + "/emptyDir/" + volume.Name

@@ -119,6 +119,64 @@ volumes:
 	assert.Empty(t, result.Project.Volumes)
 }
 
+func TestConvertMemoryEmptyDirMountedTwiceInOneContainer(t *testing.T) {
+	for name, tc := range map[string]struct{ first, second, source string }{
+		"whole":   {"", "", "web-cache"},
+		"subPath": {", subPath: tmp", ", subPath: tmp/", "web-cache-tmp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := `containers:
+- name: web
+  image: nginx
+  volumeMounts: [{name: cache, mountPath: /a` + tc.first + `}, {name: cache, mountPath: /b` + tc.second + `}]
+volumes: [{name: cache, emptyDir: {medium: Memory}}]`
+			mounts := convertManifest(t, deployment("web", pod)).Project.Services["web"].Volumes
+			require.Len(t, mounts, 2)
+			for _, mount := range mounts {
+				assert.Equal(t, "volume", mount.Type)
+				assert.Equal(t, tc.source, mount.Source)
+			}
+			scaled := convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "replicas: 2", pod))
+			assert.Equal(t, "tmpfs", scaled.Project.Services["web"].Volumes[0].Type)
+			require.Len(t, scaled.Warnings, 1)
+			assert.Contains(t, scaled.Warnings[0].Message, "service web uses a private mount because Compose cannot share it")
+		})
+	}
+}
+
+func TestConvertClaimTemplateSubPath(t *testing.T) {
+	const skipped = " in StatefulSet db: the whole volume is mounted instead"
+	for name, tc := range map[string]struct{ mounts, warning string }{
+		"none": {"[{name: data, mountPath: /data}]", ""},
+		"one":  {"[{name: data, mountPath: /data, subPath: pg}]", "skipped subPath pg of volume claim template data" + skipped},
+		"same": {"[{name: data, mountPath: /data, subPath: pg}, {name: data, mountPath: /alias, subPath: pg/}]", "skipped subPath pg of volume claim template data" + skipped},
+		"different": {
+			"[{name: data, mountPath: /conf, subPath: conf}, {name: data, mountPath: /data, subPath: pg}]",
+			"skipped subPath conf, pg of volume claim template data" + skipped + ", so these paths share the same files",
+		},
+		"whole and subPath": {
+			"[{name: data, mountPath: /all}, {name: data, mountPath: /data, subPath: pg}]",
+			"skipped subPath pg of volume claim template data" + skipped + ", so this path shares the same files with the other mounts of the claim",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
+				"containers: [{name: db, image: postgres, volumeMounts: "+tc.mounts+"}]"))
+			for service, source := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
+				for _, mount := range r.Project.Services[service].Volumes {
+					assert.Equal(t, source, mount.Source)
+					assert.Empty(t, mount.Volume.Subpath)
+				}
+			}
+			if tc.warning == "" {
+				assert.Empty(t, r.Warnings)
+				return
+			}
+			assert.Equal(t, []Warning{{WarningSkip, tc.warning}}, r.Warnings)
+		})
+	}
+}
+
 func countWarnings(result *Result, kind WarningKind, message string) int {
 	count := 0
 	for _, w := range result.Warnings {

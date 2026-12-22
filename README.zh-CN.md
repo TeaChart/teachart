@@ -311,7 +311,7 @@ teachart lint ./mychart -p demo
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
 | 作为卷挂载的 Secret | Compose `secrets`。解码后写入 `files/`，挂载到原路径。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
-| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
+| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在 Pod 中只挂载一次时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
@@ -527,7 +527,8 @@ make test-e2e-kind
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
 | 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
-| PVC 卷使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
+| 独立的 PVC 卷使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
+| `volumeClaimTemplates` 卷使用 `subPath` | 忽略 `subPath`，挂载整个卷并显示警告。同一声明的不同 `subPath` 会共享相同的文件 |
 | 同一 `emptyDir` 既整体挂载又使用 `subPath`，或 `subPath` 相互嵌套（如 `a` 和 `a/b`） | 跳过 `subPath` 挂载，因为拆分为独立的卷后无法共享文件。`emptyDir` 的 `subPathExpr` 也会跳过 |
 | 多副本 Deployment 的容器共享 `emptyDir` | 提示。Compose 无法只在单个副本内共享，因此每个服务使用独立的挂载 |
 | 多副本 Deployment 的非 root 容器访问 `emptyDir` | 提示。Compose 不会调整各副本匿名卷的写权限 |
