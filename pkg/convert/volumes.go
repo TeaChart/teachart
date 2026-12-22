@@ -218,6 +218,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 	for _, volume := range w.pod.Volumes {
 		podVolumes[volume.Name] = volume
 	}
+	linked := c.linkedDirectories(podVolumes, ctr.VolumeMounts)
 
 	for _, mount := range ctr.VolumeMounts {
 		if name, found := w.claimVolumes[mount.Name]; found {
@@ -232,11 +233,11 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 		switch {
 		case volume.ConfigMap != nil:
-			if err := c.mountConfigMap(svc, volume, mount); err != nil {
+			if err := c.mountConfigMap(svc, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.Secret != nil:
-			if err := c.mountSecret(svc, volume, mount); err != nil {
+			if err := c.mountSecret(svc, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.PersistentVolumeClaim != nil:
@@ -425,21 +426,31 @@ func newFileEntry(key, path string, mode *int32, fallback os.FileMode) fileEntry
 	return entry
 }
 
-func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
+func configMapData(cm corev1.ConfigMap) map[string][]byte {
+	content := map[string][]byte{}
+	for key, value := range cm.Data {
+		content[key] = []byte(value)
+	}
+	maps.Copy(content, cm.BinaryData)
+	return content
+}
+
+func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.ConfigMap
 	cm, ok := c.configMaps[source.Name]
 	if !ok {
 		c.warnMissingVolumeSource(svc, "ConfigMap", source.Name, source.Optional)
 		return nil
 	}
-	content := map[string][]byte{}
-	for key, value := range cm.Data {
-		content[key] = []byte(value)
-	}
-	for key, value := range cm.BinaryData {
-		content[key] = value
-	}
+	content := configMapData(cm)
 	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.DefaultMode, configFileMode, source.Optional)
+	if isFileDirectory(volume, mount) && len(entries) > 0 {
+		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
+			c.mountDirectory(svc, "configmap-"+source.Name, configFileMode, entries, content, mount, points)
+			return nil
+		}
+		c.warnSplitDirectory(svc, mount)
+	}
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
 		dir := fileDir("configmap-"+source.Name, entry.mode, configFileMode)
@@ -454,7 +465,7 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 	return nil
 }
 
-func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount) error {
+func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.Secret
 	secret, ok := c.secrets[source.SecretName]
 	if !ok {
@@ -463,6 +474,13 @@ func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, 
 	}
 	content := secretData(secret)
 	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.DefaultMode, secretFileMode, source.Optional)
+	if isFileDirectory(volume, mount) && len(entries) > 0 {
+		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
+			c.mountDirectory(svc, "secret-"+source.SecretName, secretFileMode, entries, content, mount, points)
+			return nil
+		}
+		c.warnSplitDirectory(svc, mount)
+	}
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
 		dir := fileDir("secret-"+source.SecretName, entry.mode, secretFileMode)
@@ -550,6 +568,10 @@ func (c *converter) registerFile(dir, key string, content []byte, mode os.FileMo
 		mode |= 0o100
 	}
 	relative := path.Join(filesDirName, dir, key)
+	if c.files[relative].Mode.Type() == os.ModeSymlink {
+		// A directory mount of the same source already links this path to the same content.
+		return "./" + relative
+	}
 	c.files[relative] = File{Path: relative, Content: content, Mode: mode}
 	return "./" + relative
 }

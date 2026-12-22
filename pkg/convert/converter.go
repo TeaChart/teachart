@@ -85,6 +85,8 @@ type converter struct {
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
+
+	warnedSymlinks bool
 }
 
 func newConverter(opts Options) *converter {

@@ -367,7 +367,7 @@ services:
 func TestConvertVolumes(t *testing.T) {
 	runConvertCases(t, []convertCase{
 		{
-			name: "ConfigMap volume mounts one config per key",
+			name: "ConfigMap volume mounts one directory",
 			manifest: joinDocs(settingsConfigMap, deployment("web", `
 containers:
 - name: web
@@ -379,14 +379,8 @@ volumes:
 			want: `
 services:
   web:
-    configs:
-    - {source: configmap-settings-LEVEL, target: /etc/app/LEVEL}
-    - {source: configmap-settings-app.conf, target: /etc/app/app.conf}
-    - {source: configmap-settings-other.conf, target: /etc/app/other.conf}
-configs:
-  configmap-settings-LEVEL: {file: ./files/configmap-settings/LEVEL}
-  configmap-settings-app.conf: {file: ./files/configmap-settings/app.conf}
-  configmap-settings-other.conf: {file: ./files/configmap-settings/other.conf}
+    volumes:
+    - {type: bind, source: ./files/configmap-settings, target: /etc/app, read_only: true, bind: {}}
 `,
 		},
 		{
@@ -424,14 +418,12 @@ volumes:
 			want: `
 services:
   web:
-    configs:
-    - {source: configmap-settings-app.conf, target: /etc/app/renamed.conf}
-configs:
-  configmap-settings-app.conf: {file: ./files/configmap-settings/app.conf}
+    volumes:
+    - {type: bind, source: ./files/configmap-settings-1c547a96, target: /etc/app, read_only: true, bind: {}}
 `,
 		},
 		{
-			name: "Secret volume mounts decoded secrets",
+			name: "Secret volume mounts one directory",
 			manifest: joinDocs(credentialsSecret, deployment("web", `
 containers:
 - name: web
@@ -443,12 +435,8 @@ volumes:
 			want: `
 services:
   web:
-    secrets:
-    - {source: secret-creds-password, target: /run/secrets/app/password}
-    - {source: secret-creds-token, target: /run/secrets/app/token}
-secrets:
-  secret-creds-password: {file: ./files/secret-creds/password}
-  secret-creds-token: {file: ./files/secret-creds/token}
+    volumes:
+    - {type: bind, source: ./files/secret-creds, target: /run/secrets/app, read_only: true, bind: {}}
 `,
 		},
 		{
@@ -617,7 +605,7 @@ volumes:
 - {name: conf, configMap: {name: settings}}
 - {name: sec, secret: {secretName: creds}}
 `))
-	result, err := Convert([]Input{{Name: "a.yaml", Content: manifest}}, Options{ProjectName: "demo"})
+	result, err := Convert([]Input{{Name: "a.yaml", Content: manifest}}, Options{ProjectName: "demo", NoSymlinks: true})
 	require.NoError(t, err)
 
 	dir := filepath.Join(t.TempDir(), "out")

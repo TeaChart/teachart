@@ -150,26 +150,26 @@ func (p *podVolumes) nextName() string {
 }
 
 type mountedFile struct {
-	data []byte
-	mode *types.FileMode
+	data   []byte
+	mode   *types.FileMode
+	secret bool
 }
 
-func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFile, dir, secret bool) error {
-	name := p.nextName()
-	kind, field, ref := "ConfigMap", "configMap", "name"
+// fileObject writes a ConfigMap or Secret with the given files and returns the items that restore their paths.
+func (b *builder) fileObject(p *podVolumes, name string, files map[string]mountedFile, dir, secret bool) ([]object, error) {
+	kind := "ConfigMap"
 	if secret {
-		kind, field, ref = "Secret", "secret", "secretName"
+		kind = "Secret"
 	}
 	data, binary := object{}, object{}
 	obj := object{"apiVersion": "v1", "kind": kind, "metadata": object{"name": name}, "data": data}
 	var items []object
-	modes := map[types.FileMode]bool{}
 	total := 0
 	for i, file := range slices.Sorted(maps.Keys(files)) {
 		content, mode := files[file].data, files[file].mode
 		total += len(content)
 		if total > maxFile {
-			return fmt.Errorf("%s exceeds 1 MiB at %s", kind, file)
+			return nil, fmt.Errorf("%s exceeds 1 MiB at %s", kind, file)
 		}
 		key := fmt.Sprintf("file-%d", i)
 		if secret {
@@ -182,10 +182,6 @@ func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFil
 		target := file
 		if !dir {
 			target = key
-			mount["subPath"] = key
-		}
-		if mode != nil {
-			modes[*mode] = true
 		}
 		items = append(items, object{"key": key, "path": target, "mode": fileMode(file, mode)})
 	}
@@ -194,16 +190,110 @@ func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFil
 	}
 	b.registerResource("v1", kind, name, p.owner.file())
 	b.Files[p.owner.file()] += "---\n" + b.yaml(obj)
-	mount["name"] = name
-	mount["readOnly"] = true
-	projection := object{ref: name, "items": items}
-	if len(modes) == 1 {
-		for mode := range modes {
-			projection["defaultMode"] = int(mode)
+	return items, nil
+}
+
+// files mounts one file by subPath, or a directory as one volume. Files from ConfigMaps and Secrets
+// in the same directory need a projected volume, because kubelet cannot mount files into a read-only one.
+func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFile, dir bool) error {
+	name := p.nextName()
+	configs, secrets := map[string]mountedFile{}, map[string]mountedFile{}
+	modes := map[types.FileMode]bool{}
+	for file, content := range files {
+		if content.secret {
+			secrets[file] = content
+		} else {
+			configs[file] = content
+		}
+		if content.mode != nil {
+			modes[*content.mode] = true
 		}
 	}
-	p.list = append(p.list, object{"name": name, field: projection})
+	volume := object{}
+	var sources []object
+	if len(configs) > 0 || len(secrets) == 0 {
+		items, err := b.fileObject(p, name, configs, dir, false)
+		if err != nil {
+			return err
+		}
+		volume["configMap"] = object{"name": name, "items": items}
+		sources = append(sources, object{"configMap": volume["configMap"]})
+	}
+	if len(secrets) > 0 {
+		items, err := b.fileObject(p, name, secrets, dir, true)
+		if err != nil {
+			return err
+		}
+		volume["secret"] = object{"secretName": name, "items": items}
+		sources = append(sources, object{"secret": object{"name": name, "items": items}})
+	}
+	if len(sources) > 1 {
+		volume = object{"projected": object{"sources": sources}}
+	}
+	if len(modes) == 1 {
+		for mode := range modes {
+			for _, source := range volume {
+				source.(object)["defaultMode"] = int(mode)
+			}
+		}
+	}
+	if !dir {
+		mount["subPath"] = "file-0"
+	}
+	mount["name"] = name
+	mount["readOnly"] = true
+	volume["name"] = name
+	p.list = append(p.list, volume)
 	return nil
+}
+
+// readDirectory reads a mounted directory as a container sees it: links are followed, and the
+// ..data directory behind them is not listed itself.
+func readDirectory(root string) (map[string][]byte, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	var walk func(dir, rel string) error
+	walk = func(dir, rel string) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if rel == "" && strings.HasPrefix(entry.Name(), "..") {
+				continue
+			}
+			name := filepath.Join(dir, entry.Name())
+			target, err := filepath.EvalSymlinks(name)
+			if err != nil {
+				return err
+			}
+			if !inside(real, target) || inside(target, dir) {
+				return fmt.Errorf("%s: symbolic link must point to a file or directory below %s", name, root)
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				return err
+			}
+			file := path.Join(rel, entry.Name())
+			if info.IsDir() {
+				if err := walk(target, file); err != nil {
+					return err
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("%s: expected a regular file", name)
+			}
+			if files[file], err = readFile(target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return files, walk(real, "")
 }
 
 func (b *builder) bind(p *podVolumes, mount object, file string) error {
@@ -226,7 +316,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 			if err != nil {
 				return err
 			}
-			return b.files(p, mount, files, true, false)
+			return b.files(p, mount, files, true)
 		}
 	} else if !inside(b.project.WorkingDir, file) {
 		name := p.nextName()
@@ -245,7 +335,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 		if err != nil {
 			return err
 		}
-		return b.files(p, mount, map[string]mountedFile{path.Base(mount["mountPath"].(string)): {data: data}}, false, false)
+		return b.files(p, mount, map[string]mountedFile{path.Base(mount["mountPath"].(string)): {data: data}}, false)
 	}
 	if info != nil {
 		entries, err := os.ReadDir(file)
@@ -274,18 +364,37 @@ func fileTarget(source, target string, secret bool) string {
 	return "/" + target
 }
 
-// fileDirectory returns the innermost original ConfigMap or Secret directory that contains target.
-func (u *unit) fileDirectory(target string) string {
-	best := ""
-	for _, dir := range u.ext.FileDirectories {
-		dir = path.Clean(dir)
-		if len(dir) > len(best) && strings.HasPrefix(target, strings.TrimSuffix(dir, "/")+"/") {
-			best = dir
+// fileDirectory returns the innermost original ConfigMap or Secret directory that contains target
+// and the path of target in it.
+func (u *unit) fileDirectory(target string) (dir, file string) {
+	for _, candidate := range u.ext.FileDirectories {
+		clean := path.Clean(candidate.Path)
+		rel, ok := strings.CutPrefix(target, strings.TrimSuffix(clean, "/")+"/")
+		if ok && len(clean) > len(dir) {
+			dir, file = clean, rel
 		}
 	}
-	return best
+	return dir, file
 }
 
+func (u *unit) listedDirectory(target string) *xkube.FileDirectory {
+	i := slices.IndexFunc(u.ext.FileDirectories, func(dir xkube.FileDirectory) bool { return path.Clean(dir.Path) == path.Clean(target) })
+	if i < 0 {
+		return nil
+	}
+	return &u.ext.FileDirectories[i]
+}
+
+func directoryMode(dir xkube.FileDirectory, file string) *types.FileMode {
+	mode := int(core.ConfigMapVolumeSourceDefaultMode)
+	if dir.DefaultMode != nil {
+		mode = *dir.DefaultMode
+	}
+	if own, ok := dir.Modes[file]; ok {
+		mode = own
+	}
+	return new(types.FileMode(mode))
+}
 func (p *podVolumes) emptyDir(source string) string {
 	if name := p.emptyDirs[source]; name != "" {
 		return name
@@ -315,10 +424,33 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 		}
 		return ok
 	}
+	directories := map[string]map[string]mountedFile{}
+	addFile := func(target string, file mountedFile) error {
+		dir, name := u.fileDirectory(target)
+		if dir == "" {
+			mount := object{"mountPath": target}
+			mounts = append(mounts, mount)
+			return b.files(p, mount, map[string]mountedFile{target: file}, false)
+		}
+		if directories[dir] == nil {
+			directories[dir] = map[string]mountedFile{}
+		}
+		directories[dir][name] = file
+		return nil
+	}
 	for _, v := range u.svc.Volumes {
 		target := slash(v.Target)
 		if skip(target) {
 			continue
+		}
+		if v.Type == "bind" {
+			handled, err := b.bindDirectoryFiles(u, target, b.source(v.Source), directories, addFile)
+			if err != nil {
+				return nil, err
+			}
+			if handled {
+				continue
+			}
 		}
 		mount := object{"mountPath": target, "readOnly": v.ReadOnly}
 		switch v.Type {
@@ -355,12 +487,7 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 		}
 		mounts = append(mounts, mount)
 	}
-	type directory struct {
-		files  map[string]mountedFile
-		secret bool
-	}
-	directories := map[string]directory{}
-	addFile := func(ref types.FileReferenceConfig, cfg types.FileObjectConfig, secret bool) error {
+	addReference := func(ref types.FileReferenceConfig, cfg types.FileObjectConfig, secret bool) error {
 		target := fileTarget(ref.Source, ref.Target, secret)
 		if skip(target) {
 			return nil
@@ -376,48 +503,30 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			b.warn(convert.WarningSkip, "%s: skipped external or environment file %s", u.key, ref.Source)
 			return nil
 		}
-		file := mountedFile{data: data, mode: ref.Mode}
+		file := mountedFile{data: data, mode: ref.Mode, secret: secret}
 		if file.mode == nil && u.fromHelm() {
 			file.mode = new(types.FileMode(core.ConfigMapVolumeSourceDefaultMode))
 		}
-		if dir := u.fileDirectory(target); dir != "" {
-			group, ok := directories[dir]
-			if !ok {
-				group = directory{files: map[string]mountedFile{}, secret: secret}
-				directories[dir] = group
-			}
-			if group.secret == secret {
-				group.files[strings.TrimPrefix(target[len(dir):], "/")] = file
-				return nil
-			}
-		}
-		mount := object{"mountPath": target}
-		if err := b.files(p, mount, map[string]mountedFile{target: file}, false, secret); err != nil {
-			return err
-		}
-		mounts = append(mounts, mount)
-		return nil
+		return addFile(target, file)
 	}
 	for _, ref := range u.svc.Configs {
-		if err := addFile(types.FileReferenceConfig(ref), types.FileObjectConfig(b.project.Configs[ref.Source]), false); err != nil {
+		if err := addReference(types.FileReferenceConfig(ref), types.FileObjectConfig(b.project.Configs[ref.Source]), false); err != nil {
 			return nil, err
 		}
 	}
 	for _, ref := range u.svc.Secrets {
-		if err := addFile(types.FileReferenceConfig(ref), types.FileObjectConfig(b.project.Secrets[ref.Source]), true); err != nil {
+		if err := addReference(types.FileReferenceConfig(ref), types.FileObjectConfig(b.project.Secrets[ref.Source]), true); err != nil {
+			return nil, err
+		}
+	}
+	for _, target := range slices.Sorted(maps.Keys(u.ext.Files)) {
+		if err := addFile(slash(target), mountedFile{data: []byte(u.ext.Files[target])}); err != nil {
 			return nil, err
 		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(directories)) {
 		mount := object{"mountPath": dir}
-		if err := b.files(p, mount, directories[dir].files, true, directories[dir].secret); err != nil {
-			return nil, err
-		}
-		mounts = append(mounts, mount)
-	}
-	for _, target := range slices.Sorted(maps.Keys(u.ext.Files)) {
-		mount := object{"mountPath": slash(target)}
-		if err := b.files(p, mount, map[string]mountedFile{target: {data: []byte(u.ext.Files[target])}}, false, false); err != nil {
+		if err := b.files(p, mount, directories[dir], true); err != nil {
 			return nil, err
 		}
 		mounts = append(mounts, mount)
@@ -428,4 +537,38 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 		}
 	}
 	return mounts, nil
+}
+
+// bindDirectoryFiles collects bind mounts that belong to an original ConfigMap or Secret directory:
+// the directory itself or files added below it. It reports whether the mount needs no volume of its own.
+func (b *builder) bindDirectoryFiles(u *unit, target, source string, directories map[string]map[string]mountedFile, addFile func(string, mountedFile) error) (bool, error) {
+	local := inside(b.project.WorkingDir, source) || inside(b.renderDir, source)
+	if listed := u.listedDirectory(target); listed != nil && local {
+		contents, err := readDirectory(source)
+		if err != nil {
+			return false, fmt.Errorf("services.%s: read %s mounted at %s: %w", u.key, slash(source), target, err)
+		}
+		files := map[string]mountedFile{}
+		for name, data := range contents {
+			files[name] = mountedFile{data: data, mode: directoryMode(*listed, name), secret: listed.Secret}
+		}
+		// Files mounted over the directory replace its own files.
+		maps.Copy(files, directories[path.Clean(target)])
+		directories[path.Clean(target)] = files
+		return true, nil
+	}
+	dir, _ := u.fileDirectory(target)
+	info, err := os.Stat(source)
+	if dir == "" || err != nil || info.IsDir() {
+		return false, nil
+	}
+	if !local {
+		b.warn(convert.WarningSkip, "%s: skipped bind mount %s, Kubernetes cannot mount a host file inside the ConfigMap or Secret directory %s", u.key, target, dir)
+		return true, nil
+	}
+	data, err := readFile(source)
+	if err != nil {
+		return false, err
+	}
+	return true, addFile(target, mountedFile{data: data})
 }

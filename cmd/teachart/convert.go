@@ -67,12 +67,6 @@ directories. Values flags apply when rendering charts.`,
 }
 
 func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) error {
-	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
-	if err != nil {
-		return err
-	}
-	printWarnings(cmd.ErrOrStderr(), result)
-
 	output := opts.output
 	if output == "" {
 		output = opts.GetProjectName() + "-compose"
@@ -81,6 +75,13 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	if err != nil {
 		return err
 	}
+	opts.helm.outputDir = outputDir
+	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if err != nil {
+		return err
+	}
+	printWarnings(cmd.ErrOrStderr(), result)
+
 	if err := prepareOutputDir(outputDir, chart.path, opts.force); err != nil {
 		return err
 	}

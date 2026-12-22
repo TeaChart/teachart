@@ -16,7 +16,17 @@ func podManifest(name, podSpec string) string {
 
 func convertManifest(t *testing.T, manifest string) *Result {
 	t.Helper()
-	result, err := Convert([]Input{{Name: "chart/templates/all.yaml", Content: manifest}}, Options{ProjectName: "demo"})
+	return convertWith(t, manifest, Options{ProjectName: "demo"})
+}
+
+func convertWithoutSymlinks(t *testing.T, manifest string) *Result {
+	t.Helper()
+	return convertWith(t, manifest, Options{ProjectName: "demo", NoSymlinks: true})
+}
+
+func convertWith(t *testing.T, manifest string, opts Options) *Result {
+	t.Helper()
+	result, err := Convert([]Input{{Name: "chart/templates/all.yaml", Content: manifest}}, opts)
 	require.NoError(t, err)
 	return result
 }
@@ -223,7 +233,7 @@ volumes:
     items: [{key: ykey, path: ykey}]
 `),
 	)
-	result := convertManifest(t, manifest)
+	result := convertWithoutSymlinks(t, manifest)
 	modes := map[string]os.FileMode{}
 	for _, file := range result.Files {
 		modes[file.Path] = file.Mode
@@ -283,7 +293,7 @@ volumes:
     items: [{key: key, path: key, mode: 0444}]
 `),
 	)
-	result := convertManifest(t, manifest)
+	result := convertWithoutSymlinks(t, manifest)
 	modes := map[string]os.FileMode{}
 	for _, file := range result.Files {
 		modes[file.Path] = file.Mode

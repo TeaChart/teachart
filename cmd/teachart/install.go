@@ -342,6 +342,7 @@ func prepareTeaChart(chart *resolvedChart, opts *installOptions, projectOptions 
 }
 
 func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions, projectOptions *compose_cmd.ProjectOptions) (string, error) {
+	opts.helm.outputDir = opts.GetTempDir()
 	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 	if err != nil {
 		return "", err

@@ -119,6 +119,10 @@ func (b *builder) checkReference(u *unit, kind, path string, entry object) {
 			}
 		case "volumes.bind", "volumes.volume":
 			nested, _ := entry[key].(object)
+			target, _ := entry["target"].(string)
+			if u.listedDirectory(slash(target)) != nil {
+				delete(nested, "create_host_path")
+			}
 			source, _ := entry["source"].(string)
 			if ctx := u.ext.PodSecurityContext; b.volumes[source].EmptyDir || ctx != nil && ctx.FSGroup != nil {
 				// Kubernetes never copies image contents into these volumes.

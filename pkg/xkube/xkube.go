@@ -63,6 +63,14 @@ type PodSecurityContext struct {
 	SupplementalGroups  []int64 `json:"supplementalGroups,omitempty"`
 }
 
+// FileDirectory describes a container directory that was a whole ConfigMap or Secret volume.
+type FileDirectory struct {
+	Path        string         `json:"path"`
+	Secret      bool           `json:"secret,omitempty"`
+	DefaultMode *int           `json:"defaultMode,omitempty"`
+	Modes       map[string]int `json:"modes,omitempty"`
+}
+
 type Workload struct {
 	ComposeOnly          bool                `json:"composeOnly,omitempty"`
 	ComposeOnlyDependsOn []string            `json:"composeOnlyDependsOn,omitempty"`
@@ -72,7 +80,7 @@ type Workload struct {
 	Environment          map[string]string   `json:"environment,omitempty"`
 	ExcludeVolumes       []string            `json:"excludeVolumes,omitempty"`
 	Files                map[string]string   `json:"files,omitempty"`
-	FileDirectories      []string            `json:"fileDirectories,omitempty"`
+	FileDirectories      []FileDirectory     `json:"fileDirectories,omitempty"`
 	Ports                []Port              `json:"ports,omitempty"`
 	StatefulSet          *StatefulSet        `json:"statefulSet,omitempty"`
 	LivenessProbe        *corev1.Probe       `json:"livenessProbe,omitempty"`
@@ -239,6 +247,8 @@ func validatePorts(path string, ports []Port) error {
 	return nil
 }
 
+func validMode(mode int) bool { return mode >= 0 && mode <= 0o777 }
+
 func validProtocol(p string) bool { return p == "" || p == "TCP" || p == "UDP" || p == "SCTP" }
 
 func DecodeProject(ext map[string]any) (Project, error) {
@@ -311,8 +321,17 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		}
 	}
 	for i, dir := range w.FileDirectories {
-		if !strings.HasPrefix(dir, "/") {
-			return w, fmt.Errorf("%s.fileDirectories[%d]: expected absolute path", path, i)
+		field := fmt.Sprintf("%s.fileDirectories[%d]", path, i)
+		if !strings.HasPrefix(dir.Path, "/") {
+			return w, fmt.Errorf("%s.path: expected absolute path", field)
+		}
+		if mode := dir.DefaultMode; mode != nil && !validMode(*mode) {
+			return w, fmt.Errorf("%s.defaultMode: expected file mode", field)
+		}
+		for file, mode := range dir.Modes {
+			if !validMode(mode) {
+				return w, fmt.Errorf("%s.modes.%s: expected file mode", field, file)
+			}
 		}
 	}
 	if s := w.PodSecurityContext; s != nil {

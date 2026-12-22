@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -36,6 +38,8 @@ type Options struct {
 	PublishAll bool
 	// PreviousVolumeOwners maps Compose volume names to owner keys from the previous release.
 	PreviousVolumeOwners map[string]string
+	// NoSymlinks mounts ConfigMap and Secret directories file by file, without the links kubelet creates.
+	NoSymlinks bool
 }
 
 type WarningKind int
@@ -54,7 +58,8 @@ type Warning struct {
 
 type File struct {
 	// Path is relative to the output directory and uses forward slashes.
-	Path    string
+	Path string
+	// Content is the link target if Mode has os.ModeSymlink set.
 	Content []byte
 	Mode    os.FileMode
 }
@@ -181,7 +186,43 @@ func (r *Result) Write(dir string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := writeFile(target, file.Content, file.Mode); err != nil {
+		if err := file.write(target); err != nil {
+			return err
+		}
+	}
+	return r.openDirectories(dir)
+}
+
+func (f File) write(target string) error {
+	switch f.Mode.Type() {
+	case os.ModeDir:
+		return os.MkdirAll(target, f.Mode.Perm())
+	case os.ModeSymlink:
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return os.Symlink(filepath.FromSlash(string(f.Content)), target)
+	default:
+		return writeFile(target, f.Content, f.Mode)
+	}
+}
+
+// openDirectories lets container users enter mounted directories despite a restrictive umask.
+func (r *Result) openDirectories(root string) error {
+	mounted := map[string]bool{}
+	for _, file := range r.Files {
+		if file.Mode.Type() == os.ModeSymlink {
+			mounted[path.Dir(file.Path)] = true
+		}
+	}
+	for dir := range mounted {
+		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir)), func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return err
+			}
+			return os.Chmod(name, 0o755)
+		})
+		if err != nil {
 			return err
 		}
 	}

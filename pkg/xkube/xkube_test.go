@@ -182,11 +182,18 @@ func TestPodSecurityContext(t *testing.T) {
 }
 
 func TestFileDirectories(t *testing.T) {
-	w, err := DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{"/etc/app"}}})
+	decode := func(dir any) (Workload, error) {
+		return DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{dir}}})
+	}
+	w, err := decode(map[string]any{"path": "/etc/app", "secret": true, "defaultMode": 0o400, "modes": map[string]any{"bin/run.sh": 0o555}})
 	require.NoError(t, err)
-	require.Equal(t, []string{"/etc/app"}, w.FileDirectories)
-	for _, value := range []any{"etc/app", "", 1, nil} {
-		_, err := DecodeService("web", map[string]any{Key: map[string]any{"fileDirectories": []any{value}}})
-		require.ErrorContains(t, err, "services.web.x-kubernetes.fileDirectories[0]")
+	mode := 0o400
+	require.Equal(t, []FileDirectory{{Path: "/etc/app", Secret: true, DefaultMode: &mode, Modes: map[string]int{"bin/run.sh": 0o555}}}, w.FileDirectories)
+	for _, value := range []any{
+		"/etc/app", nil, map[string]any{}, map[string]any{"path": "etc/app"}, map[string]any{"path": "/a", "kind": "Secret"},
+		map[string]any{"path": "/a", "defaultMode": 0o1000}, map[string]any{"path": "/a", "modes": map[string]any{"x": -1}},
+	} {
+		_, err := decode(value)
+		require.ErrorContains(t, err, "services.web.x-kubernetes.fileDirectories")
 	}
 }

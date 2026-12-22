@@ -213,20 +213,45 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	return types.Extensions{kubeKey: ext}
 }
 
-// fileDirectories lists the mount paths of whole ConfigMap and Secret volumes. Compose mounts
-// their files one by one, but some images rely on the symlinks that kubelet creates in the directory.
-func (w *workload) fileDirectories(ctr corev1.Container) []string {
-	sources := map[string]bool{}
+// fileDirectories describes whole ConfigMap and Secret mounts, whose kind and modes Compose cannot express.
+func (w *workload) fileDirectories(ctr corev1.Container) []any {
+	volumes := map[string]corev1.Volume{}
 	for _, volume := range w.pod.Volumes {
-		sources[volume.Name] = volume.ConfigMap != nil || volume.Secret != nil
+		volumes[volume.Name] = volume
 	}
-	var dirs []string
-	for _, mount := range ctr.VolumeMounts {
-		if sources[mount.Name] && mount.SubPath == "" && mount.SubPathExpr == "" {
-			dirs = append(dirs, path.Clean(mount.MountPath))
+	mounts := slices.Clone(ctr.VolumeMounts)
+	slices.SortStableFunc(mounts, func(a, b corev1.VolumeMount) int {
+		return strings.Compare(path.Clean(a.MountPath), path.Clean(b.MountPath))
+	})
+	var dirs []any
+	for _, mount := range mounts {
+		volume := volumes[mount.Name]
+		if !isFileDirectory(volume, mount) {
+			continue
 		}
+		dir := map[string]any{"path": path.Clean(mount.MountPath)}
+		var items []corev1.KeyToPath
+		var mode *int32
+		if source := volume.Secret; source != nil {
+			dir["secret"] = true
+			items, mode = source.Items, source.DefaultMode
+		} else {
+			items, mode = volume.ConfigMap.Items, volume.ConfigMap.DefaultMode
+		}
+		if mode != nil {
+			dir["defaultMode"] = int(*mode)
+		}
+		modes := map[string]any{}
+		for _, item := range items {
+			if item.Mode != nil {
+				modes[path.Clean(item.Path)] = int(*item.Mode)
+			}
+		}
+		if len(modes) > 0 {
+			dir["modes"] = modes
+		}
+		dirs = append(dirs, dir)
 	}
-	slices.Sort(dirs)
 	return dirs
 }
 
