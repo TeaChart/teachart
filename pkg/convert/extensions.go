@@ -100,6 +100,9 @@ func serviceMetadata(svc corev1.Service, matched []*workload) map[string]any {
 	if svc.Spec.ClusterIP == headlessClusterIP {
 		m["headless"] = true
 	}
+	if svc.Spec.PublishNotReadyAddresses {
+		m["publishNotReadyAddresses"] = true
+	}
 	return m
 }
 

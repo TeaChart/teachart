@@ -940,3 +940,23 @@ spec:
 		"/etc/app/extra": {"app.conf": 0644},
 	}, files)
 }
+
+func TestRoundTripPublishNotReadyAddresses(t *testing.T) {
+	manifest := func(publish bool) string {
+		return fmt.Sprintf(`apiVersion: v1
+kind: Service
+metadata: {name: peers}
+spec: {clusterIP: None, publishNotReadyAddresses: %t, selector: {app: cache}, ports: [{port: 6379}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: cache, labels: {app: cache}}
+spec: {containers: [{name: cache, image: valkey}]}
+`, publish)
+	}
+	for _, publish := range []bool{false, true} {
+		r, err := Convert(produce(t, manifest(publish)), "")
+		require.NoError(t, err)
+		require.Equal(t, publish, decode[core.Service](t, render(t, r), "Service/peers").Spec.PublishNotReadyAddresses)
+	}
+}

@@ -23,11 +23,12 @@ type Project struct {
 }
 
 type Service struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type,omitempty"`
-	Headless bool     `json:"headless,omitempty"`
-	Selector []string `json:"selector"`
-	Ports    []Port   `json:"ports"`
+	Name                     string   `json:"name"`
+	Type                     string   `json:"type,omitempty"`
+	Headless                 bool     `json:"headless,omitempty"`
+	Selector                 []string `json:"selector"`
+	PublishNotReadyAddresses bool     `json:"publishNotReadyAddresses,omitempty"`
+	Ports                    []Port   `json:"ports"`
 }
 
 type Port struct {
