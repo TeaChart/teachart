@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/options"
 )
 
@@ -132,6 +135,53 @@ func TestConvertForceThroughOutputLink(t *testing.T) {
 	_, _, err = runTeachart(t, args...)
 	require.ErrorContains(t, err, "refusing to remove")
 	assert.FileExists(t, filepath.Join(chart, "Chart.yaml"))
+}
+
+func TestConvertForceThroughJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("directory junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	real, junction := filepath.Join(root, "real"), filepath.Join(root, "junction")
+	require.NoError(t, os.MkdirAll(filepath.Join(real, "sub"), 0o755))
+	outside := filepath.Join(root, "outside")
+	require.NoError(t, os.Mkdir(outside, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "private"), nil, 0o600))
+	for link, target := range map[string]string{junction: real, filepath.Join(real, "old"): outside, filepath.Join(real, "files"): outside} {
+		out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	require.ErrorContains(t, convert.WriteFiles(junction, nil), "expected a directory", "the release directory must not be a junction")
+
+	for _, output := range []string{junction, filepath.Join(junction, "sub")} {
+		stale := filepath.Join(output, "stale")
+		require.NoError(t, os.WriteFile(stale, nil, 0o600))
+		_, _, err := runTeachart(t, "convert", helmChartDir, "-p", "demo", "-o", output, "--force")
+		require.NoError(t, err)
+		assert.NoFileExists(t, stale)
+		assert.FileExists(t, filepath.Join(output, "compose.yaml"))
+		if output == junction {
+			require.NoError(t, os.Mkdir(filepath.Join(real, "sub"), 0o755))
+		}
+	}
+	assert.FileExists(t, filepath.Join(real, "compose.yaml"))
+	assert.NoDirExists(t, filepath.Join(real, "old"))
+	assert.FileExists(t, filepath.Join(outside, "private"))
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+
+	require.NoError(t, os.Mkdir(filepath.Join(real, "work"), 0o755))
+	for output, workingDir := range map[string]string{junction: filepath.Join(real, "work"), real: filepath.Join(junction, "work")} {
+		t.Run(filepath.Base(output), func(t *testing.T) {
+			chart, err := filepath.Abs(helmChartDir)
+			require.NoError(t, err)
+			t.Chdir(workingDir)
+			_, _, err = runTeachart(t, "convert", chart, "-p", "demo", "-o", output, "--force")
+			require.ErrorContains(t, err, "refusing to remove")
+		})
+	}
+	assert.DirExists(t, filepath.Join(real, "work"))
 }
 
 func TestConvertStrictFailsAndWritesNothing(t *testing.T) {

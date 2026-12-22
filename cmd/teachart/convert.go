@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -97,7 +98,7 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	return err
 }
 
-// checkOutputDir returns the directory to write to, with symbolic links resolved.
+// checkOutputDir returns the directory to write to, with symbolic links and junctions resolved.
 func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	info, err := os.Stat(outputDir)
 	if os.IsNotExist(err) {
@@ -109,7 +110,7 @@ func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("output path %s exists and is not a directory", outputDir)
 	}
-	target, err := filepath.EvalSymlinks(outputDir)
+	target, err := resolvePath(outputDir)
 	if err != nil {
 		return "", err
 	}
@@ -132,6 +133,51 @@ func checkOutputDir(outputDir, chartPath string, force bool) (string, error) {
 	return target, nil
 }
 
+// resolvePath also resolves Windows directory junctions, which filepath.EvalSymlinks does not follow.
+func resolvePath(name string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return filepath.EvalSymlinks(name)
+	}
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return "", err
+	}
+	for range 255 {
+		link, target := firstLink(name)
+		if link == "" {
+			if resolved, err := filepath.EvalSymlinks(name); err == nil {
+				return resolved, nil
+			}
+			return name, nil
+		}
+		switch {
+		case filepath.IsAbs(target):
+		case os.IsPathSeparator(target[0]):
+			target = filepath.VolumeName(link) + target
+		default:
+			target = filepath.Join(filepath.Dir(link), target)
+		}
+		name = filepath.Join(target, name[len(link):])
+	}
+	return "", fmt.Errorf("too many links in %s", name)
+}
+
+func firstLink(name string) (link, target string) {
+	for i := len(filepath.VolumeName(name)) + 1; i <= len(name); i++ {
+		if i < len(name) && !os.IsPathSeparator(name[i]) {
+			continue
+		}
+		info, err := os.Lstat(name[:i])
+		if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			continue
+		}
+		if target, err := os.Readlink(name[:i]); err == nil && target != "" {
+			return name[:i], target
+		}
+	}
+	return "", ""
+}
+
 func refuseToRemove(outputDir, chartPath string) error {
 	workingDir, err := os.Getwd()
 	if err != nil {
@@ -139,7 +185,7 @@ func refuseToRemove(outputDir, chartPath string) error {
 	}
 	protectedPaths := []string{workingDir, chartPath}
 	for _, protected := range protectedPaths[:2] {
-		if resolved, err := filepath.EvalSymlinks(protected); err == nil {
+		if resolved, err := resolvePath(protected); err == nil {
 			protectedPaths = append(protectedPaths, resolved)
 		}
 	}
