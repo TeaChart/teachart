@@ -283,6 +283,83 @@ func TestPackageDestination(t *testing.T) {
 	})
 }
 
+func TestPackageRejectsUnloadableArchive(t *testing.T) {
+	const metadata = "name: demo\nversion: 0.1.0\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"file name", map[string]string{"Chart.yaml": metadata, "..data": "x"}, "illegally references parent directory"},
+		{"chart name", map[string]string{"Chart.yaml": "name: Chart.yaml\nversion: 0.1.0\n"}, "chart yaml not in base directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			destination := t.TempDir()
+			_, err := Package(newChartDir(t, tc.files), destination)
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, dirNames(t, destination))
+		})
+	}
+
+	t.Run("keeps existing package", func(t *testing.T) {
+		dir := newChartDir(t, map[string]string{"Chart.yaml": metadata})
+		destination := t.TempDir()
+		path, err := Package(dir, destination)
+		require.NoError(t, err)
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		writeFiles(t, dir, map[string]string{"..data": "x"})
+		_, err = Package(dir, destination)
+		require.Error(t, err)
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+		require.Equal(t, []string{filepath.Base(path)}, dirNames(t, destination))
+	})
+}
+
+func TestPackageRejectsBackslashInFileName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("backslash is a path separator on Windows")
+	}
+	dir := newChartDir(t, map[string]string{
+		"Chart.yaml":    "name: demo\nversion: 0.1.0\n",
+		`files/a\b.txt`: "x",
+	})
+	destination := filepath.Join(t.TempDir(), "out")
+	_, err := Package(dir, destination)
+	require.ErrorContains(t, err, `file name "files/a\\b.txt" in chart "demo" is invalid`)
+	require.NoDirExists(t, destination)
+}
+
+func TestPackageDependencyDepth(t *testing.T) {
+	nested := func(levels int) string {
+		files := map[string]string{"Chart.yaml": "name: demo\nversion: 0.1.0\n"}
+		for level := 1; level <= levels; level++ {
+			files[strings.Repeat("charts/sub/", level)+"Chart.yaml"] = "name: sub\nversion: 1.0.0\n"
+		}
+		return newChartDir(t, files)
+	}
+
+	parent := newChartDir(t, map[string]string{"Chart.yaml": "name: parent\nversion: 1.0.0\n"})
+	_, err := Package(nested(9), filepath.Join(parent, "charts"))
+	require.NoError(t, err)
+	ch, err := (Dependencies{}).LoadTeaChart(parent)
+	require.NoError(t, err)
+	levels := 0
+	for len(ch.Dependencies()) > 0 {
+		ch = ch.Dependencies()[0]
+		levels++
+	}
+	require.Equal(t, 10, levels)
+
+	destination := filepath.Join(t.TempDir(), "out")
+	_, err = Package(nested(10), destination)
+	require.ErrorContains(t, err, "nested deeper than 10 levels")
+	require.NoDirExists(t, destination)
+}
+
 func TestPackageRepositoryDependency(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("HELM_REPOSITORY_CACHE", cache)

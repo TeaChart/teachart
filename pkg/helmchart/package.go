@@ -67,16 +67,20 @@ func checkPackage(ch *chart.Chart) error {
 			return fmt.Errorf("%q is a standard Helm chart, use `helm package` instead", ch.Name())
 		}
 	}
-	return checkPackageDependencies(ch)
+	// A package used as a dependency is already one level below its parent.
+	return checkPackageDependencies(ch, 1)
 }
 
-func checkPackageDependencies(ch *chart.Chart) error {
+func checkPackageDependencies(ch *chart.Chart, depth int) error {
+	if depth > maxDependencyDepth {
+		return fmt.Errorf("chart %q has dependencies nested deeper than %d levels", ch.Name(), maxDependencyDepth)
+	}
 	present := map[string]bool{}
 	for _, sub := range ch.Dependencies() {
 		present[sub.Name()] = true
 		err := checkTeaChart(sub)
 		if err == nil {
-			err = checkPackageDependencies(sub)
+			err = checkPackageDependencies(sub, depth+1)
 		}
 		if err != nil {
 			return fmt.Errorf("cannot package dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
@@ -113,6 +117,10 @@ func writePackage(target string, ch *chart.Chart) (err error) {
 		return err
 	}
 	if err := file.Close(); err != nil {
+		return err
+	}
+	// Helm's archive loader rejects some file and chart names that LoadDir accepts.
+	if _, err := loader.LoadFile(file.Name()); err != nil {
 		return err
 	}
 	// CreateTemp makes the file private, but a web server must be able to read the package.
