@@ -38,7 +38,7 @@ func TestInstallAndUninstall(t *testing.T) {
 	tests := [][]string{
 		{"repo", "add", "test", "https://github.com/TeaChart/gitea"},
 		{"--project-directory", projectDir, "install", "test"},
-		{"--project-directory", projectDir, "uninstall"},
+		{"--project-directory", projectDir, "uninstall", "--volumes"},
 		{"repo", "remove", "test"},
 	}
 
