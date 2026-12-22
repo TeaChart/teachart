@@ -311,15 +311,17 @@ teachart lint ./mychart -p demo
 | 作为卷挂载的 ConfigMap | Compose `configs`。每个键写入 `files/` 下的一个文件，挂载到原路径（指定 `subPath` 时只挂载对应的键） |
 | 作为卷挂载的 Secret | Compose `secrets`。解码后写入 `files/`，挂载到原路径。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
-| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
+| `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在容器间不共享时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
 | Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
 
-对于挂载了 `emptyDir` 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
+对于挂载了 `emptyDir`，或设置了 `fsGroup` 并挂载 PVC 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
 teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
-容器设置覆盖 Pod 默认值。显式指定 UID 为 0 时以该值为准，仅设置 `fsGroup` 不会触发该服务。
-该服务使用 `alpine:3.25.0` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个卷执行一次 `chmod 0777`，模拟 Kubernetes 的目录权限。
+容器设置覆盖 Pod 默认值。显式指定 UID 为 0 时以该值为准，仅设置 `fsGroup` 不会触发该服务。teachart 无法得知仅在镜像中指定的用户。
+该服务使用 `alpine:3.25.0` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个 `emptyDir` 卷执行 `chmod 0777`，模拟 Kubernetes 的目录权限。
+如果 Pod 设置了 `fsGroup`，该服务还会将每个 PVC 卷的所属组设为该组，并执行 `chmod g+rwxs`。它只修改卷的根目录，不修改已有文件和 `hostPath`。
+容器通过 `group_add` 加入该组。这些卷使用 `nocopy` 挂载，否则 Docker 会将权限重置为镜像中对应目录的权限。
 Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
 
 未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
@@ -401,7 +403,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | 绑定挂载项目内文件或 TeaChart 渲染目录中的文件、目录 | 只读 ConfigMap，挂载到原目标路径，每个文件一个键 |
 | 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
 | 项目外的绑定挂载，如 `/etc/localtime` | 节点上的只读 `hostPath`，并显示提示。跳过 Docker 套接字挂载 |
-| `configs`（`file` 或 `content`）、`secrets`（`file`） | ConfigMap 或 Secret，挂载到 `target`，分别默认为 `/<name>` 或 `/run/secrets/<name>`。优先使用显式 `mode`，否则 `.sh` 为 `0755`，其他文件为 `0444` |
+| `configs`（`file` 或 `content`）、`secrets`（`file`） | ConfigMap 或 Secret，挂载到 `target`，分别默认为 `/<name>` 或 `/run/secrets/<name>`。优先使用显式 `mode`，否则 `.sh` 为 `0755`，其他文件为 `0444`。由 Helm 转换而来的服务改用 Kubernetes 默认值 `0644` |
 
 #### `x-kubernetes`
 
@@ -432,12 +434,14 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
+| 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
+| 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内绝对路径。`configs` 和 `secrets` 中位于该路径下的文件会还原为挂载到该路径的同一个卷，并保留 Kubernetes 创建的符号链接 |
 | `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
 | 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
 | 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
 | 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
-| 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None` |
+| 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None`。`publishNotReadyAddresses: true` 为未就绪的 Pod 保留 DNS 记录 |
 | 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
@@ -516,7 +520,11 @@ make test-e2e-kind
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
 | 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
-| PVC 卷或 `emptyDir` 使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
+| PVC 卷使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
+| 同一 `emptyDir` 既整体挂载又使用 `subPath`，或 `subPath` 相互嵌套（如 `a` 和 `a/b`） | 跳过 `subPath` 挂载，因为拆分为独立的卷后无法共享文件。`emptyDir` 的 `subPathExpr` 也会跳过 |
+| 多副本 Deployment 的容器共享 `emptyDir` | 提示。Compose 无法只在单个副本内共享，因此每个服务使用独立的挂载 |
+| 多副本 Deployment 的非 root 容器访问 `emptyDir` | 提示。Compose 不会调整各副本匿名卷的写权限 |
+| `fsGroup` | 有容器指定非 root 用户时，应用于 PVC 卷的根目录，见上文的映射说明。否则仅保存在 `x-kubernetes` 中供转回 Helm 时使用 |
 | 共享的 `emptyDir` 使用 `medium: Memory` | 提示并改用命名卷，因为服务之间无法共享 tmpfs。由 Compose 扩展的服务使用独立的 tmpfs 挂载 |
 | Windows | 原样保留 `hostPath`，能否使用取决于 Docker Desktop。不强制执行 Secret 的 `0600` 权限 |
 
@@ -527,7 +535,8 @@ make test-e2e-kind
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
-| 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy` |
+| 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
+| `group_add` | 逐个跳过未在 `x-kubernetes.podSecurityContext` 中列出的组 |
 | `depends_on.<service>.restart: true` 或 `required: false` | 即使依赖项转为 initContainer，也会逐项跳过这些选项 |
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |

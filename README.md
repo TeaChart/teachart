@@ -311,17 +311,19 @@ teachart lint ./mychart -p demo
 | ConfigMap mounted as volume | compose `configs`, one file per key, written under `files/` and mounted at the original path (with `subPath`, only that key is mounted) |
 | Secret mounted as volume | Compose `secrets`, decoded under `files/` and mounted at the original path. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
-| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
+| `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless shared across containers. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
 | Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
 
-For `emptyDir` volumes that need non-root access, teachart adds a one-shot Compose service. Any regular or init
+For `emptyDir` volumes and `fsGroup` claims that need non-root access, teachart adds a one-shot Compose service. Any regular or init
 container with a nonzero `runAsUser` or `runAsNonRoot: true` qualifies. Container settings override pod defaults.
-An explicit UID of 0 takes precedence, and `fsGroup` alone does not trigger the helper.
+An explicit UID of 0 takes precedence, and `fsGroup` alone does not trigger the helper. teachart cannot see a user set only in the image.
 The helper `<service>-volume-permissions` uses the first regular container's service name, with a numeric suffix
-if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` once per volume at `/teachart-volumes/<n>`
-to emulate Kubernetes permissions. All containers in the pod wait for it to succeed.
+if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` on each `emptyDir` volume at `/teachart-volumes/<n>`
+to emulate Kubernetes permissions. If the pod sets `fsGroup`, the helper also gives that group ownership of each PVC volume
+and runs `chmod g+rwxs`. It changes only the volume root, never existing files or `hostPath`. Containers join the group through
+`group_add`. These volumes are mounted with `nocopy` because Docker would otherwise reset the permissions to those of the image directory. All containers in the pod wait for it to succeed.
 The helper carries `x-kubernetes.composeOnly: true`.
 
 An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
@@ -406,7 +408,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Bind mount of a project file or a TeaChart render file or directory | Read-only ConfigMap at the same target, one key per file |
 | Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
 | Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
-| `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files |
+| `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files. Services converted from Helm use the Kubernetes default `0644` instead |
 
 #### `x-kubernetes`
 
@@ -437,12 +439,14 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
 | Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
+| Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
+| Same service | `fileDirectories` lists absolute container paths that were whole ConfigMap or Secret volumes. Files from `configs` and `secrets` below such a path return to one volume mounted there, including the symlinks Kubernetes creates |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
 | Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
 | Same `container` | To preserve `$(VAR)` expressions or downward API references, teachart saves the original `command`, `args` and explicit `env` entries in declaration order, including duplicate names. It stores resolved `configMapKeyRef` and `secretKeyRef` values as literals. Overrides from `x-kubernetes.environment` or Helm values replace only the last definition of each name |
 | Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
 | Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
-| Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None` |
+| Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None`. `publishNotReadyAddresses: true` keeps DNS records for pods that are not ready |
 | Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
@@ -523,7 +527,11 @@ for each affected image from the sample tables.
 | `runAsGroup` without `runAsUser` | Skip the group |
 | Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
-| `subPath` on a PVC volume or `emptyDir`, or no matching ConfigMap/Secret key | Skip the mount |
+| `subPath` on a PVC volume, or no matching ConfigMap/Secret key | Skip the mount |
+| `emptyDir` mounted both whole and by `subPath`, or with nested `subPath` values such as `a` and `a/b` | Skip the `subPath` mounts because separate volumes could not share their files. `subPathExpr` on an `emptyDir` is also skipped |
+| `emptyDir` shared by containers of a replicated Deployment | Notice. Each service uses a private mount because Compose cannot share it only within each replica |
+| Non-root access to an `emptyDir` of a replicated Deployment | Notice. Compose does not adjust write permissions on per-replica anonymous volumes |
+| `fsGroup` | Applied to the root of PVC volumes when a container sets a non-root user, see "Mapping". Otherwise only kept in `x-kubernetes` for Helm |
 | Shared `emptyDir` with `medium: Memory` | Notice. Use a named volume because services cannot share tmpfs. Services scaled by Compose get private tmpfs mounts |
 | Windows | Keep `hostPath` as supplied. Docker Desktop determines whether it works. Secret mode `0600` is not enforced |
 
@@ -534,7 +542,8 @@ for each affected image from the sample tables.
 | Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
 | Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all` and `--kube-version` with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
-| Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy` |
+| Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |
+| `group_add` | Skip each group that is not listed in `x-kubernetes.podSecurityContext` |
 | `depends_on.<service>.restart: true` or `required: false` | Skip each option even when the dependency becomes an initContainer |
 | `build` | Skip when `image` is present. Missing `image` is an error |
 | Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
