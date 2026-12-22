@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
@@ -231,6 +232,47 @@ spec:
 			values, err := os.ReadFile(filepath.Join(output, "values.yaml"))
 			require.NoError(t, err)
 			assert.Contains(t, string(values), tc.replicas)
+		})
+	}
+}
+
+func TestConvertComposeWarnsOnce(t *testing.T) {
+	const recorded = "    depends_on: {db: {condition: service_healthy, required: false}}\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n"
+	const included = "include: [other.yaml]\n"
+	for name, tc := range map[string]struct {
+		prefix, service string
+		notice          bool
+		err             string
+	}{
+		"complete":       {},
+		"deleted":        {service: recorded, notice: true},
+		"short form":     {service: "    depends_on: [db]\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n", notice: true},
+		"included":       {prefix: included, service: recorded},
+		"mistyped":       {service: "    depends_on: [dv]\n", err: `depends on undefined service "dv"`},
+		"both":           {service: "    depends_on: [db, dv]\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n", err: `depends on undefined service "dv"`},
+		"invalid schema": {service: recorded + "    imagee: x\n", err: "imagee"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := tc.prefix + "services:\n  web:\n    image: nginx\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(body), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("services: {db: {image: postgres}}\n"), 0o600))
+			var logs bytes.Buffer
+			out := logrus.StandardLogger().Out
+			logrus.SetOutput(&logs)
+			t.Cleanup(func() { logrus.SetOutput(out) })
+
+			_, stderr, err := runTeachart(t, "convert", filepath.Join(dir, "compose.yaml"), "-p", "demo", "-o", filepath.Join(dir, "out"))
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
+			if name != "invalid schema" {
+				assert.Equal(t, 1, strings.Count(logs.String(), "external.name is deprecated"), logs.String())
+			}
+			assert.Equal(t, 1, strings.Count(logs.String(), "for boolean is not supported"), logs.String())
+			assert.Equal(t, tc.notice, strings.Contains(stderr, "WARNING: ignored recorded startup order for missing services: db\n"), stderr)
 		})
 	}
 }

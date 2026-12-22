@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,7 +20,6 @@ import (
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/tohelm"
-	"github.com/yp05327/teachart/pkg/xkube"
 	"gopkg.in/yaml.v3"
 )
 
@@ -190,20 +188,10 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 // loadProject also accepts composeOnlyDependsOn entries whose service was deleted, which the loader
 // rejects even if they are optional. It returns the names of those services.
 func loadProject(ctx context.Context, options *cli.ProjectOptions) (*types.Project, []string, error) {
-	project, err := options.LoadProject(ctx)
-	if err == nil {
-		return project, nil, nil
-	}
-	if err := cli.WithConsistency(false)(options); err != nil {
-		return nil, nil, err
-	}
-	unchecked, uncheckedErr := options.LoadProject(ctx)
-	if uncheckedErr != nil {
-		return nil, nil, err
-	}
-	override, missing := resetMissingWaits(unchecked)
-	if len(missing) == 0 {
-		return nil, nil, err
+	override, waits := resetUnknownWaits(options.ConfigPaths)
+	if len(waits) == 0 {
+		project, err := options.LoadProject(ctx)
+		return project, nil, err
 	}
 	file, err := os.CreateTemp("", "teachart-*.yaml")
 	if err != nil {
@@ -215,32 +203,66 @@ func loadProject(ctx context.Context, options *cli.ProjectOptions) (*types.Proje
 		return nil, nil, err
 	}
 	options.ConfigPaths = append(options.ConfigPaths, file.Name())
-	if err := cli.WithConsistency(true)(options); err != nil {
+	project, err := options.LoadProject(ctx)
+	if err != nil {
 		return nil, nil, err
 	}
-	project, err = options.LoadProject(ctx)
-	return project, missing, err
+	services := project.AllServices()
+	missing := slices.DeleteFunc(waits, func(name string) bool {
+		_, included := services[name]
+		return included
+	})
+	return project, missing, nil
 }
 
-func resetMissingWaits(project *types.Project) (override string, missing []string) {
-	services := project.AllServices()
-	var out strings.Builder
-	out.WriteString("services:\n")
-	for _, key := range slices.Sorted(maps.Keys(services)) {
-		service := services[key]
-		ext, _ := service.Extensions[xkube.Key].(map[string]any)
-		recorded, _ := ext["composeOnlyDependsOn"].([]any)
-		var resets strings.Builder
-		for name := range service.DependsOn {
-			if _, exists := services[name]; !exists && slices.Contains(recorded, any(name)) {
-				fmt.Fprintf(&resets, "      %q: !reset null\n", name)
-				missing = append(missing, name)
-			}
+// resetUnknownWaits reads the files without the Compose loader, which would log its warnings twice.
+// The loader reports unreadable files.
+func resetUnknownWaits(paths []string) (override string, waits []string) {
+	type service struct {
+		DependsOn  yaml.Node `yaml:"depends_on"`
+		Kubernetes struct {
+			Recorded []string `yaml:"composeOnlyDependsOn"`
+		} `yaml:"x-kubernetes"`
+	}
+	files := make([]map[string]service, len(paths))
+	known := map[string]bool{}
+	for i, name := range paths {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return "", nil
 		}
-		if resets.Len() > 0 {
-			fmt.Fprintf(&out, "  %q:\n    depends_on:\n%s", key, resets.String())
+		var project struct{ Services map[string]service }
+		if err := yaml.Unmarshal(data, &project); err != nil {
+			return "", nil
+		}
+		files[i] = project.Services
+		for key := range project.Services {
+			known[key] = true
 		}
 	}
-	slices.Sort(missing)
-	return out.String(), slices.Compact(missing)
+	resets := map[string]map[string]*yaml.Node{}
+	for _, services := range files {
+		for key, svc := range services {
+			for _, name := range svc.Kubernetes.Recorded {
+				if known[name] || !slices.ContainsFunc(svc.DependsOn.Content, func(n *yaml.Node) bool { return n.Value == name }) {
+					continue
+				}
+				if resets[key] == nil {
+					resets[key] = map[string]*yaml.Node{}
+				}
+				resets[key][name] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!reset", Value: "null"}
+				waits = append(waits, name)
+			}
+		}
+	}
+	services := map[string]any{}
+	for key, dependsOn := range resets {
+		services[key] = map[string]any{"depends_on": dependsOn}
+	}
+	data, err := yaml.Marshal(map[string]any{"services": services})
+	if err != nil {
+		return "", nil
+	}
+	slices.Sort(waits)
+	return string(data), slices.Compact(waits)
 }
