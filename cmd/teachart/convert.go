@@ -89,6 +89,9 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	if err := result.Write(target); err != nil {
 		return errors.Wrap(err, "Write compose project error")
 	}
+	if err := result.Prune(target); err != nil {
+		return errors.Wrap(err, "Remove stale files error")
+	}
 
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), outputDir)
 	return err

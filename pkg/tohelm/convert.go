@@ -25,12 +25,16 @@ type Result struct {
 	Warnings []convert.Warning
 }
 
+// Write makes dir contain exactly this chart.
 func (r *Result) Write(dir string) error {
 	files := []convert.File{{Path: "templates", Mode: os.ModeDir | 0755}}
 	for _, name := range slices.Sorted(maps.Keys(r.Files)) {
 		files = append(files, convert.File{Path: name, Content: []byte(r.Files[name]), Mode: 0600})
 	}
-	return convert.SyncFiles(dir, files)
+	if err := convert.WriteFiles(dir, files); err != nil {
+		return err
+	}
+	return convert.PruneFiles(dir, files)
 }
 
 type builder struct {

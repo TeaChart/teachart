@@ -165,15 +165,24 @@ func escapeDollars(node *yaml.Node) {
 	}
 }
 
-// Write makes dir contain compose.yaml, the auxiliary files and the top-level names in keep, and
-// removes everything else. Secret files get mode 0600 where the platform supports it.
-func (r *Result) Write(dir string, keep ...string) error {
+// Write writes compose.yaml and the auxiliary files into dir, creating it if needed. Secret files
+// get mode 0600 where the platform supports it. Files of an earlier result stay until Prune.
+func (r *Result) Write(dir string) error {
 	content, err := r.MarshalYAML()
 	if err != nil {
 		return err
 	}
-	compose := File{Path: composeFileName, Content: content, Mode: 0o644}
-	return SyncFiles(dir, append([]File{compose}, r.Files...), keep...)
+	return WriteFiles(dir, r.outputFiles(content))
+}
+
+// Prune removes everything from dir except this result and the top-level names in keep. Containers
+// created from an earlier result may lose mounted files.
+func (r *Result) Prune(dir string, keep ...string) error {
+	return PruneFiles(dir, r.outputFiles(nil), keep...)
+}
+
+func (r *Result) outputFiles(compose []byte) []File {
+	return append([]File{{Path: composeFileName, Content: compose, Mode: 0o644}}, r.Files...)
 }
 
 func validate(content []byte) error {

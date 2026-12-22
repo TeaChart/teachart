@@ -61,9 +61,26 @@ func requireSymlinks(t *testing.T) {
 	}
 }
 
-func TestSyncFilesUpdatesInPlace(t *testing.T) {
+func syncFiles(dir string, files []File, keep ...string) error {
+	if err := WriteFiles(dir, files); err != nil {
+		return err
+	}
+	return PruneFiles(dir, files, keep...)
+}
+
+func TestWriteFilesKeepsStaleFiles(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteFiles(dir, []File{{"old/a", []byte("a"), 0o644}, {"d/b", []byte("b"), 0o644}}))
+	files := []File{{"new/a", []byte("a"), 0o644}, {"d/c", []byte("c"), 0o644}}
+	require.NoError(t, WriteFiles(dir, files))
+	assert.Equal(t, map[string]string{"old": "/", "old/a": "a", "new": "/", "new/a": "a", "d": "/", "d/b": "b", "d/c": "c"}, tree(t, dir))
+	require.NoError(t, PruneFiles(dir, files))
+	assert.Equal(t, map[string]string{"new": "/", "new/a": "a", "d": "/", "d/c": "c"}, tree(t, dir))
+}
+
+func TestWriteFilesUpdatesInPlace(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
-	require.NoError(t, SyncFiles(dir, []File{
+	require.NoError(t, syncFiles(dir, []File{
 		{"d/changed", []byte("old"), 0o400},
 		{"d/same", []byte("same"), 0o600},
 		{"d/mode", []byte("mode"), 0o600},
@@ -76,7 +93,7 @@ func TestSyncFilesUpdatesInPlace(t *testing.T) {
 	defer func() { _ = mounted.Close() }()
 	changed, same := statOpen(t, filepath.Join(dir, "d", "changed")), statOpen(t, filepath.Join(dir, "d", "same"))
 
-	require.NoError(t, SyncFiles(dir, []File{
+	require.NoError(t, syncFiles(dir, []File{
 		{"d/changed", []byte("new"), 0o400},
 		{"d/same", []byte("same"), 0o600},
 		{"d/mode", []byte("mode"), 0o444},
@@ -97,7 +114,7 @@ func TestSyncFilesUpdatesInPlace(t *testing.T) {
 	}
 }
 
-func TestSyncFilesChangesTypes(t *testing.T) {
+func TestWriteFilesChangesTypes(t *testing.T) {
 	layouts := map[string][]File{
 		"file":      {{"d/data", []byte("data"), 0o644}, {"d/x", []byte("file"), 0o644}},
 		"directory": {{"d/data", []byte("data"), 0o644}, {"d/x/y/z", []byte("deep"), 0o644}},
@@ -121,9 +138,9 @@ func TestSyncFilesChangesTypes(t *testing.T) {
 					}
 				}
 				dir := t.TempDir()
-				require.NoError(t, SyncFiles(dir, layouts[from]))
+				require.NoError(t, syncFiles(dir, layouts[from]))
 				before := statOpen(t, filepath.Join(dir, "d"))
-				require.NoError(t, SyncFiles(dir, layouts[to]))
+				require.NoError(t, syncFiles(dir, layouts[to]))
 				assert.Equal(t, want[to], tree(t, dir))
 				assert.True(t, os.SameFile(before, statOpen(t, filepath.Join(dir, "d"))))
 			})
@@ -140,13 +157,14 @@ func TestWriteChangesMountLayout(t *testing.T) {
 	dir := t.TempDir()
 	for _, r := range []*Result{split, linked, split} {
 		require.NoError(t, r.Write(dir))
+		require.NoError(t, r.Prune(dir))
 		clean := t.TempDir()
 		require.NoError(t, r.Write(clean))
 		assert.Equal(t, tree(t, clean), tree(t, dir))
 	}
 }
 
-func TestSyncFilesDoesNotFollowLinks(t *testing.T) {
+func TestWriteFilesDoesNotFollowLinks(t *testing.T) {
 	requireSymlinks(t)
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "a"), []byte("private"), 0o600))
@@ -163,18 +181,18 @@ func TestSyncFilesDoesNotFollowLinks(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
 				require.NoError(t, os.Symlink(target, link))
 			}
-			require.NoError(t, SyncFiles(dir, []File{{"d/a", []byte("new"), 0o644}}))
+			require.NoError(t, syncFiles(dir, []File{{"d/a", []byte("new"), 0o644}}))
 			assert.Equal(t, map[string]string{"d": "/", "d/a": "new"}, tree(t, dir))
 			assert.Equal(t, map[string]string{"a": "private"}, tree(t, outside))
 		})
 	}
 	link := filepath.Join(t.TempDir(), "out")
 	require.NoError(t, os.Symlink(outside, link))
-	require.ErrorContains(t, SyncFiles(link, nil), "expected a directory")
+	require.ErrorContains(t, syncFiles(link, nil), "expected a directory")
 	assert.Equal(t, map[string]string{"a": "private"}, tree(t, outside))
 }
 
-func TestSyncFilesRefusesOutsidePaths(t *testing.T) {
+func TestWriteFilesRefusesOutsidePaths(t *testing.T) {
 	const link = os.ModeSymlink
 	for _, files := range [][]File{
 		{{"../x", nil, 0o644}},
@@ -192,7 +210,7 @@ func TestSyncFilesRefusesOutsidePaths(t *testing.T) {
 		{{"a", []byte("b"), link}, {"a/b", nil, 0o644}},
 	} {
 		parent := t.TempDir()
-		require.ErrorContains(t, SyncFiles(filepath.Join(parent, "out"), files), "refusing to write", "%v", files)
+		require.ErrorContains(t, syncFiles(filepath.Join(parent, "out"), files), "refusing to write", "%v", files)
 		assert.Empty(t, tree(t, parent))
 	}
 	r := convertDirectories(t, Options{}, "", "")
@@ -200,10 +218,10 @@ func TestSyncFilesRefusesOutsidePaths(t *testing.T) {
 	require.ErrorContains(t, r.Write(t.TempDir()), "refusing to write")
 }
 
-func TestSyncFilesRenamesCase(t *testing.T) {
+func TestWriteFilesRenamesCase(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, SyncFiles(dir, []File{{"Dir/File", []byte("x"), 0o644}}))
-	require.NoError(t, SyncFiles(dir, []File{{"dir/file", []byte("x"), 0o644}}))
+	require.NoError(t, syncFiles(dir, []File{{"Dir/File", []byte("x"), 0o644}}))
+	require.NoError(t, syncFiles(dir, []File{{"dir/file", []byte("x"), 0o644}}))
 	data, err := os.ReadFile(filepath.Join(dir, "dir", "file"))
 	require.NoError(t, err)
 	assert.Equal(t, "x", string(data))

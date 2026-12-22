@@ -4,7 +4,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
+	"github.com/yp05327/teachart/pkg/compose"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
@@ -312,7 +315,7 @@ func TestInstallReleaseHelm(t *testing.T) {
 	assert.Contains(t, notes, "installed")
 	assert.Equal(t, "helm-chart", chart.metadata.Name)
 	assert.Equal(t, "0.1.0", chart.metadata.Version)
-	assert.NoFileExists(t, stale)
+	assert.FileExists(t, stale, "containers may still use it until they are replaced")
 	mounted, err := os.Open(filepath.Join(dir, "files"))
 	require.NoError(t, err)
 	defer func() { _ = mounted.Close() }()
@@ -336,6 +339,121 @@ func TestInstallReleaseHelm(t *testing.T) {
 	encoded, err := json.Marshal(r)
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "sample-")
+}
+
+type fakeCompose struct {
+	up       func() error
+	services []string
+	oneOff   []string
+	listErr  error
+}
+
+func (f *fakeCompose) Up(context.Context, compose.UpOptions) error { return f.up() }
+
+func (f *fakeCompose) ContainerServices(_ context.Context, includeOneOff bool) ([]string, error) {
+	if includeOneOff {
+		return slices.Concat(f.services, f.oneOff), f.listErr
+	}
+	return f.services, f.listErr
+}
+
+func TestPruneAfterContainersAreReplaced(t *testing.T) {
+	chartDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(chartDir, "templates"), 0755))
+	for name, content := range map[string]string{
+		"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		"templates/all.yaml": `apiVersion: v1
+kind: ConfigMap
+metadata: {name: "conf-{{ .Values.conf }}"}
+data: {app.conf: "x"}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers: [{name: web, image: nginx, volumeMounts: [{name: conf, mountPath: /conf}]}]
+  volumes: [{name: conf, configMap: {name: "conf-{{ .Values.conf }}"}}]
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(chartDir, name), []byte(content), 0600))
+	}
+	upErr := errors.New("no such image")
+	for name, tc := range map[string]struct {
+		change  func(*installOptions, *fakeCompose)
+		err     error
+		pruned  bool
+		warning string
+	}{
+		"success":           {pruned: true},
+		"up fails":          {change: func(_ *installOptions, c *fakeCompose) { c.up = func() error { return upErr } }, err: upErr},
+		"service selection": {change: func(o *installOptions, _ *fakeCompose) { o.services = []string{"web"} }},
+		"no recreate":       {change: func(o *installOptions, _ *fakeCompose) { o.noRecreate = true }},
+		"no start":          {change: func(o *installOptions, _ *fakeCompose) { o.noStart = true }},
+		"orphan":            {change: func(_ *installOptions, c *fakeCompose) { c.services = []string{"web", "removed"} }},
+		"one-off":           {change: func(_ *installOptions, c *fakeCompose) { c.oneOff = []string{"web"} }},
+		"prune fails": {change: func(_ *installOptions, c *fakeCompose) { c.listErr = errors.New("daemon is gone") },
+			warning: "WARNING: stale files remain in"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "generated"}
+			files := filepath.Join(g.GetTempDir(), "files")
+			client := &fakeCompose{services: []string{"web"}}
+			deploy := func(conf string, change func(*installOptions, *fakeCompose)) (string, error) {
+				opts := newInstallOptions(g)
+				opts.Dir = chartDir
+				opts.values.Values = []string{"conf=" + conf}
+				addHelmFlags((&cobra.Command{}).Flags(), opts.helm)
+				chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
+				require.NoError(t, err)
+				chart.values, err = opts.userValues(chart.chartType, nil)
+				require.NoError(t, err)
+				location, err := releaseChart(chart, opts)
+				require.NoError(t, err)
+				location.Name, location.ChartVersion = "demo", "1.0.0"
+				_, err = prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
+				require.NoError(t, err)
+				client.up = func() error {
+					assert.DirExists(t, filepath.Join(files, "configmap-conf-old"), "up replaces containers that still use it")
+					return nil
+				}
+				if change != nil {
+					change(opts, client)
+				}
+				cmd := &cobra.Command{}
+				var stderr bytes.Buffer
+				cmd.SetErr(&stderr)
+				err = startRelease(t.Context(), cmd, client, opts, location, chart.values, nil)
+				return stderr.String(), err
+			}
+			_, err := deploy("old", nil)
+			require.NoError(t, err)
+			before, err := os.ReadFile(release.Path(g.GetTempDir()))
+			require.NoError(t, err)
+
+			stderr, err := deploy("new", tc.change)
+			require.ErrorIs(t, err, tc.err)
+			assert.Contains(t, stderr, tc.warning)
+			assert.Equal(t, tc.warning == "", stderr == "")
+			assert.FileExists(t, filepath.Join(files, "configmap-conf-new", "app.conf"))
+			if tc.pruned {
+				assert.NoDirExists(t, filepath.Join(files, "configmap-conf-old"))
+			} else {
+				assert.FileExists(t, filepath.Join(files, "configmap-conf-old", "app.conf"))
+			}
+			after, err := os.ReadFile(release.Path(g.GetTempDir()))
+			require.NoError(t, err)
+			assert.Equal(t, tc.err != nil, bytes.Equal(before, after), "the record describes the last successful release")
+
+			if !tc.pruned {
+				client.services, client.oneOff, client.listErr = []string{"web"}, nil, nil
+				_, err = deploy("new", nil)
+				require.NoError(t, err)
+				assert.NoDirExists(t, filepath.Join(files, "configmap-conf-old"))
+				assert.FileExists(t, filepath.Join(files, "configmap-conf-new", "app.conf"))
+			}
+			assert.FileExists(t, release.Path(g.GetTempDir()))
+		})
+	}
 }
 
 func roundTripInstallRelease(t *testing.T, opts *installOptions, location release.Chart, chart *resolvedChart) *release.Release {

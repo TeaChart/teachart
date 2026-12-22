@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ type installOptions struct {
 	recordedSelection *release.Release
 	serviceIdentities map[string]convert.ServiceIdentity
 	volumeOwners      map[string]string
+	converted         *convert.Result
 	resetValues       bool
 }
 
@@ -224,17 +226,56 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	if err != nil {
 		return errors.Wrap(err, "Create compose client error")
 	}
-	if err := composeUp(ctx, client, opts, location); err != nil {
+	if err := startRelease(ctx, cmd, client, opts, location, chart.values, previous); err != nil {
 		return err
-	}
-	record := opts.newRelease(location, chart.values, previous, time.Now())
-	if err := release.Write(opts.GetTempDir(), record); err != nil {
-		return errors.Wrap(err, "Write release record error")
 	}
 	if notes != "" {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), notes)
 	}
 	return err
+}
+
+type composeClient interface {
+	Up(ctx context.Context, opts compose.UpOptions) error
+	ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error)
+}
+
+func startRelease(ctx context.Context, cmd *cobra.Command, client composeClient, opts *installOptions, location release.Chart, values map[string]any, previous *release.Release) error {
+	if err := composeUp(ctx, client, opts, location); err != nil {
+		return err
+	}
+	record := opts.newRelease(location, values, previous, time.Now())
+	if err := release.Write(opts.GetTempDir(), record); err != nil {
+		return errors.Wrap(err, "Write release record error")
+	}
+	if err := opts.pruneOutput(ctx, client); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: stale files remain in %s: %s\n", opts.GetTempDir(), err)
+	}
+	return nil
+}
+
+// pruneOutput removes files of earlier releases unless a container that may still mount them was not
+// subject to recreation. The next full install or upgrade removes what is left.
+func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient) error {
+	if opts.converted == nil || opts.noRecreate || opts.noStart || len(opts.services) > 0 {
+		return nil
+	}
+	recreated, err := client.ContainerServices(ctx, false)
+	if err != nil {
+		return err
+	}
+	all, err := client.ContainerServices(ctx, true)
+	if err != nil {
+		return err
+	}
+	orphan := func(service string) bool {
+		_, exists := opts.converted.Project.Services[service]
+		return !exists
+	}
+	if len(all) != len(recreated) || slices.ContainsFunc(all, orphan) {
+		return nil
+	}
+	return opts.converted.Prune(opts.GetTempDir(), release.FileName)
 }
 
 func publicRepoURL(raw string) (string, error) {
@@ -356,9 +397,10 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions,
 	}
 	opts.volumeOwners = result.VolumeOwners
 	opts.serviceIdentities = result.ServiceIdentities
+	opts.converted = result
 
 	tempDir := opts.GetTempDir()
-	if err := result.Write(tempDir, release.FileName); err != nil {
+	if err := result.Write(tempDir); err != nil {
 		return "", errors.Wrap(err, "Write compose project error")
 	}
 
@@ -368,7 +410,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions,
 	return rendered.Notes, nil
 }
 
-func composeUp(ctx context.Context, client *compose.Client, opts *installOptions, chart release.Chart) error {
+func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart) error {
 	create := api.CreateOptions{
 		RemoveOrphans:        opts.removeOrphans,
 		IgnoreOrphans:        opts.ignoreOrphans,

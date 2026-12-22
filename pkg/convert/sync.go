@@ -14,25 +14,19 @@ import (
 	"strings"
 )
 
-// SyncFiles makes dir contain exactly files and the top-level names in keep. It updates in place:
-// a running container keeps the directory it mounted, even if another one takes over its path.
-func SyncFiles(dir string, files []File, keep ...string) error {
+// WriteFiles writes files into dir in place, so running containers keep the directories they mounted.
+// Everything else stays in dir until PruneFiles is called.
+func WriteFiles(dir string, files []File) error {
 	want, err := outputLayout(files)
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-	case err != nil:
-		return err
-	case !info.IsDir():
-		return fmt.Errorf("refusing to write to %s: expected a directory", dir)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := openOutput(dir)
 	if err != nil {
 		return err
 	}
@@ -56,7 +50,32 @@ func SyncFiles(dir string, files []File, keep ...string) error {
 			}
 		}
 	}
+	return nil
+}
+
+// PruneFiles removes everything from dir except files and the top-level names in keep.
+func PruneFiles(dir string, files []File, keep ...string) error {
+	want, err := outputLayout(files)
+	if err != nil {
+		return err
+	}
+	root, err := openOutput(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	return removeStale(root, ".", want, keep)
+}
+
+func openOutput(dir string) (*os.Root, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("refusing to change %s: expected a directory", dir)
+	}
+	return os.OpenRoot(dir)
 }
 
 // outputLayout returns the mode of every path to keep. Directories without permission bits are only
@@ -198,7 +217,7 @@ func tempName(name string) string {
 	return path.Join(path.Dir(name), ".teachart-"+rand.Text())
 }
 
-// moveAside frees a path that changes its type. removeStale deletes the old entry at the end.
+// moveAside frees a path that changes its type. PruneFiles deletes the old entry.
 func moveAside(root *os.Root, name string) error {
 	return root.Rename(name, tempName(name))
 }
