@@ -255,8 +255,9 @@ func readDirectory(root string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := map[string][]byte{}
-	var walk func(dir, rel string) error
-	walk = func(dir, rel string) error {
+	var walk func(dir, rel string, active []string) error
+	walk = func(dir, rel string, active []string) error {
+		active = append(active, dir)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return err
@@ -270,7 +271,7 @@ func readDirectory(root string) (map[string][]byte, error) {
 			if err != nil {
 				return err
 			}
-			if !inside(real, target) || inside(target, dir) {
+			if !inside(real, target) || inside(target, dir) || slices.Contains(active, target) {
 				return fmt.Errorf("%s: symbolic link must point to a file or directory below %s", name, root)
 			}
 			info, err := os.Stat(target)
@@ -279,7 +280,7 @@ func readDirectory(root string) (map[string][]byte, error) {
 			}
 			file := path.Join(rel, entry.Name())
 			if info.IsDir() {
-				if err := walk(target, file); err != nil {
+				if err := walk(target, file, active); err != nil {
 					return err
 				}
 				continue
@@ -293,7 +294,7 @@ func readDirectory(root string) (map[string][]byte, error) {
 		}
 		return nil
 	}
-	return files, walk(real, "")
+	return files, walk(real, "", nil)
 }
 
 func (b *builder) bind(p *podVolumes, mount object, file string) error {

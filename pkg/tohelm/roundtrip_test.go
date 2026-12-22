@@ -1174,6 +1174,28 @@ func TestReadDirectoryRejectsOutsideLinks(t *testing.T) {
 	}
 }
 
+func TestReadDirectoryRejectsSiblingLinkCycles(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "b", "shared"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0o755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "shared", "x"), []byte("1"), 0o600))
+	link := func(target, name string) {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skip("this host cannot create symbolic links")
+		}
+	}
+	link("../shared", "a/one")
+	link("../shared", "b/two")
+	files, err := readDirectory(root)
+	require.NoError(t, err)
+	require.Len(t, files, 3, "different paths may lead to the same directory")
+	link("../b", "a/next")
+	link("../a", "b/next")
+	_, err = readDirectory(root)
+	require.ErrorContains(t, err, "symbolic link must point to a file or directory below")
+}
+
 func TestRoundTripPublishNotReadyAddresses(t *testing.T) {
 	manifest := func(publish bool) string {
 		return fmt.Sprintf(`apiVersion: v1
