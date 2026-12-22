@@ -52,8 +52,8 @@ func TestPhaseOneChart(t *testing.T) {
 
 var selectedKeys = regexp.MustCompile("-[0-9a-f]{8}$")
 
-// undoAllowedChanges reverts the only accepted difference from phase one: ConfigMap and Secret
-// directories are mounted whole through links.
+// undoAllowedChanges reverts the only accepted differences from phase one: init services retry
+// after a failure, and ConfigMap and Secret directories are mounted whole through links.
 func undoAllowedChanges(t *testing.T, result *Result) {
 	t.Helper()
 	files := map[string]File{}
@@ -62,6 +62,10 @@ func undoAllowedChanges(t *testing.T, result *Result) {
 	}
 	project := result.Project
 	for name, svc := range project.Services {
+		if name == "demo1-web-init-init" {
+			require.Equal(t, "on-failure", svc.Restart)
+			svc.Restart = "no"
+		}
 		var volumes []types.ServiceVolumeConfig
 		for _, mount := range svc.Volumes {
 			dir, generated := strings.CutPrefix(mount.Source, "./files/")

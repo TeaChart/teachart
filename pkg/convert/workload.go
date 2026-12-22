@@ -86,8 +86,8 @@ func (c *converter) convertWorkloads() error {
 	return nil
 }
 
-// waitForHealthyWorkloads makes up for init containers running only once in Compose, where kubelet
-// would retry them. Only workloads without init containers are awaited, which rules out cycles.
+// waitForHealthyWorkloads avoids failed attempts of init containers that need another workload.
+// Only workloads without init containers are awaited, which rules out cycles.
 func (c *converter) waitForHealthyWorkloads() {
 	var healthy []string
 	for _, w := range c.workloads {
@@ -231,7 +231,10 @@ func (c *converter) convertWorkload(w *workload) error {
 		}
 		switch {
 		case n.init:
-			svc.Restart = restartNever
+			svc.Restart = restartOnFailure
+			if w.pod.RestartPolicy == corev1.RestartPolicyNever {
+				svc.Restart = restartNever
+			}
 			if len(initServices) > 0 {
 				c.addDependency(svc, initServices[len(initServices)-1])
 			}

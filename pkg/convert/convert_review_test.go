@@ -42,22 +42,27 @@ func TestConvertRejectsInvalidImage(t *testing.T) {
 func TestConvertRestartPolicy(t *testing.T) {
 	runConvertCases(t, []convertCase{
 		{
-			name: "long-running workloads restart always, pods follow their restartPolicy, jobs and init services never restart",
+			name: "long-running workloads restart always, pods follow their restartPolicy, jobs never restart, init services retry unless the pod never restarts",
 			manifest: joinDocs(
 				deployment("web", "containers:\n- {name: web, image: nginx}\ninitContainers:\n- {name: prep, image: busybox}"),
 				podManifest("failing", "restartPolicy: OnFailure\ncontainers:\n- {name: c, image: nginx}"),
-				podManifest("once", "restartPolicy: Never\ncontainers:\n- {name: c, image: nginx}"),
+				podManifest("once", "restartPolicy: Never\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: c, image: nginx}"),
 				podManifest("plain", "containers:\n- {name: c, image: nginx}"),
-				workloadManifest("batch/v1", "Job", "task", "", "restartPolicy: Never\ncontainers:\n- {name: t, image: task}"),
+				workloadManifest("batch/v1", "Job", "task", "", "restartPolicy: Never\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: t, image: task}"),
+				workloadManifest("batch/v1", "Job", "retried", "", "restartPolicy: OnFailure\ninitContainers:\n- {name: prep, image: busybox}\ncontainers:\n- {name: t, image: task}"),
 			),
 			want: `
 services:
   web: {restart: always}
-  web-init-prep: {restart: "no"}
+  web-init-prep: {restart: on-failure}
   failing: {restart: on-failure}
   once: {restart: "no"}
+  once-init-prep: {restart: "no"}
   plain: {restart: always}
   task: {restart: "no"}
+  task-init-prep: {restart: "no"}
+  retried: {restart: "no"}
+  retried-init-prep: {restart: on-failure}
 `,
 		},
 	})
