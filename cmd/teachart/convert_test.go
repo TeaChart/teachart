@@ -254,7 +254,7 @@ func TestConvertComposeWarnsOnce(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			body := tc.prefix + "services:\n  web:\n    image: nginx\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
+			body := "version: \"3\"\n" + tc.prefix + "services:\n  web:\n    image: nginx:$TEACHART_UNSET_TAG\n    restart: always\n    deploy: {restart_policy: {condition: none}}\n    tty: \"yes\"\n    networks: [shared]\n" + tc.service + "networks: {shared: {external: {name: outside}}}\n"
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(body), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.yaml"), []byte("services: {db: {image: postgres}}\n"), 0o600))
 			var logs bytes.Buffer
@@ -270,9 +270,107 @@ func TestConvertComposeWarnsOnce(t *testing.T) {
 			}
 			if name != "invalid schema" {
 				assert.Equal(t, 1, strings.Count(logs.String(), "external.name is deprecated"), logs.String())
+				assert.Equal(t, 1, strings.Count(logs.String(), "`version` is obsolete"), logs.String())
+				assert.Equal(t, 1, strings.Count(logs.String(), "'restart' (always) and 'deploy.restart_policy'"), logs.String())
 			}
 			assert.Equal(t, 1, strings.Count(logs.String(), "for boolean is not supported"), logs.String())
+			assert.Equal(t, 1, strings.Count(stderr, "TEACHART_UNSET_TAG is not set"), stderr)
 			assert.Equal(t, tc.notice, strings.Contains(stderr, "WARNING: ignored recorded startup order for missing services: db\n"), stderr)
+		})
+	}
+}
+
+func TestConvertComposeMissingWaits(t *testing.T) {
+	const (
+		web     = "services:\n  web:\n    image: nginx\n"
+		waits   = "    depends_on: {db: {condition: service_healthy, required: false}}\n"
+		records = "    x-kubernetes: {composeOnlyDependsOn: [db]}\n"
+		db      = "  db: {image: postgres}\n"
+	)
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		notices int
+		err     string
+	}{
+		"include": {files: map[string]string{
+			"compose.yaml": "include: [other.yaml]\nservices: {app: {image: nginx}}\n",
+			"other.yaml":   web + waits + records,
+		}, notices: 1},
+		"extends same file": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {extends: {service: web}}\n",
+		}, notices: 1},
+		"extends other file": {files: map[string]string{
+			"compose.yaml": "services:\n  app: {extends: {file: other.yaml, service: web}}\n",
+			"other.yaml":   web + waits + records,
+		}, notices: 1},
+		"anchors": {files: map[string]string{
+			"compose.yaml": "x-waits: &waits {db: {condition: service_healthy, required: false}}\nx-kube: &kube {composeOnlyDependsOn: [db]}\n" +
+				web + "    depends_on: *waits\n    x-kubernetes: *kube\n",
+		}, notices: 1},
+		"merge key": {files: map[string]string{
+			"compose.yaml": "x-base: &base\n  depends_on: {db: {condition: service_healthy, required: false}}\n  x-kubernetes: {composeOnlyDependsOn: [db]}\n" +
+				web + "    <<: *base\n",
+		}, notices: 1},
+		"several documents": {files: map[string]string{
+			"compose.yaml": web + waits + "---\nservices:\n  web:\n" + records,
+		}, notices: 1},
+		"service in a later document": {files: map[string]string{
+			"compose.yaml": web + waits + records + "---\nservices:\n" + db,
+		}},
+		"several files": {files: map[string]string{
+			"Chart.yaml":       "name: demo\nversion: 0.1.0\n",
+			"templates/a.yaml": web + waits,
+			"templates/b.yaml": "services:\n  web:\n" + records,
+		}, notices: 1},
+		"interpolated name": {files: map[string]string{
+			"compose.yaml": web + "    depends_on: [\"${DB:-db}\"]\n    x-kubernetes: {composeOnlyDependsOn: [\"${DB:-db}\"]}\n",
+		}, notices: 1},
+		"dotted service name": {files: map[string]string{
+			"compose.yaml": strings.Replace(web, "web:", "web.app:", 1) + waits + records,
+		}, notices: 1},
+		"dependency reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + "---\nservices:\n  web:\n    depends_on: !reset null\n",
+		}},
+		"waiting service reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {image: nginx}\n---\nservices:\n  web: !reset null\n",
+		}},
+		"deleted service reset": {files: map[string]string{
+			"compose.yaml": web + waits + records + db + "---\nservices:\n  db: !reset null\n",
+		}, notices: 1},
+		"inactive waiting service": {files: map[string]string{
+			"compose.yaml": web + waits + records + "    profiles: [debug]\n  app: {image: nginx}\n",
+		}},
+		"inactive awaited service": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  db: {image: postgres, profiles: [debug]}\n",
+		}},
+		"invalid x-kubernetes elsewhere": {files: map[string]string{
+			"compose.yaml": web + waits + records + "  app: {image: nginx, x-kubernetes: {composeOnlyDependsOn: 1}}\n",
+		}, err: "services.app.x-kubernetes.composeOnlyDependsOn"},
+		"invalid x-kubernetes": {files: map[string]string{
+			"compose.yaml": web + waits + "    x-kubernetes: {composeOnlyDependsOn: db}\n",
+		}, err: "services.web.x-kubernetes.composeOnlyDependsOn"},
+		"unrecorded": {files: map[string]string{
+			"compose.yaml": web + waits,
+		}, err: `depends on undefined service "db"`},
+		"probe fails": {files: map[string]string{
+			"compose.yaml": "include: [absent.yaml]\n" + web + waits + records,
+		}, err: "absent.yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, content := range tc.files {
+				file = filepath.Join(dir, filepath.FromSlash(file))
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+			}
+			_, stderr, err := runTeachart(t, "convert", dir, "-p", "demo", "-o", filepath.Join(t.TempDir(), "out"))
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
+			assert.Equal(t, tc.notices, strings.Count(stderr, "WARNING: ignored recorded startup order for missing services: db\n"), stderr)
+			assert.Equal(t, tc.notices, strings.Count(stderr, "ignored recorded startup order"), stderr)
 		})
 	}
 }

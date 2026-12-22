@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,10 +17,12 @@ import (
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/tohelm"
+	"github.com/yp05327/teachart/pkg/xkube"
 	"gopkg.in/yaml.v3"
 )
 
@@ -138,16 +141,20 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: --%s has no effect for Compose to Helm conversion\n", flag)
 		}
 	}
-	options, err := cli.NewProjectOptions(paths,
-		cli.WithWorkingDirectory(workingDir), cli.WithName(name),
-		cli.WithOsEnv, cli.WithEnvFiles(), cli.WithDotEnv,
-		cli.WithDefaultProfiles(), cli.WithDiscardEnvFile,
-		cli.WithLoadOptions(interpolationWarnings(cmd.ErrOrStderr())),
-	)
-	if err != nil {
-		return err
+	load := func(warnings io.Writer, consistency bool, overrides ...string) (*types.Project, error) {
+		options, err := cli.NewProjectOptions(slices.Concat(paths, overrides),
+			cli.WithWorkingDirectory(workingDir), cli.WithName(name),
+			cli.WithOsEnv, cli.WithEnvFiles(), cli.WithDotEnv,
+			cli.WithDefaultProfiles(), cli.WithDiscardEnvFile,
+			cli.WithLoadOptions(interpolationWarnings(warnings)),
+			cli.WithConsistency(consistency),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return options.LoadProject(ctx)
 	}
-	project, missing, err := loadProject(ctx, options)
+	project, missing, err := loadProject(load, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -185,12 +192,18 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 	return err
 }
 
+type loadFunc func(warnings io.Writer, consistency bool, overrides ...string) (*types.Project, error)
+
 // loadProject also accepts composeOnlyDependsOn entries whose service was deleted, which the loader
 // rejects even if they are optional. It returns the names of those services.
-func loadProject(ctx context.Context, options *cli.ProjectOptions) (*types.Project, []string, error) {
-	override, waits := resetUnknownWaits(options.ConfigPaths)
-	if len(waits) == 0 {
-		project, err := options.LoadProject(ctx)
+func loadProject(load loadFunc, warnings io.Writer) (*types.Project, []string, error) {
+	var override string
+	var missing []string
+	if unchecked, err := probeProject(load); err == nil {
+		override, missing = resetMissingWaits(unchecked)
+	}
+	if len(missing) == 0 {
+		project, err := load(warnings, true)
 		return project, nil, err
 	}
 	file, err := os.CreateTemp("", "teachart-*.yaml")
@@ -202,67 +215,56 @@ func loadProject(ctx context.Context, options *cli.ProjectOptions) (*types.Proje
 	if err := errors.Join(err, file.Close()); err != nil {
 		return nil, nil, err
 	}
-	options.ConfigPaths = append(options.ConfigPaths, file.Name())
-	project, err := options.LoadProject(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	services := project.AllServices()
-	missing := slices.DeleteFunc(waits, func(name string) bool {
-		_, included := services[name]
-		return included
-	})
-	return project, missing, nil
+	project, err := load(warnings, true, file.Name())
+	return project, missing, err
 }
 
-// resetUnknownWaits reads the files without the Compose loader, which would log its warnings twice.
-// The loader reports unreadable files.
-func resetUnknownWaits(paths []string) (override string, waits []string) {
-	type service struct {
-		DependsOn  yaml.Node `yaml:"depends_on"`
-		Kubernetes struct {
-			Recorded []string `yaml:"composeOnlyDependsOn"`
-		} `yaml:"x-kubernetes"`
+// probeProject loads the project silently, without the consistency check.
+func probeProject(load loadFunc) (*types.Project, error) {
+	logger := logrus.StandardLogger()
+	formatter := logger.Formatter
+	silent := &silentFormatter{}
+	defer func() {
+		logger.SetFormatter(formatter)
+		for _, message := range silent.once {
+			logger.Warning(message)
+		}
+	}()
+	logger.SetFormatter(silent)
+	return load(io.Discard, false)
+}
+
+// silentFormatter drops log entries, but keeps the warnings which the loader logs only once per
+// process, as the next load does not repeat them.
+type silentFormatter struct{ once []string }
+
+func (f *silentFormatter) Format(entry *logrus.Entry) ([]byte, error) {
+	if strings.Contains(entry.Message, "the attribute `version` is obsolete") {
+		f.once = append(f.once, entry.Message)
 	}
-	files := make([]map[string]service, len(paths))
-	known := map[string]bool{}
-	for i, name := range paths {
-		data, err := os.ReadFile(name)
-		if err != nil {
-			return "", nil
-		}
-		var project struct{ Services map[string]service }
-		if err := yaml.Unmarshal(data, &project); err != nil {
-			return "", nil
-		}
-		files[i] = project.Services
-		for key := range project.Services {
-			known[key] = true
-		}
-	}
-	resets := map[string]map[string]*yaml.Node{}
-	for _, services := range files {
-		for key, svc := range services {
-			for _, name := range svc.Kubernetes.Recorded {
-				if known[name] || !slices.ContainsFunc(svc.DependsOn.Content, func(n *yaml.Node) bool { return n.Value == name }) {
-					continue
-				}
-				if resets[key] == nil {
-					resets[key] = map[string]*yaml.Node{}
-				}
-				resets[key][name] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!reset", Value: "null"}
-				waits = append(waits, name)
+	return nil, nil
+}
+
+// resetMissingWaits also resets the missing dependencies of a service with an invalid x-kubernetes,
+// so that the conversion reports that error.
+func resetMissingWaits(project *types.Project) (override string, missing []string) {
+	services := project.AllServices()
+	var out strings.Builder
+	out.WriteString("services:\n")
+	for _, key := range slices.Sorted(maps.Keys(project.Services)) {
+		service := project.Services[key]
+		ext, err := xkube.DecodeService(key, service.Extensions)
+		var resets strings.Builder
+		for name := range service.DependsOn {
+			if _, exists := services[name]; !exists && (err != nil || slices.Contains(ext.ComposeOnlyDependsOn, name)) {
+				fmt.Fprintf(&resets, "      %q: !reset null\n", name)
+				missing = append(missing, name)
 			}
 		}
+		if resets.Len() > 0 {
+			fmt.Fprintf(&out, "  %q:\n    depends_on:\n%s", key, resets.String())
+		}
 	}
-	services := map[string]any{}
-	for key, dependsOn := range resets {
-		services[key] = map[string]any{"depends_on": dependsOn}
-	}
-	data, err := yaml.Marshal(map[string]any{"services": services})
-	if err != nil {
-		return "", nil
-	}
-	slices.Sort(waits)
-	return string(data), slices.Compact(waits)
+	slices.Sort(missing)
+	return out.String(), slices.Compact(missing)
 }
