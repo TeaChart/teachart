@@ -320,7 +320,7 @@ teachart lint ./mychart -p demo
 teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。コンテナの設定は Pod の既定値を上書きします。
 明示的に指定した UID 0 が優先され、`fsGroup` だけではヘルパーは追加されません。イメージ内だけで指定されたユーザーは teachart では判別できません。
 `<service>` には最初の通常コンテナのサービス名を使い、名前が重複する場合は末尾に番号を付けます。
-このヘルパーは `alpine:3.25.0` 上で root として `/teachart-volumes/<n>` にある各 `emptyDir` ボリュームに `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
+このヘルパーは `alpine:3.25.1` 上で root として `/teachart-volumes/<n>` にある各 `emptyDir` ボリュームに `chmod 0777` を実行し、Kubernetes のディレクトリ権限を再現します。
 Pod に `fsGroup` が設定されている場合は、各 PVC ボリュームの所有グループをそのグループに変更し、`chmod g+rwxs` も実行します。変更するのはボリュームのルートだけで、既存のファイルや `hostPath` は変更しません。
 コンテナは `group_add` でそのグループに参加します。Docker が権限をイメージ内のディレクトリの権限に戻すのを防ぐため、これらのボリュームは `nocopy` でマウントします。
 Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
@@ -497,7 +497,7 @@ kubectl --context kind-teachart get nodes
 make test-e2e-kind
 ```
 
-`make kind-tools` は kind v0.33.0、kubectl v1.37.4、Helm v4.3.3 を `bin/` にインストールします。
+`make kind-tools` は kind v0.33.0、kubectl v1.38.0、Helm v4.3.3 を `bin/` にインストールします。
 `make kind-up` は `teachart` クラスター（固定イメージ `kindest/node:v1.37.0`）を作成または再利用し、local-path-provisioner v0.0.39 で
 単一ノードの ReadWriteMany テスト用に `teachart-rwx` を設定します。
 

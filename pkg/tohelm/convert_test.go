@@ -210,7 +210,7 @@ func TestComposeOnlyDependencyKeepsNamedPVC(t *testing.T) {
 	p := &types.Project{Name: "demo", Volumes: types.Volumes{"data": {}}, Services: types.Services{
 		"db": {Image: "db", Volumes: []types.ServiceVolumeConfig{volume}, DependsOn: types.DependsOnConfig{"db-volume-permissions": {Required: true}}},
 		"db-volume-permissions": {
-			Image: "alpine:3.25.0", User: "root", Restart: "no",
+			Image: "alpine:3.25.1", User: "root", Restart: "no",
 			Command: types.ShellCommand{"chmod", "0777", "/data"}, Volumes: []types.ServiceVolumeConfig{volume},
 			Extensions: types.Extensions{"x-kubernetes": map[string]any{"composeOnly": true}},
 		},

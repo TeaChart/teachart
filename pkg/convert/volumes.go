@@ -20,7 +20,7 @@ import (
 const (
 	secretFileMode         os.FileMode = 0o600
 	configFileMode         os.FileMode = 0o644
-	volumePermissionsImage             = "alpine:3.25.0"
+	volumePermissionsImage             = "alpine:3.25.1"
 )
 
 func needsVolumePermissions(pod corev1.PodSpec) bool {

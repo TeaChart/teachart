@@ -319,7 +319,7 @@ teachart lint ./mychart -p demo
 对于挂载了 `emptyDir`，或设置了 `fsGroup` 并挂载 PVC 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
 teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
 容器设置覆盖 Pod 默认值。显式指定 UID 为 0 时以该值为准，仅设置 `fsGroup` 不会触发该服务。teachart 无法得知仅在镜像中指定的用户。
-该服务使用 `alpine:3.25.0` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个 `emptyDir` 卷执行 `chmod 0777`，模拟 Kubernetes 的目录权限。
+该服务使用 `alpine:3.25.1` 镜像，以 root 身份在 `/teachart-volumes/<n>` 对每个 `emptyDir` 卷执行 `chmod 0777`，模拟 Kubernetes 的目录权限。
 如果 Pod 设置了 `fsGroup`，该服务还会将每个 PVC 卷的所属组设为该组，并执行 `chmod g+rwxs`。它只修改卷的根目录，不修改已有文件和 `hostPath`。
 容器通过 `group_add` 加入该组。这些卷使用 `nocopy` 挂载，否则 Docker 会将权限重置为镜像中对应目录的权限。
 Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
@@ -493,7 +493,7 @@ kubectl --context kind-teachart get nodes
 make test-e2e-kind
 ```
 
-`make kind-tools` 将 kind v0.33.0、kubectl v1.37.4 和 Helm v4.3.3 安装到 `bin/`。
+`make kind-tools` 将 kind v0.33.0、kubectl v1.38.0 和 Helm v4.3.3 安装到 `bin/`。
 `make kind-up` 创建或复用 `teachart` 集群（固定镜像 `kindest/node:v1.37.0`），通过 local-path-provisioner v0.0.39
 配置 `teachart-rwx`，用于单节点 ReadWriteMany 测试。
 

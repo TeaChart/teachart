@@ -7,4 +7,4 @@ storageClass:
   volumeBindingMode: Immediate
 helperImage:
   repository: docker.io/library/alpine
-  tag: "3.25.0"
+  tag: "3.25.1"

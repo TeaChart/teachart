@@ -320,7 +320,7 @@ For `emptyDir` volumes and `fsGroup` claims that need non-root access, teachart 
 container with a nonzero `runAsUser` or `runAsNonRoot: true` qualifies. Container settings override pod defaults.
 An explicit UID of 0 takes precedence, and `fsGroup` alone does not trigger the helper. teachart cannot see a user set only in the image.
 The helper `<service>-volume-permissions` uses the first regular container's service name, with a numeric suffix
-if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.0` on each `emptyDir` volume at `/teachart-volumes/<n>`
+if needed to avoid a collision. It runs `chmod 0777` as root in `alpine:3.25.1` on each `emptyDir` volume at `/teachart-volumes/<n>`
 to emulate Kubernetes permissions. If the pod sets `fsGroup`, the helper also gives that group ownership of each PVC volume
 and runs `chmod g+rwxs`. It changes only the volume root, never existing files or `hostPath`. Containers join the group through
 `group_add`. These volumes are mounted with `nocopy` because Docker would otherwise reset the permissions to those of the image directory. All containers in the pod wait for it to succeed.
@@ -502,7 +502,7 @@ kubectl --context kind-teachart get nodes
 make test-e2e-kind
 ```
 
-`make kind-tools` installs kind v0.33.0, kubectl v1.37.4 and Helm v4.3.3 into `bin/`.
+`make kind-tools` installs kind v0.33.0, kubectl v1.38.0 and Helm v4.3.3 into `bin/`.
 `make kind-up` creates or reuses `teachart` (pinned `kindest/node:v1.37.0`) and sets up `teachart-rwx`
 for single-node ReadWriteMany tests with local-path-provisioner v0.0.39.
 
