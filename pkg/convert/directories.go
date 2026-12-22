@@ -79,9 +79,8 @@ func mountsFile(volume corev1.Volume, mount corev1.VolumeMount) bool {
 	return false
 }
 
-// linkedDirectories maps the ConfigMap and Secret directories that can be mounted whole to the mount
-// points needed inside them. Docker cannot create mount points in a read-only directory. Like kubelet,
-// teachart prepares directories, but directories containing other file mounts must stay split into files.
+// linkedDirectories maps each directory that can be mounted whole, having no other files mounted inside,
+// to the mount points it must contain, because Docker cannot create them in a read-only directory.
 func (c *converter) linkedDirectories(volumes map[string]corev1.Volume, mounts []corev1.VolumeMount) map[string][]string {
 	linked := map[string][]string{}
 	if c.opts.NoSymlinks {

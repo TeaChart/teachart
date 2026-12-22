@@ -14,9 +14,8 @@ import (
 	"strings"
 )
 
-// WriteFiles writes files into dir in place, so running containers keep the directories they mounted.
-// Stale entries of the mounted directories in files are removed, as Kubernetes does for dropped keys.
-// Everything else stays in dir until PruneFiles is called.
+// WriteFiles updates dir in place, so running containers keep their mounts. It removes stale entries
+// only from directories that files mounts whole; the rest stays until PruneFiles.
 func WriteFiles(dir string, files []File) error {
 	want, err := outputLayout(files)
 	if err != nil {
