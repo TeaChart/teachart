@@ -478,7 +478,7 @@ Job を削除して作成し直すか、Helm リリースをアンインスト�
 
 ### kind でテストする
 
-通常のテストには 2 GB 以上、Gitea HA サンプルには 4 GB 以上のメモリを確保してください。このサンプルの実測ピークは、kind ではノード全体で約 2.55 GiB、Compose では約 640 MiB でした。WSL2 の既定の上限はホストメモリの半分です。
+通常のテストには 2 GB 以上、Gitea HA サンプルには 4 GB 以上のメモリを確保してください。このサンプルの実測ピークは、kind ではノード全体で約 2.9 GiB、Compose では約 810 MiB でした。WSL2 の既定の上限はホストメモリの半分です。
 上限を引き上げるには `%UserProfile%\.wslconfig` の `[wsl2]` に `memory=4GB` 以上を設定します。作業を保存してから PowerShell で
 `wsl --shutdown` を実行し、WSL と Docker を再起動してください。
 
