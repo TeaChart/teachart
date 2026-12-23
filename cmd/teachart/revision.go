@@ -168,8 +168,16 @@ func noticeMissingHistory(w io.Writer, history *release.History, current *releas
 		return
 	}
 	reason := "has no history"
-	if i := slices.IndexFunc(history.Unreadable, func(u release.UnreadableEntry) bool { return u.Revision == current.Revision }); i >= 0 {
-		reason = fmt.Sprintf("has a history entry that cannot be read (%s)", history.Unreadable[i].Err)
+	if err := unreadableError(history, current.Revision); err != nil {
+		reason = fmt.Sprintf("has a history entry that cannot be read (%s)", err)
 	}
 	_, _ = fmt.Fprintf(w, "NOTICE: revision %d %s, so `teachart rollback` cannot return to it\n", current.Revision, reason)
+}
+
+func unreadableError(history *release.History, revision int) error {
+	i := slices.IndexFunc(history.Unreadable, func(u release.UnreadableEntry) bool { return u.Revision == revision })
+	if i < 0 {
+		return nil
+	}
+	return history.Unreadable[i].Err
 }

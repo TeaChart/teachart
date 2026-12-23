@@ -127,9 +127,9 @@ teachart repo update
 
 #### 查看和安装 chart
 
-标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs`、`upgrade`、`history` 和 `rollback`。
+标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs`、`diff`、`upgrade`、`history` 和 `rollback`。
 `show chart` 输出 `Chart.yaml`，`show values` 输出默认的 `values.yaml`。可以编辑副本，用 `--values`（`-f`）传给 `install`，也可以用 `--set` 覆盖个别值。
-对于 Git 仓库中的 chart，`show`、`template`、`lint`、`convert`、`install` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
+对于 Git 仓库中的 chart，`show`、`template`、`lint`、`convert`、`install`、`diff` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
 
 ``` bash
 teachart show chart REPO_NAME --version v1.2.3
@@ -184,7 +184,7 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级和回滚时 `--remove-orphans` 默认为 `true`。
+`upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级和回滚时 `--remove-orphans` 默认为 `true`。加上 `--dry-run` 只[预览变化](#预览升级)，不执行升级。
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -198,6 +198,46 @@ teachart uninstall
 ```
 
 使用 `-h` 可以查看这里没有列出的其他选项。
+
+#### 预览升级
+
+`teachart diff` 和 `teachart upgrade --dry-run` 显示升级会怎样改变生成的文件，两种写法结果相同：
+
+``` bash
+teachart diff --version 1.1.0 --set logLevel=debug
+teachart upgrade --version 1.1.0 --set logLevel=debug --dry-run
+```
+
+``` text
+Comparing revision 3 (demo 1.0.0) with demo 1.1.0
+
+--- compose.yaml (revision 3)
++++ compose.yaml (upgrade)
+@@ -2,6 +2,6 @@
+ services:
+   web:
+     environment:
+-      DB_PASSWORD: '*** (old)'
+-      LOG_LEVEL: info
++      DB_PASSWORD: '*** (new)'
++      LOG_LEVEL: debug
+     image: nginx
+
+files/secret-web/token.txt: changed (content hidden)
+```
+
+预览将历史中保存的当前版本的全部生成文件与新的渲染结果进行比较，不写入项目目录，也不需要 Docker。无论有没有差异，退出码都是 `0`。
+
+`diff` 支持 `upgrade` 中影响渲染的选项，但不支持服务名和容器选项。`upgrade --dry-run` 可以传入这两者，但它们不影响预览：`upgrade SERVICE... --dry-run` 仍显示全部文件的差异。预览只检查容器选项的写法，不检查指定的服务（包括 `--scale` 中的服务）是否存在。
+
+密码等敏感信息默认会被遮盖，使用 `--show-secrets` 可显示原文（在 `upgrade` 中必须与 `--dry-run` 一起使用）。对于 Helm chart，新版本中已移除的环境变量的旧值也会被遮盖，因为已无法得知其来源。遮盖靠名称和来源判断，**不能保证找出所有敏感信息**，分享输出前请先检查。
+
+另请注意：
+
+- 如果项目是用没有历史功能的旧版 TeaChart 安装的，下一次成功升级之前没有可比较的内容。在此之前，可用 `teachart template` 查看新的渲染结果。
+- `helm upgrade --dry-run` 输出完整的渲染结果，而 TeaChart 输出差异。要查看完整内容，请使用 `teachart template`。
+- 获取 chart 时可能会访问网络，并更新项目目录以外的 chart 缓存或仓库检出。
+- 如果模板使用随机值或当前时间，或者 chart 来源在预览后发生了变化，实际升级可能与预览不同。
 
 #### 历史版本与回滚
 
@@ -275,7 +315,8 @@ teachart rollback 2 --wait
 | `teachart status` | 显示当前项目的 chart、版本和各服务的状态 |
 | `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
 | `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志 |
-| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署 |
+| `teachart diff` | 预览升级会怎样改变生成的文件 |
+| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署（`--dry-run` 只预览变化） |
 | `teachart history` | 列出当前项目的历史版本 |
 | `teachart rollback [REVISION]` | 回到之前某个成功的版本 |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | 卸载整个项目或指定服务 |

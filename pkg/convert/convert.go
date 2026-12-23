@@ -76,6 +76,9 @@ type Result struct {
 	// VolumeOwners retains previous names even when their volumes are absent from Project.
 	VolumeOwners      map[string]string
 	ServiceIdentities map[string]ServiceIdentity
+	// SecretEnv lists, per Compose service, the environment variables for which any entry takes its
+	// value from a Secret, also if a later entry overwrites it.
+	SecretEnv map[string][]string
 }
 
 // Convert maps all documents of inputs to a compose project and validates it
@@ -106,6 +109,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		Warnings:          c.warnings,
 		VolumeOwners:      c.volumeOwners(),
 		ServiceIdentities: c.serviceIdentities,
+		SecretEnv:         c.secretEnvNames(),
 	}
 	content, err := result.MarshalYAML()
 	if err != nil {

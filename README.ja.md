@@ -127,9 +127,9 @@ Linux では、これらの XDG 変数に相対パスを指定しても無視さ
 
 #### チャートの確認とインストール
 
-標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`upgrade`、`history`、`rollback` が使えます。
+標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`diff`、`upgrade`、`history`、`rollback` が使えます。
 `show chart` は `Chart.yaml`、`show values` はデフォルトの `values.yaml` を出力します。コピーを編集して `--values`（`-f`）で `install` に渡すか、`--set` で個別の値を上書きします。
-Git のチャートでは、`show`、`template`、`lint`、`convert`、`install`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
+Git のチャートでは、`show`、`template`、`lint`、`convert`、`install`、`diff`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
 
 ``` bash
 teachart show chart REPO_NAME --version v1.2.3
@@ -184,7 +184,7 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレードとロールバックでは `--remove-orphans` のデフォルトは `true` です。
+`upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレードとロールバックでは `--remove-orphans` のデフォルトは `true` です。`--dry-run` を付けると、アップグレードせずに[変更をプレビュー](#アップグレードのプレビュー)できます。
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -198,6 +198,46 @@ teachart uninstall
 ```
 
 ここで紹介していないオプションは `-h` で確認できます。
+
+#### アップグレードのプレビュー
+
+`teachart diff` と `teachart upgrade --dry-run` は、アップグレードで生成ファイルがどう変わるかを表示します。どちらも結果は同じです。
+
+``` bash
+teachart diff --version 1.1.0 --set logLevel=debug
+teachart upgrade --version 1.1.0 --set logLevel=debug --dry-run
+```
+
+``` text
+Comparing revision 3 (demo 1.0.0) with demo 1.1.0
+
+--- compose.yaml (revision 3)
++++ compose.yaml (upgrade)
+@@ -2,6 +2,6 @@
+ services:
+   web:
+     environment:
+-      DB_PASSWORD: '*** (old)'
+-      LOG_LEVEL: info
++      DB_PASSWORD: '*** (new)'
++      LOG_LEVEL: debug
+     image: nginx
+
+files/secret-web/token.txt: changed (content hidden)
+```
+
+プレビューでは、履歴に保存された現在のリビジョンのすべての生成ファイルを、新しいレンダリング結果と比較します。プロジェクトディレクトリには書き込まず、Docker も必要ありません。終了コードは差分の有無にかかわらず `0` です。
+
+`diff` では `upgrade` のオプションのうちレンダリングに影響するものを使えますが、サービス名とコンテナ用のオプションは使えません。`upgrade --dry-run` ではどちらも指定できますが、プレビューには影響しません。`upgrade SERVICE... --dry-run` でもすべてのファイルの差分が表示されます。検査されるのはコンテナ用オプションの書式だけで、指定したサービス（`--scale` のサービスを含む）が存在するかどうかは検査されません。
+
+パスワードなどの機密情報はデフォルトで伏せられます。`--show-secrets` を指定すると表示されます（`upgrade` では `--dry-run` との併用が必要です）。Helm チャートでは、新しいバージョンで削除される環境変数の古い値も、出所がわからなくなるため伏せられます。伏せる対象は名前と出所で判断するため、**すべての機密情報を検出できるわけではありません**。出力を共有する前に内容を確認してください。
+
+次の点にも注意してください。
+
+- 履歴機能がない古いバージョンの TeaChart でインストールしたプロジェクトでは、次にアップグレードが成功するまで比較できません。それまでは `teachart template` で新しいレンダリング結果を確認してください。
+- `helm upgrade --dry-run` はレンダリング結果全体を出力しますが、TeaChart は差分を出力します。全体を確認するには `teachart template` を使ってください。
+- チャートの取得時にネットワークへアクセスし、プロジェクトディレクトリの外にあるチャートのキャッシュやリポジトリのチェックアウトを更新することがあります。
+- テンプレートで乱数や現在時刻を使っている場合や、プレビュー後にチャートの取得元が変わった場合、実際のアップグレードはプレビューと異なることがあります。
 
 #### 履歴とロールバック
 
@@ -275,7 +315,8 @@ teachart rollback 2 --wait
 | `teachart status` | 現在のプロジェクトのチャート、バージョン、各サービスの状態を表示します。 |
 | `teachart list` (`ls`) | このマシンで TeaChart がデプロイしたプロジェクトを一覧表示します。 |
 | `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。 |
-| `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします。 |
+| `teachart diff` | アップグレードで生成ファイルがどう変わるかをプレビューします。 |
+| `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします（`--dry-run` では変更のプレビューのみ）。 |
 | `teachart history` | 現在のプロジェクトのリビジョンを一覧表示します。 |
 | `teachart rollback [REVISION]` | 以前に成功したリビジョンに戻します。 |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | プロジェクト全体または指定したサービスをアンインストールします。 |

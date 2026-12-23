@@ -26,7 +26,9 @@ import (
 
 type helmOptions struct {
 	// outputDir is where the project will be written, empty if it is only printed.
-	outputDir            string
+	outputDir string
+	// linked skips the check for symlink support, which writes to outputDir or the system temp directory.
+	linked               bool
 	expectedSource       string
 	previousVolumeOwners map[string]string
 
@@ -241,7 +243,7 @@ func convertHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *he
 		Namespace:            h.namespace,
 		PublishAll:           h.publishAll,
 		PreviousVolumeOwners: h.previousVolumeOwners,
-		NoSymlinks:           !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
+		NoSymlinks:           !h.linked && !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
 	})
 	if err != nil {
 		return nil, nil, err

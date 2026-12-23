@@ -22,13 +22,25 @@ func newUpgradeCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upgrade [SERVICE...]",
 		Short: "Upgrade an installed chart",
+		Long: `Upgrade an installed chart, reusing its recorded source, version, values and
+service selection.
+
+With --dry-run, print how the upgrade would change the generated files, without
+changing the project directory or containers. Only the syntax of deployment flags
+such as --pull or --scale is checked. They have no effect on the preview, which
+covers all generated files even if services are named.
+
+` + previewHelp,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			record, err := release.Read(opts.GetTempDir())
-			if errors.Is(err, release.ErrNotFound) {
-				return fmt.Errorf("%w, run teachart install first", err)
+			if opts.showSecrets && !opts.dryRun {
+				return errors.New("--show-secrets requires --dry-run")
 			}
+			record, err := readInstalled(opts.GetTempDir())
 			if err != nil {
 				return err
+			}
+			if opts.dryRun {
+				return previewUpgrade(ctx, cmd, opts, args, record)
 			}
 			if err := opts.applyRelease(cmd.Flags(), args, record); err != nil {
 				return err
@@ -40,15 +52,30 @@ func newUpgradeCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 	return cmd
 }
 
+func readInstalled(tempDir string) (*release.Release, error) {
+	record, err := release.Read(tempDir)
+	if errors.Is(err, release.ErrNotFound) {
+		return nil, fmt.Errorf("%w, run teachart install first", err)
+	}
+	return record, err
+}
+
 func addUpgradeFlags(cmd *cobra.Command, opts *installOptions) {
 	f := cmd.Flags()
+	addUpgradeRenderFlags(f, opts)
+	f.BoolVar(&opts.dryRun, "dry-run", false, "Print the changes to the generated files without upgrading. Deployment flags have no effect")
+	opts.removeOrphans = true
+	addContainerFlags(cmd, opts)
+}
+
+func addUpgradeRenderFlags(f *pflag.FlagSet, opts *installOptions) {
 	f.StringVarP(&opts.Version, "version", "v", "", "Use this chart version instead of the recorded version or commit")
 	f.StringVar(&opts.Commit, "commit", "", "Use this Git commit, ignoring --version (Git sources only)")
 	f.BoolVar(&opts.resetValues, "reset-values", false, "Discard recorded values before applying new values")
+	f.BoolVar(&opts.showSecrets, "show-secrets", false, "Do not mask secrets in the printed changes")
 	addAuthFlags(f, opts.ChartOptions)
 	addHelmRenderFlags(f, opts.helm)
-	opts.removeOrphans = true
-	addDeploymentFlags(cmd, opts)
+	addValueFlags(f, &opts.values)
 }
 
 func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string, r *release.Release) error {
