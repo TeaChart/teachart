@@ -370,7 +370,10 @@ func writeCertificate(t *testing.T, dir, host string) (certificate *x509.Certifi
 	return certificate, certFile, keyFile
 }
 
-var publicCA = regexp.MustCompile(`(?i)acme-v02|letsencrypt|zerossl`)
+var (
+	publicCA          = regexp.MustCompile(`(?i)acme-v02|letsencrypt|zerossl`)
+	certificateIssuer = regexp.MustCompile(`"certificate obtained successfully".*"issuer":"([^"]*)"`)
+)
 
 func TestIngressCertificates(t *testing.T) {
 	p := newIngressProject(t)
@@ -420,6 +423,15 @@ func TestIngressCertificates(t *testing.T) {
 	logs := output(t, exec.Command("docker", "logs", proxy))
 	if match := publicCA.FindString(logs); match != "" {
 		t.Errorf("the proxy contacted a public certificate authority, its logs contain %q", match)
+	}
+	issued := certificateIssuer.FindAllStringSubmatch(logs, -1)
+	if len(issued) == 0 {
+		t.Error("the proxy did not log the certificates it issued")
+	}
+	for _, match := range issued {
+		if match[1] != "local" {
+			t.Errorf("the proxy obtained a certificate from %q, want local", match[1])
+		}
 	}
 }
 
