@@ -21,6 +21,8 @@ func TestOrdinaryTextStaysReadable(t *testing.T) {
 		"escaped JSON":        `curl -d "{\"grant_type\":\"password\",\"client_id\":\"web\"}" http://h` + "\n",
 		"list argument":       `run --fields '["password", "username", "mail"]'` + "\n",
 		"escaped list":        `run --fields "[\"password\", \"username\"]"` + "\n",
+		"escaped prompt":      `command: sh -c "echo \"Setting password \" && start --port 80 && echo \" done\""` + "\n",
+		"escaped placeholder": `F="{\"placeholder\":\"Password \",\"host\":\"db1\",\"port\":5432}"` + "\n",
 		"list of objects":     `x = [{"type":"token","id":1},{"type":"secret","id":2}]` + "\n",
 		"object after a list": `x = {"fields":["name","password"],"mode":"strict"}` + "\n",
 		"JSON null":           `x = {"password":null,"name":"db"}` + "\n",
