@@ -34,7 +34,7 @@ func requireKind(t *testing.T) {
 	}
 }
 
-var sensitiveLine = regexp.MustCompile(`(?im)^.*(password|token|authorization|private.key|[A-Z2-7]{26}Aa1!).*$`)
+var sensitiveLine = regexp.MustCompile(`(?im)^.*(password|token|authorization|private.key|[A-Z2-7]{26}Aa1).*$`)
 
 func run(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
@@ -127,9 +127,9 @@ func TestGitea(t *testing.T) {
 		t.Skip("Set TEACHART_GITEA_CHART_DIR to a checkout of TeaChart/gitea")
 	}
 	const admin = "kindadmin"
-	password := rand.Text() + "Aa1!"
-	values := filepath.Join(t.TempDir(), "admin.yaml")
-	if err := os.WriteFile(values, []byte("gitea:\n  admin:\n    password: "+password+"\n"), 0600); err != nil {
+	password, dbPassword := rand.Text()+"Aa1", rand.Text()+"Aa1"
+	values := filepath.Join(t.TempDir(), "passwords.yaml")
+	if err := os.WriteFile(values, []byte("gitea:\n  admin:\n    password: "+password+"\npostgresql:\n  auth:\n    password: "+dbPassword+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ns := install(t, "gitea", "--dir", chart, "--set", "gitea.admin.username="+admin, "-f", values)

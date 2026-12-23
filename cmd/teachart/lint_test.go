@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -182,10 +183,15 @@ func TestLintGiteaChart(t *testing.T) {
 	manager := repo.NewManager(root, app.DefaultRemoteName)
 	require.NoError(t, manager.Checkout(ctx, repoName, nil, repo.CheckOutOptions{Version: "latest"}))
 
+	adminPassword, dbPassword := rand.Text(), rand.Text()
 	var out bytes.Buffer
+	globalOpts.Quiet = true
 	lintCmd := NewLintCmd(ctx, globalOpts)
 	lintCmd.SetOut(&out)
-	lintCmd.SetArgs([]string{filepath.Join(root, repoName)})
+	lintCmd.SetArgs([]string{filepath.Join(root, repoName),
+		"--set", "gitea.admin.password=" + adminPassword, "--set", "postgresql.auth.password=" + dbPassword})
 	assert.NoError(t, lintCmd.Execute())
-	assert.Contains(t, out.String(), "0 chart(s) failed")
+	// Lint errors can quote rendered values even in quiet mode.
+	redact := strings.NewReplacer(adminPassword, "[redacted]", dbPassword, "[redacted]")
+	assert.Contains(t, redact.Replace(out.String()), "0 chart(s) failed")
 }
