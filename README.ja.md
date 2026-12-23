@@ -366,9 +366,12 @@ teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
 teachart install REPO_NAME
 ```
 
-- 引数がローカルに存在するパスなら、常にそのパスを使います。
+- コマンドでチャートを指定する場合（`install`、`template`、`convert`、`lint`、`show`）、
+  引数がローカルに存在するパスなら、常にそのパスを使います。
   同名の Git リポジトリを使うには、`./` を付けずにリポジトリ名だけを指定し、
   現在のディレクトリに同名のディレクトリがないことを確認してください。
+- `upgrade` と `diff` は、インストール時に記録された取得元を使います。
+  チャートが作成したデータディレクトリなど、同名のファイルやディレクトリがあっても影響を受けません。
 - `--repo` と `oci://` アドレスは併用できません。
 - `--username` と `--password` は、Helm リポジトリと OCI レジストリのどちらにも使えます。
   OCI では、`helm registry login` や `docker login` で保存した認証情報も使います。

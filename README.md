@@ -366,9 +366,12 @@ teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
 teachart install REPO_NAME
 ```
 
-- If the argument is an existing local path, it is always used as a path.
+- When you name the chart in the command (`install`, `template`, `convert`, `lint`, `show`),
+  an existing local path is always used as a path.
   To use a git repository with the same name, write the bare name without `./`
   and make sure there is no directory with that name in the current directory.
+- `upgrade` and `diff` use the source recorded at install time. A file or directory
+  with the same name, such as a data directory created by the chart, does not affect them.
 - `--repo` and an `oci://` address are mutually exclusive.
 - `--username` and `--password` are used for both Helm repositories and OCI registries.
   For OCI, credentials saved by `helm registry login` or `docker login` are used too.

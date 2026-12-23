@@ -153,14 +153,14 @@ func TestSourceValidate(t *testing.T) {
 }
 
 func TestLocateRejectsGitSource(t *testing.T) {
-	if _, err := Locate(context.Background(), Source{Ref: "no-such-git-repo-name"}); err == nil {
+	if _, err := Locate(context.Background(), Source{Ref: "no-such-git-repo-name"}, SourceGit); err == nil {
 		t.Error("expected an error for a git source")
 	}
 }
 
 func TestLocateLocalPathIsAbsolute(t *testing.T) {
 	dir := newChartDir(t, map[string]string{"Chart.yaml": demoChartYAML})
-	got, err := Locate(context.Background(), Source{Ref: dir})
+	got, err := Locate(context.Background(), Source{Ref: dir}, SourceLocal)
 	if err != nil || got != dir {
 		t.Errorf("got %q, %v, want %q", got, err, dir)
 	}
@@ -195,7 +195,7 @@ func TestLocateFromRepo(t *testing.T) {
 	t.Setenv("HELM_REPOSITORY_CACHE", cache)
 	t.Setenv("HELM_REPOSITORY_CONFIG", filepath.Join(t.TempDir(), "repositories.yaml"))
 
-	located, err := Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: "latest"})
+	located, err := Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: "latest"}, SourceRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,12 +207,12 @@ func TestLocateFromRepo(t *testing.T) {
 		t.Fatalf("loaded chart: %v, %v", ch, err)
 	}
 
-	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: ">=9.0.0"})
+	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: server.URL, Version: ">=9.0.0"}, SourceRepo)
 	if err == nil || !strings.Contains(err.Error(), "demo") || !strings.Contains(err.Error(), ">=9.0.0") {
 		t.Errorf("expected an error naming chart and version, got %v", err)
 	}
 
-	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: "http://127.0.0.1:1"})
+	_, err = Locate(context.Background(), Source{Ref: "demo", RepoURL: "http://127.0.0.1:1"}, SourceRepo)
 	if err == nil || !strings.Contains(err.Error(), "demo") {
 		t.Errorf("expected an error naming the chart, got %v", err)
 	}

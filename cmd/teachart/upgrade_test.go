@@ -7,8 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +30,7 @@ import (
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
+	"helm.sh/helm/v3/pkg/repo"
 )
 
 func upgradeOptionsForTest(t *testing.T, r *release.Release, args ...string) *installOptions {
@@ -203,20 +208,192 @@ func TestUpgradeReleaseOptions(t *testing.T) {
 	assert.Equal(t, "def456", opts.Commit)
 }
 
-func TestUpgradeReleaseRejectsSourceChange(t *testing.T) {
-	t.Chdir(t.TempDir())
-	require.NoError(t, os.Mkdir("demo", 0700))
-	for _, source := range []string{"git", "repo"} {
-		t.Run(source, func(t *testing.T) {
-			chart := release.Chart{Ref: "demo", Name: "demo", Source: source, ChartType: "auto"}
-			if source == "repo" {
-				chart.RepoURL = "https://example.org/charts"
-			} else {
-				chart.ResolvedCommit = "abcdef"
+func demoMetadata(version string) string {
+	return "name: demo\nversion: " + version + "\n"
+}
+
+// publish tags a new version of the chart without updating the added repo.
+func (f *repoFixture) publish(version string) string {
+	f.t.Helper()
+	commit := f.commit(demoMetadata(version))
+	f.git("tag", version)
+	return commit
+}
+
+// newDemoRepo adds a git repo named demo with version 0.1.0 of teaTestChart.
+func newDemoRepo(t *testing.T) *repoFixture {
+	t.Helper()
+	f := newRepoFixture(t, "main")
+	require.NoError(t, os.CopyFS(f.dir, os.DirFS(teaTestChart(t))))
+	f.git("add", ".")
+	f.publish("0.1.0")
+	f.success("add", "demo", f.url)
+	return f
+}
+
+func setHelmDirs(t *testing.T) {
+	t.Helper()
+	cache := t.TempDir()
+	t.Setenv("HELM_REPOSITORY_CACHE", cache)
+	t.Setenv("HELM_REPOSITORY_CONFIG", filepath.Join(cache, "repositories.yaml"))
+}
+
+// newDemoHelmRepository serves version 0.1.0 of teaTestChart.
+func newDemoHelmRepository(t *testing.T) (url string, publish func(version string)) {
+	t.Helper()
+	setHelmDirs(t)
+	chart, repository := teaTestChart(t), t.TempDir()
+	publish = func(version string) {
+		t.Helper()
+		addChartFile(t, chart, "Chart.yaml", demoMetadata(version))
+		_, err := helmchart.Package(chart, repository)
+		require.NoError(t, err)
+		index, err := repo.IndexDirectory(repository, "")
+		require.NoError(t, err)
+		require.NoError(t, index.WriteFile(filepath.Join(repository, "index.yaml"), 0644))
+	}
+	publish("0.1.0")
+	server := httptest.NewServer(http.FileServer(http.Dir(repository)))
+	t.Cleanup(server.Close)
+	return server.URL, publish
+}
+
+func TestUpgradeIgnoresPathNamedLikeChart(t *testing.T) {
+	sources := map[string]func(*testing.T) (install []string, publish func(version string)){
+		"git": func(t *testing.T) ([]string, func(string)) {
+			f := newDemoRepo(t)
+			return []string{"demo"}, func(version string) {
+				f.publish(version)
+				f.success("update", "demo")
 			}
-			checkRejectedUpgrade(t, chart, "chart source changed: recorded "+source+", resolved local")
+		},
+		"repo": func(t *testing.T) ([]string, func(string)) {
+			url, publish := newDemoHelmRepository(t)
+			return []string{"demo", "--repo", url}, publish
+		},
+	}
+	paths := map[string]func(*testing.T){
+		"data directory":  func(t *testing.T) { addChartFile(t, "demo", "data/app.db", "same-named") },
+		"empty directory": func(t *testing.T) { require.NoError(t, os.Mkdir("demo", 0o755)) },
+		"file":            func(t *testing.T) { require.NoError(t, os.WriteFile("demo", []byte("same-named"), 0o644)) },
+		"chart": func(t *testing.T) {
+			addChartFile(t, "demo", "Chart.yaml", "name: same-named\nversion: 9.9.9\n")
+			addChartFile(t, "demo", "templates/compose.yaml", "services: {same-named: {image: busybox}}\n")
+		},
+	}
+	for source, setup := range sources {
+		for path, create := range paths {
+			t.Run(source+"/"+path, func(t *testing.T) {
+				install, publish := setup(t)
+				p := newTestProject(t)
+				t.Chdir(p.global.ProjectDir)
+				p.mustRun(newInstallCmd, install...)
+				want := p.record().Chart
+				require.Equal(t, source, want.Source)
+				require.Equal(t, "demo", want.Ref)
+				require.Equal(t, "0.1.0", want.ChartVersion)
+
+				create(t)
+				publish("0.2.0")
+				stdout, _ := p.preview("--set", "message=v2")
+				assert.Contains(t, stdout, "Comparing revision 1 (demo 0.1.0) with demo 0.2.0\n")
+				assert.Regexp(t, `(?m)^\+.*v2`, stdout)
+				assert.NotContains(t, stdout, "same-named")
+
+				requireUpgraded := func(version string) {
+					t.Helper()
+					got := p.record().Chart
+					want.ChartVersion, want.ResolvedCommit = version, got.ResolvedCommit
+					require.Equal(t, want, got)
+					p.requireMessage("v2")
+					require.NotContains(t, fmt.Sprint(p.generated()), "same-named")
+				}
+				p.upgrade("v2")
+				requireUpgraded("0.2.0")
+				p.mustRun(newUpgradeCmd)
+				requireUpgraded("0.2.0")
+
+				stdout, _ = p.preview("--version", "0.1.0")
+				assert.Contains(t, stdout, "with demo 0.1.0\n")
+				p.mustRun(newUpgradeCmd, "--version", "0.1.0")
+				want.Version = "0.1.0"
+				requireUpgraded("0.1.0")
+			})
+		}
+	}
+}
+
+func TestUpgradeCommitIgnoresPathNamedLikeChart(t *testing.T) {
+	f := newDemoRepo(t)
+	first := f.git("rev-parse", "HEAD")
+	second := f.publish("0.2.0")
+	f.success("update", "demo")
+	p := newTestProject(t)
+	t.Chdir(p.global.ProjectDir)
+	p.mustRun(newInstallCmd, "demo")
+	require.Equal(t, second, p.record().Chart.ResolvedCommit)
+	require.NoError(t, os.Mkdir("demo", 0o755))
+
+	stdout, _ := p.preview("--commit", first)
+	assert.Contains(t, stdout, "Comparing revision 1 (demo 0.2.0) with demo 0.1.0\n")
+	p.mustRun(newUpgradeCmd, "--commit", first)
+	got := p.record().Chart
+	assert.Equal(t, "git", got.Source)
+	assert.Equal(t, first, got.Commit)
+	assert.Equal(t, first, got.ResolvedCommit)
+	assert.Equal(t, "0.1.0", got.ChartVersion)
+}
+
+func TestUpgradeNeverSwitchesSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, want string
+		before, after      func(*testing.T, *repoFixture)
+	}{
+		{
+			name: "removed repo with a directory of the same name", source: "git",
+			want: "repo `demo` does not exist. use `repo add`",
+			after: func(t *testing.T, f *repoFixture) {
+				require.NoError(t, os.CopyFS("demo", os.DirFS(teaTestChart(t))))
+				f.success("remove", "demo")
+			},
+		},
+		{
+			name: "deleted local chart with a repo of the same name", source: "local",
+			want: "chart source changed: recorded local",
+			before: func(t *testing.T, _ *repoFixture) {
+				require.NoError(t, os.CopyFS("demo", os.DirFS(teaTestChart(t))))
+			},
+			after: func(t *testing.T, _ *repoFixture) { require.NoError(t, os.RemoveAll("demo")) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDemoRepo(t)
+			p := newTestProject(t)
+			t.Chdir(p.global.ProjectDir)
+			if tc.before != nil {
+				tc.before(t, f)
+			}
+			p.mustRun(newInstallCmd, "demo")
+			require.Equal(t, tc.source, p.record().Chart.Source)
+			tc.after(t, f)
+			err := p.previewError()
+			require.ErrorContains(t, err, tc.want)
+			require.EqualError(t, p.requireUnchanged(newUpgradeCmd), err.Error())
 		})
 	}
+}
+
+func TestUpgradeResolvesRecordedOCISource(t *testing.T) {
+	const ref = "oci://127.0.0.1:1/charts/demo"
+	setHelmDirs(t)
+	t.Chdir(t.TempDir())
+	// Windows paths cannot contain the colons of an OCI reference.
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.MkdirAll(filepath.Clean(ref), 0o755))
+		require.DirExists(t, ref)
+	}
+	chart := release.Chart{Ref: ref, Name: "demo", Source: "oci", ChartType: "auto", Version: "1.2.3"}
+	checkRejectedUpgrade(t, chart, `cannot fetch chart "`+ref+`" (version "1.2.3")`)
 }
 
 func TestUpgradeReleaseRejectsNonGitCommit(t *testing.T) {

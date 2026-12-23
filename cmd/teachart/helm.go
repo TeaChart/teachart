@@ -28,8 +28,9 @@ type helmOptions struct {
 	// outputDir is where the project will be written, empty if it is only printed.
 	outputDir string
 	// linked skips the check for symlink support, which writes to outputDir or the system temp directory.
-	linked               bool
-	expectedSource       string
+	linked bool
+	// recordedSource is the source in the release record, empty unless upgrading.
+	recordedSource       string
 	previousVolumeOwners map[string]string
 
 	chartType   string
@@ -89,6 +90,20 @@ func gitFetcher(ctx context.Context, global *options.GlobalOptions, source repo.
 	}
 }
 
+// resolveKind trusts a recorded remote source, because a data directory may have the same name as the chart.
+func resolveKind(source helmchart.Source, recorded string) (helmchart.SourceKind, error) {
+	for _, kind := range []helmchart.SourceKind{helmchart.SourceRepo, helmchart.SourceOCI, helmchart.SourceGit} {
+		if recorded == kind.String() {
+			return kind, nil
+		}
+	}
+	kind := source.Kind()
+	if recorded != "" && kind.String() != recorded {
+		return kind, fmt.Errorf("chart source changed: recorded %s, resolved %s", recorded, kind)
+	}
+	return kind, nil
+}
+
 func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, h *helmOptions, args []string, usage, checkoutFailedMsg string) (*resolvedChart, error) {
 	wantedType, err := helmchart.ParseChartType(h.chartType)
 	if err != nil {
@@ -113,9 +128,9 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		return nil, err
 	}
 
-	kind := source.Kind()
-	if h.expectedSource != "" && kind.String() != h.expectedSource {
-		return nil, fmt.Errorf("chart source changed: recorded %s, resolved %s", h.expectedSource, kind)
+	kind, err := resolveKind(source, h.recordedSource)
+	if err != nil {
+		return nil, err
 	}
 	var path string
 	var gitSource repo.DependencySource
@@ -125,7 +140,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	case kind == helmchart.SourceGit:
 		path, gitSource, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
 	default:
-		path, err = helmchart.Locate(ctx, source)
+		path, err = helmchart.Locate(ctx, source, kind)
 	}
 	if err != nil {
 		return nil, err

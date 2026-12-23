@@ -19,8 +19,9 @@ import (
 )
 
 // Locate returns a local path (directory or .tgz) for local, repository and OCI sources.
+// It follows kind even if s.Ref is also an existing local path.
 // Remote charts are downloaded into Helm's repository cache only.
-func Locate(ctx context.Context, s Source) (string, error) {
+func Locate(ctx context.Context, s Source, kind SourceKind) (string, error) {
 	if err := s.Validate(); err != nil {
 		return "", err
 	}
@@ -28,7 +29,7 @@ func Locate(ctx context.Context, s Source) (string, error) {
 		return "", err
 	}
 
-	switch s.Kind() {
+	switch kind {
 	case SourceLocal:
 		return filepath.Abs(s.Ref)
 	case SourceRepo:
