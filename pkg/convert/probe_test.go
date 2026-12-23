@@ -121,6 +121,42 @@ func TestConvertNetworkProbeTargets(t *testing.T) {
 		assert.Nil(t, web.HealthCheck)
 		assert.NotContains(t, web.Extensions[kubeKey], "composeOnlyHealthcheck")
 	}
+
+	const sibling = "port 9000 belongs to container side of the same pod, which has a different IP address in Compose"
+	for name, tc := range map[string]struct{ ports, probe, side, reason string }{
+		"sibling port":         {"", "httpGet: {port: 9000}", "", sibling},
+		"sibling TCP port":     {"", "tcpSocket: {port: 9000}", "", sibling},
+		"sibling string port":  {"", "httpGet: {port: '9000'}", "", sibling},
+		"restartable init":     {"", "httpGet: {port: 9000}", "restartPolicy: Always, ", sibling},
+		"sibling named port":   {"", "httpGet: {port: side}", "", `the container has no port named "side"`},
+		"own UDP port":         {"{containerPort: 9000, protocol: UDP}", "httpGet: {port: 9000}", "", sibling},
+		"own port":             {"{containerPort: 9000}", "httpGet: {port: 9000}", "", ""},
+		"host":                 {"", "httpGet: {port: 9000, host: example.test}", "", ""},
+		"TCP host":             {"", "tcpSocket: {port: 9000, host: example.test}", "", ""},
+		"undeclared port":      {"", "httpGet: {port: 9001}", "", ""},
+		"sibling UDP port":     {"", "httpGet: {port: 9002}", "", ""},
+		"finished init's port": {"", "httpGet: {port: 9000}", "restartPolicy: null, ", ""},
+	} {
+		side := "{name: side, image: busybox, " + tc.side + "ports: [{name: side, containerPort: 9000}, {containerPort: 9002, protocol: UDP}]}"
+		containers := "containers:\n- {name: main, image: nginx, ports: [" + tc.ports + "], livenessProbe: {" + tc.probe + "}}\n"
+		if tc.side != "" {
+			containers = "initContainers:\n- " + side + "\n" + containers
+		} else {
+			containers += "- " + side + "\n"
+		}
+		r := convertManifest(t, deployment("web", containers))
+		service := "web"
+		if tc.side == "" {
+			service = "web-main"
+		}
+		kind, _, _ := strings.Cut(tc.probe, ":")
+		var want []Warning
+		if tc.reason != "" {
+			want = []Warning{{WarningSkip, "skipped " + kind + " livenessProbe of service " + service + ": " + tc.reason}}
+		}
+		assert.Equal(t, want, r.Skipped(), name)
+		assert.Equal(t, tc.reason == "", r.Project.Services[service].HealthCheck != nil, name)
+	}
 }
 
 func TestConvertNetworkProbeTimings(t *testing.T) {

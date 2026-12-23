@@ -317,7 +317,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 	}
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
-	c.applyLivenessProbe(svc, ctr)
+	c.applyLivenessProbe(svc, w.pod, ctr)
 	if err := c.applyVolumes(svc, w, ctr, mounts); err != nil {
 		return nil, err
 	}
@@ -396,7 +396,7 @@ func resourceFrom(list corev1.ResourceList) *types.Resource {
 	return &res
 }
 
-func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Container) {
+func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container) {
 	probe := ctr.LivenessProbe
 	if probe == nil {
 		return
@@ -405,7 +405,7 @@ func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Cont
 	case probe.Exec != nil:
 		svc.HealthCheck = healthCheck(probe, append(types.HealthCheckTest{"CMD"}, probe.Exec.Command...))
 	case probe.HTTPGet != nil || probe.TCPSocket != nil:
-		c.applyNetworkProbe(svc, ctr)
+		c.applyNetworkProbe(svc, pod, ctr)
 	default:
 		kind := "unsupported"
 		if probe.GRPC != nil {
