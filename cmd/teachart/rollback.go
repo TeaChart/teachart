@@ -97,6 +97,7 @@ func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, rev
 	entry.Release.UpdatedAt = now
 	if isHelmRelease(&target.Release) {
 		entry.Release.VolumeOwners = mergeVolumeOwners(target.Release.VolumeOwners, current.VolumeOwners)
+		entry.Release.SubPathVolumes = mergeSubPathVolumes(&target.Release, current, entry.Release.VolumeOwners)
 	}
 	started, err := startRevision(ctx, cmd, opts, history, current, &entry)
 	if err != nil {
@@ -168,6 +169,19 @@ func mergeVolumeOwners(target, current map[string]string) map[string]string {
 		}
 	}
 	return merged
+}
+
+// mergeSubPathVolumes keeps the modes of the target's volumes, because its files mount them, and those
+// of the volumes that mergeVolumeOwners adds.
+func mergeSubPathVolumes(target, current *release.Release, owners map[string]string) []string {
+	merged := slices.Clone(target.SubPathVolumes)
+	for _, name := range current.SubPathVolumes {
+		if _, inTarget := target.VolumeOwners[name]; !inTarget && owners[name] != "" {
+			merged = append(merged, name)
+		}
+	}
+	slices.Sort(merged)
+	return slices.Compact(merged)
 }
 
 func reportOtherServices(ctx context.Context, cmd *cobra.Command, started *startedRevision, target int) {

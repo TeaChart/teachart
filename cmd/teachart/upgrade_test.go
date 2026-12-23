@@ -168,6 +168,89 @@ func TestUpgradeVolumeOwnership(t *testing.T) {
 	require.Equal(t, map[string]string{"data": second.VolumeOwners["data-beta"]}, fresh.VolumeOwners)
 }
 
+func TestUpgradeKeepsWholeClaimVolumes(t *testing.T) {
+	chart := writePackageChart(t, map[string]string{
+		"Chart.yaml":  "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		"values.yaml": "subPath: \"\"\nnames: [db]\n",
+		"templates/all.yaml": `{{- range .Values.names }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: {{ . }}}
+spec:
+  serviceName: peers
+  template:
+    spec:
+      containers: [{name: main, image: postgres, volumeMounts: [{name: {{ . }}, mountPath: /data, subPath: "{{ $.Values.subPath }}"}]}]
+  volumeClaimTemplates: [{metadata: {name: {{ . }}}, spec: {accessModes: [ReadWriteOnce]}}]
+---
+{{- end }}
+`,
+	})
+	const warning = "WARNING: skipped subPath pg of volume claim template db in StatefulSet db: the whole volume is mounted instead"
+	requireSubPaths := func(t *testing.T, p *testProject, want map[string]string, recorded ...string) {
+		t.Helper()
+		for service, subPath := range want {
+			mounts := p.client.project.Services[service].Volumes
+			require.Len(t, mounts, 1)
+			got := ""
+			if mounts[0].Volume != nil {
+				got = mounts[0].Volume.Subpath
+			}
+			assert.Equal(t, subPath, got, service)
+		}
+		assert.Equal(t, recorded, p.record().SubPathVolumes)
+		assert.Equal(t, 1, p.record().SchemaVersion)
+	}
+
+	t.Run("old record", func(t *testing.T) {
+		// Without a subPath, the record is the same as that of a version that ignores subPaths.
+		p := newTestProject(t)
+		p.mustRun(newInstallCmd, "--dir", chart)
+		raw, err := os.ReadFile(release.Path(p.path()))
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "subPathVolumes")
+
+		require.ErrorContains(t, p.requireUnchanged(newUpgradeCmd, "--set", "subPath=pg", "--strict"), "skipped subPath pg")
+		_, stderr := p.mustRun(newUpgradeCmd, "--set", "subPath=pg,names={db,extra}")
+		assert.Equal(t, 1, strings.Count(stderr, warning))
+		assert.Contains(t, stderr, "README")
+		assert.NotContains(t, stderr, "StatefulSet extra")
+		requireSubPaths(t, p, map[string]string{"db": "", "extra": "pg"}, "extra")
+		_, stderr = p.mustRun(newUpgradeCmd)
+		assert.Contains(t, stderr, warning)
+		requireSubPaths(t, p, map[string]string{"db": "", "extra": "pg"}, "extra")
+
+		p.mustRun(newRollbackCmd, "1")
+		requireSubPaths(t, p, map[string]string{"db": ""}, "extra")
+		p.mustRun(newUpgradeCmd, "--set", "subPath=pg,names={db,extra}")
+		requireSubPaths(t, p, map[string]string{"db": "", "extra": "pg"}, "extra")
+	})
+
+	t.Run("new install", func(t *testing.T) {
+		p := newTestProject(t)
+		_, stderr := p.mustRun(newInstallCmd, "--dir", chart, "--set", "subPath=pg", "--strict")
+		assert.NotContains(t, stderr, "subPath")
+		requireSubPaths(t, p, map[string]string{"db": "pg"}, "db")
+		for _, subPath := range []string{"pg", "other"} {
+			p.mustRun(newUpgradeCmd, "--set", "subPath="+subPath)
+			requireSubPaths(t, p, map[string]string{"db": subPath}, "db")
+			assert.NotContains(t, p.client.project.Services["db-volume-permissions"].Command[2], "guard")
+		}
+		p.mustRun(newRollbackCmd, "1")
+		requireSubPaths(t, p, map[string]string{"db": "pg"}, "db")
+	})
+}
+
+func TestMergeSubPathVolumes(t *testing.T) {
+	target := &release.Release{VolumeOwners: map[string]string{"whole": "a", "sub": "b"}, SubPathVolumes: []string{"sub"}}
+	current := &release.Release{
+		VolumeOwners:   map[string]string{"whole": "a", "sub": "b", "added": "c", "renamed": "b"},
+		SubPathVolumes: []string{"added", "renamed", "whole"},
+	}
+	owners := mergeVolumeOwners(target.VolumeOwners, current.VolumeOwners)
+	assert.Equal(t, []string{"added", "sub"}, mergeSubPathVolumes(target, current, owners))
+	assert.Equal(t, []string{"sub"}, target.SubPathVolumes)
+}
 func TestUpgradeReleaseOptions(t *testing.T) {
 	r := &release.Release{
 		Chart:       release.Chart{Ref: "demo", Source: "git", ChartType: "auto", Version: "latest"},
