@@ -164,7 +164,7 @@ func serviceOfContainer(w *workload, container string) string {
 	return w.mainServices[0]
 }
 
-func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePort, w *workload) (int, bool) {
+func targetPort(port corev1.ServicePort, w *workload) (int, bool) {
 	target := port.TargetPort
 	if target.StrVal == "" && target.IntVal == 0 {
 		return int(port.Port), true
@@ -182,8 +182,15 @@ func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePor
 			}
 		}
 	}
-	c.warn(WarningSkip, "skipped port %d of Service %s: named targetPort %s is not declared by %s %s", port.Port, svc.Name, target.StrVal, w.kind, w.name)
 	return 0, false
+}
+
+func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePort, w *workload) (int, bool) {
+	target, ok := targetPort(port, w)
+	if !ok {
+		c.warn(WarningSkip, "skipped port %d of Service %s: named targetPort %s is not declared by %s %s", port.Port, svc.Name, port.TargetPort.StrVal, w.kind, w.name)
+	}
+	return target, ok
 }
 
 func addPort(svc *types.ServiceConfig, port types.ServicePortConfig) {

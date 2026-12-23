@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 type skipGroup struct {
 	noun   string
 	suffix string
+	hint   string
 }
 
 type workload struct {
@@ -75,6 +77,9 @@ type converter struct {
 	onPodIP    map[string][]func(string)
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
+	ingresses  []networkingv1.Ingress
+	// ingressSecrets are keyed by namespace/name and include hooks.
+	ingressSecrets map[string]ingressSecret
 
 	services          map[string]*types.ServiceConfig
 	volumes           types.Volumes
@@ -87,6 +92,7 @@ type converter struct {
 	secretEnv         map[string]map[string]bool
 	networkProbes     map[string]bool
 	probeService      string
+	ingressService    string
 	subPathVolumes    map[string][]string
 
 	skipped  map[skipGroup][]string
@@ -102,6 +108,7 @@ func newConverter(opts Options) *converter {
 		onPodIP:           map[string][]func(string){},
 		configMaps:        map[string]corev1.ConfigMap{},
 		secrets:           map[string]corev1.Secret{},
+		ingressSecrets:    map[string]ingressSecret{},
 		services:          map[string]*types.ServiceConfig{},
 		volumes:           types.Volumes{},
 		configs:           types.Configs{},
@@ -144,12 +151,15 @@ func (c *converter) reportSkipped() {
 		if groups[i].noun != groups[j].noun {
 			return groups[i].noun < groups[j].noun
 		}
-		return groups[i].suffix < groups[j].suffix
+		if groups[i].suffix != groups[j].suffix {
+			return groups[i].suffix < groups[j].suffix
+		}
+		return groups[i].hint < groups[j].hint
 	})
 	for _, group := range groups {
 		names := append([]string(nil), c.skipped[group]...)
 		sort.Strings(names)
-		c.warn(WarningSkip, "skipped %d %s resource(s)%s: %s", len(names), group.noun, group.suffix, strings.Join(names, ", "))
+		c.warn(WarningSkip, "skipped %d %s resource(s)%s: %s%s", len(names), group.noun, group.suffix, strings.Join(names, ", "), group.hint)
 	}
 }
 
@@ -199,6 +209,14 @@ func (c *converter) collect(obj object) error {
 	if noun != "" {
 		c.skipResource(noun, "", obj.displayName())
 		c.manifests = append(c.manifests, obj)
+		if hooks := splitHooks(obj.meta.Annotations[hookAnnotation]); obj.kind == "Secret" && c.opts.Ingress &&
+			(slices.Contains(hooks, hookPreInstall) || slices.Contains(hooks, hookPostInstall)) {
+			var secret corev1.Secret
+			if err := obj.decode(&secret); err != nil {
+				return err
+			}
+			c.collectTLSSecret(secret, true)
+		}
 		return nil
 	}
 
@@ -216,6 +234,7 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		c.secrets[secret.Name] = secret
+		c.collectTLSSecret(secret, false)
 	case "Service":
 		var svc corev1.Service
 		if err := obj.decode(&svc); err != nil {
@@ -272,6 +291,8 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		w = &workload{podLabels: pod.Labels, pod: pod.Spec}
+	case "Ingress":
+		return c.collectIngress(obj)
 	default:
 		c.skipResource(obj.kind, "", obj.displayName())
 		c.manifests = append(c.manifests, obj)

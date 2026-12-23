@@ -112,6 +112,9 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 	}
 	c.applyServices()
 	c.addPreInstallDependencies()
+	if err := c.addIngressProxy(); err != nil {
+		return nil, err
+	}
 	c.reportPortConflicts()
 	c.reportSkipped()
 
@@ -123,6 +126,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		SubPathVolumes:    c.subPathVolumes,
 		ServiceIdentities: c.serviceIdentities,
 		SecretEnv:         c.secretEnvNames(),
+		IngressService:    c.ingressService,
 	}
 	content, err := result.MarshalYAML()
 	if err != nil {

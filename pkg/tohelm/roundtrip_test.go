@@ -3,14 +3,24 @@
 package tohelm
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"maps"
+	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -20,8 +30,10 @@ import (
 	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
+	networking "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"sigs.k8s.io/yaml"
 )
 
 func produce(t *testing.T, manifest string) *types.Project {
@@ -31,7 +43,13 @@ func produce(t *testing.T, manifest string) *types.Project {
 
 func produceWith(t *testing.T, manifest string, noSymlinks bool) *types.Project {
 	t.Helper()
-	r, err := convert.Convert([]convert.Input{{Name: "input.yaml", Content: manifest}}, convert.Options{ProjectName: "demo", Namespace: "compose-ns", NoSymlinks: noSymlinks})
+	return produceOptions(t, manifest, convert.Options{NoSymlinks: noSymlinks})
+}
+
+func produceOptions(t *testing.T, manifest string, options convert.Options) *types.Project {
+	t.Helper()
+	options.ProjectName, options.Namespace = "demo", "compose-ns"
+	r, err := convert.Convert([]convert.Input{{Name: "input.yaml", Content: manifest}}, options)
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, r.Write(dir))
@@ -1351,4 +1369,114 @@ spec: {containers: [{name: cache, image: valkey}]}
 		require.NoError(t, err)
 		require.Equal(t, publish, decode[core.Service](t, render(t, r), "Service/peers").Spec.PublishNotReadyAddresses)
 	}
+}
+
+func TestIngressRoundTrip(t *testing.T) {
+	eachLayout(t, func(t *testing.T, noSymlinks bool) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"a.test"}}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		require.NoError(t, err)
+		keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+		require.NoError(t, err)
+		certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		private := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+		secret := func(name, kind, extra string, crt []byte) string {
+			return fmt.Sprintf("---\napiVersion: v1\nkind: Secret\nmetadata: {name: %s%s}\ntype: %s\ndata: {tls.crt: %s, tls.key: %s}\n",
+				name, extra, kind, base64.StdEncoding.EncodeToString(crt), base64.StdEncoding.EncodeToString(private))
+		}
+		ingress := `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/enable-cors: "{{ not a template }}"
+spec:
+  ingressClassName: nginx
+  tls:
+    - {hosts: [a.test], secretName: own}
+    - {hosts: [b.test], secretName: mounted}
+    - {hosts: [c.test], secretName: opaque}
+    - {hosts: [d.test], secretName: broken}
+    - {hosts: [e.test], secretName: hooked}
+  rules:
+    - host: a.test
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: web, port: {name: http}}}}
+`
+		p := produceOptions(t, ingress+`---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: web}, ports: [{name: http, port: 80}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: nginx
+          volumeMounts:
+            - {name: tls, mountPath: /tls}
+            - {name: tls, mountPath: /single.key, subPath: tls.key}
+      volumes: [{name: tls, secret: {secretName: mounted}}]
+`+secret("own", "kubernetes.io/tls", "", certificate)+secret("mounted", "kubernetes.io/tls", "", append(certificate, '\n'))+
+			secret("opaque", "Opaque", "", certificate)+secret("broken", "kubernetes.io/tls", "", []byte("no certificate"))+
+			secret("hooked", "kubernetes.io/tls", ", annotations: {helm.sh/hook: pre-install}", certificate),
+			convert.Options{NoSymlinks: noSymlinks, Ingress: true})
+		require.Contains(t, p.Services, "teachart-ingress")
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		require.Equal(t, []convert.Warning{{Kind: convert.WarningSkip, Message: "web: skipped networks"}}, r.Warnings)
+		for name, content := range r.Files {
+			require.NotContains(t, content, "teachart-ingress", name)
+		}
+		docs := render(t, r)
+		require.ElementsMatch(t, []string{"Deployment/web", "Service/web", "Ingress/web", "Secret/own", "Secret/mounted", "Secret/opaque", "Secret/broken", "Secret/hooked"},
+			slices.Collect(maps.Keys(docs)))
+
+		var original networking.Ingress
+		require.NoError(t, yaml.Unmarshal([]byte(ingress), &original))
+		require.Equal(t, original, decode[networking.Ingress](t, docs, "Ingress/web"))
+		for name, want := range map[string]struct {
+			kind core.SecretType
+			crt  string
+		}{
+			"own":     {core.SecretTypeTLS, string(certificate)},
+			"mounted": {core.SecretTypeTLS, string(certificate) + "\n"},
+			"opaque":  {core.SecretTypeOpaque, string(certificate)},
+			"broken":  {core.SecretTypeTLS, "no certificate"},
+			"hooked":  {core.SecretTypeTLS, string(certificate)},
+		} {
+			got := decode[core.Secret](t, docs, "Secret/"+name)
+			require.Equal(t, want.kind, got.Type, name)
+			require.Equal(t, want.crt, string(got.Data["tls.crt"]), name)
+			require.True(t, bytes.Equal(private, got.Data["tls.key"]), name)
+			require.Len(t, got.Data, 2, name)
+		}
+
+		pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+		require.Len(t, pod.Volumes, 2)
+		paths := map[string]string{}
+		for _, volume := range pod.Volumes {
+			i := slices.IndexFunc(pod.Containers[0].VolumeMounts, func(mount core.VolumeMount) bool { return mount.Name == volume.Name })
+			mount := pod.Containers[0].VolumeMounts[i]
+			for _, item := range volume.Secret.Items {
+				if mount.SubPath == "" || mount.SubPath == item.Path {
+					paths[path.Join(mount.MountPath, strings.TrimPrefix(item.Path, mount.SubPath))] = volume.Secret.SecretName + "/" + item.Key
+				}
+			}
+		}
+		// The private key is the same in all Secrets, so the file from it alone may come from any of them.
+		require.Contains(t, paths["/single.key"], "/tls.key")
+		delete(paths, "/single.key")
+		require.Equal(t, map[string]string{"/tls/tls.crt": "mounted/tls.crt", "/tls/tls.key": "mounted/tls.key"}, paths)
+	})
 }

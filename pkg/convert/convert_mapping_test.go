@@ -519,7 +519,7 @@ func TestConvertSkipsUnsupportedResources(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
-		"skip: skipped 2 Ingress resource(s): demo-api, demo-web",
+		"skip: skipped 2 Ingress resource(s): demo-api, demo-web; use --ingress to serve them through a local reverse proxy",
 		"skip: skipped 1 ServiceAccount resource(s): demo",
 		"skip: skipped 1 pre-delete hook resource(s): hooked",
 		"skip: skipped 2 test hook resource(s): demo-test, probe",

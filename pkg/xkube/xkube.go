@@ -88,6 +88,15 @@ type Workload struct {
 	LivenessProbe          *corev1.Probe       `json:"livenessProbe,omitempty"`
 	ReadinessProbe         *corev1.Probe       `json:"readinessProbe,omitempty"`
 	StartupProbe           *corev1.Probe       `json:"startupProbe,omitempty"`
+	TLSSecrets             []TLSSecret         `json:"tlsSecrets,omitempty"`
+}
+
+// TLSSecret describes a Secret that an Ingress uses. Data maps its keys to Compose secrets.
+type TLSSecret struct {
+	Name string `json:"name"`
+	// Type is kubernetes.io/tls if empty.
+	Type string            `json:"type,omitempty"`
+	Data map[string]string `json:"data"`
 }
 
 type StatefulSet struct {
@@ -339,6 +348,20 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 	if s := w.PodSecurityContext; s != nil {
 		if err := validatePodSecurity(path+".podSecurityContext", s); err != nil {
 			return w, err
+		}
+	}
+	for i, secret := range w.TLSSecrets {
+		field := fmt.Sprintf("%s.tlsSecrets[%d]", path, i)
+		if len(validation.IsDNS1123Subdomain(secret.Name)) != 0 {
+			return w, fmt.Errorf("%s.name: expected a DNS name", field)
+		}
+		if len(secret.Data) == 0 {
+			return w, fmt.Errorf("%s.data: required", field)
+		}
+		for key, source := range secret.Data {
+			if len(validation.IsConfigMapKey(key)) != 0 || source == "" {
+				return w, fmt.Errorf("%s.data.%s: expected a Secret key and the name of a Compose secret", field, key)
+			}
 		}
 	}
 	if s := w.StatefulSet; s != nil {
