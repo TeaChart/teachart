@@ -1,0 +1,47 @@
+{{- if .Values.database.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: database
+spec:
+  clusterIP: None
+  selector:
+    {{- include "probe-chart.labels" (dict "root" . "name" "database") | nindent 4 }}
+  ports:
+    - name: database
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: database
+  labels:
+    {{- include "probe-chart.labels" (dict "root" . "name" "database") | nindent 4 }}
+spec:
+  serviceName: database
+  selector:
+    matchLabels:
+      {{- include "probe-chart.labels" (dict "root" . "name" "database") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "probe-chart.labels" (dict "root" . "name" "database") | nindent 8 }}
+    spec:
+      containers:
+        - name: database
+          image: {{ .Values.database.image | quote }}
+          command: {{ include "probe-chart.idle" . }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: {{ .Values.database.subPath | quote }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: {{ .Values.database.size }}
+{{- end }}

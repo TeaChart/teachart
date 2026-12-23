@@ -1,0 +1,42 @@
+{{- if .Values.files.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-files
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.files.size }}
+{{- range $name, $subPath := dict "files-first" .Values.files.first.subPath "files-second" .Values.files.second.subPath }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "probe-chart.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "probe-chart.labels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "probe-chart.labels" (dict "root" $ "name" $name) | nindent 8 }}
+    spec:
+      containers:
+        - name: files
+          image: {{ $.Values.files.image | quote }}
+          command: {{ include "probe-chart.idle" $ }}
+          volumeMounts:
+            - name: files
+              mountPath: /data
+              subPath: {{ $subPath | quote }}
+      volumes:
+        - name: files
+          persistentVolumeClaim:
+            claimName: shared-files
+{{- end }}
+{{- end }}

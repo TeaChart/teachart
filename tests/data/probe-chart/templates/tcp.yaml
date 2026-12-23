@@ -1,0 +1,29 @@
+{{- if .Values.tcp.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tcp
+  labels:
+    {{- include "probe-chart.labels" (dict "root" . "name" "tcp") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "probe-chart.labels" (dict "root" . "name" "tcp") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "probe-chart.labels" (dict "root" . "name" "tcp") | nindent 8 }}
+    spec:
+      containers:
+        - name: tcp
+          image: {{ .Values.tcp.image | quote }}
+          args: ["-protocol", "tcp", "-port", "9000"]
+          ports:
+            - name: tcp
+              containerPort: 9000
+          livenessProbe:
+            tcpSocket:
+              port: 9000
+            periodSeconds: 5
+            timeoutSeconds: 2
+{{- end }}

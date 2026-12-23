@@ -1,0 +1,6 @@
+apiVersion: v2
+name: probe-chart
+description: Standard Helm chart used to test HTTP and TCP probes and PVC sub-paths
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
