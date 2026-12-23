@@ -71,7 +71,8 @@ func previewUpgrade(ctx context.Context, cmd *cobra.Command, opts *installOption
 		return err
 	}
 	if len(opts.services) > 0 {
-		_, _ = fmt.Fprintf(stderr, "NOTICE: the changes cover all generated files, but the upgrade deploys only these services and their dependencies: %s\n", strings.Join(opts.services, ", "))
+		services := withIngressService(opts.services, project.ingressService)
+		_, _ = fmt.Fprintf(stderr, "NOTICE: the changes cover all generated files, but the upgrade deploys only these services and their dependencies: %s\n", strings.Join(services, ", "))
 	}
 	return printChanges(cmd.OutOrStdout(), opts, baseline, project)
 }

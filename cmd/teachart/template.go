@@ -37,6 +37,9 @@ func NewTemplateCmd(ctx context.Context, globalOptions *options.GlobalOptions) *
 		Use:   "template REPO_NAME",
 		Short: "Render templates locally",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.helm.checkIngress(cmd.Flags()); err != nil {
+				return err
+			}
 			chart, err := resolveChart(ctx, globalOptions, opts.ChartOptions, opts.helm, args, cmd.UseLine(), "checkout failed")
 			if err != nil {
 				return err

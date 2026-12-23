@@ -69,6 +69,10 @@ type Helm struct {
 	KubeVersion string `json:"kubeVersion"`
 	PublishAll  bool   `json:"publishAll"`
 	Strict      bool   `json:"strict"`
+	Ingress     bool   `json:"ingress,omitempty"`
+	// The ports stay recorded while Ingress is off, and are 0 if it was never on.
+	IngressHTTPPort  int `json:"ingressHTTPPort,omitempty"`
+	IngressHTTPSPort int `json:"ingressHTTPSPort,omitempty"`
 }
 
 func Path(tempDir string) string {

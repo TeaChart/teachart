@@ -172,6 +172,7 @@ func TestDiffHelp(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"version", "commit", "reset-values", "show-secrets", "username", "password", "private-key",
 		"namespace", "kube-version", "publish-all", "strict",
+		"ingress", "ingress-http-port", "ingress-https-port",
 		"values", "set", "set-string", "set-file", "set-json", "set-literal",
 	}, flags)
 	for _, out := range []string{diffHelp, upgradeHelp} {

@@ -33,7 +33,7 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 	for _, name := range entry.ComposeFiles {
 		projectOptions.ConfigPaths = append(projectOptions.ConfigPaths, filepath.Join(tempDir, filepath.FromSlash(name)))
 	}
-	client, err := opts.newClient(opts.services, projectOptions)
+	client, err := opts.newClient(withIngressService(opts.services, entry.IngressService), projectOptions)
 	if err != nil {
 		return nil, errors.Wrap(err, "Create compose client error")
 	}

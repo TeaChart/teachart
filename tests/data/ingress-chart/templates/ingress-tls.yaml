@@ -1,0 +1,62 @@
+{{- with .Values.tls }}
+{{- if .enabled }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: own-certificate
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ required "Set tls.certificate to a PEM certificate" .certificate | b64enc }}
+  tls.key: {{ required "Set tls.key to the PEM key of tls.certificate" .key | b64enc }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tls
+spec:
+  tls:
+    - hosts:
+        - {{ .certHost | quote }}
+        {{- with .mismatchHost }}
+        - {{ . | quote }}
+        {{- end }}
+      secretName: own-certificate
+    - hosts:
+        - {{ .missingHost | quote }}
+      secretName: missing-certificate
+  rules:
+    {{- range $host := compact (list .certHost .mismatchHost) }}
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.web" $ | nindent 14 }}
+    {{- end }}
+    - host: {{ .missingHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.api" $ | nindent 14 }}
+{{- if .anyHost }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tls-any-host
+spec:
+  tls:
+    - {}
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.api" $ | nindent 14 }}
+{{- end }}
+{{- end }}
+{{- end }}

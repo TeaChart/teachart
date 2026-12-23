@@ -50,7 +50,7 @@ func (c *converter) matchWorkloads(svc corev1.Service) []*workload {
 	selector := labels.SelectorFromSet(svc.Spec.Selector)
 	var matched []*workload
 	for _, w := range c.workloads {
-		if len(w.mainServices) > 0 && selector.Matches(labels.Set(w.podLabels)) {
+		if len(w.mainServices) > 0 && w.namespace == c.namespaceOr(svc.Namespace) && selector.Matches(labels.Set(w.podLabels)) {
 			matched = append(matched, w)
 		}
 	}
@@ -142,29 +142,17 @@ func (c *converter) publishPorts(svc corev1.Service, matched []*workload) {
 // publishTarget picks the service of the workload whose container declares the
 // target port, falling back to the first service of the workload.
 func publishTarget(w *workload, target int, targetName string) string {
-	for _, ctr := range w.pod.Containers {
+	for i, ctr := range w.pod.Containers {
 		for _, p := range ctr.Ports {
 			if int(p.ContainerPort) == target || (targetName != "" && p.Name == targetName) {
-				return serviceOfContainer(w, ctr.Name)
+				return w.mainServices[i]
 			}
 		}
 	}
 	return w.mainServices[0]
 }
 
-func serviceOfContainer(w *workload, container string) string {
-	if len(w.pod.Containers) == 1 {
-		return w.mainServices[0]
-	}
-	for _, name := range w.mainServices {
-		if strings.HasSuffix(name, "-"+container) {
-			return name
-		}
-	}
-	return w.mainServices[0]
-}
-
-func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePort, w *workload) (int, bool) {
+func targetPort(port corev1.ServicePort, w *workload) (int, bool) {
 	target := port.TargetPort
 	if target.StrVal == "" && target.IntVal == 0 {
 		return int(port.Port), true
@@ -182,8 +170,15 @@ func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePor
 			}
 		}
 	}
-	c.warn(WarningSkip, "skipped port %d of Service %s: named targetPort %s is not declared by %s %s", port.Port, svc.Name, target.StrVal, w.kind, w.name)
 	return 0, false
+}
+
+func (c *converter) resolveTargetPort(svc corev1.Service, port corev1.ServicePort, w *workload) (int, bool) {
+	target, ok := targetPort(port, w)
+	if !ok {
+		c.warn(WarningSkip, "skipped port %d of Service %s: named targetPort %s is not declared by %s %s", port.Port, svc.Name, port.TargetPort.StrVal, w.kind, w.name)
+	}
+	return target, ok
 }
 
 func addPort(svc *types.ServiceConfig, port types.ServicePortConfig) {

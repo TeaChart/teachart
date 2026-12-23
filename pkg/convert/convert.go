@@ -39,6 +39,11 @@ type Options struct {
 	PreviousSubPathVolumes map[string][]string
 	// NoSymlinks mounts ConfigMap and Secret directories file by file, without the links kubelet creates.
 	NoSymlinks bool
+	// Ingress adds a reverse proxy service that serves all Ingresses.
+	Ingress bool
+	// IngressHTTPPort and IngressHTTPSPort are the host ports of the proxy; 0 means 80 and 443.
+	IngressHTTPPort  int
+	IngressHTTPSPort int
 }
 
 type WarningKind int
@@ -84,6 +89,8 @@ type Result struct {
 	// SecretEnv lists, per Compose service, the environment variables for which any entry takes its
 	// value from a Secret, also if a later entry overwrites it.
 	SecretEnv map[string][]string
+	// IngressService is the Compose service name of the generated proxy, empty if there is none.
+	IngressService string
 }
 
 // Convert maps all documents of inputs to a compose project and validates it
@@ -105,6 +112,9 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 	}
 	c.applyServices()
 	c.addPreInstallDependencies()
+	if err := c.addIngressProxy(); err != nil {
+		return nil, err
+	}
 	c.reportPortConflicts()
 	c.reportSkipped()
 
@@ -116,6 +126,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		SubPathVolumes:    c.subPathVolumes,
 		ServiceIdentities: c.serviceIdentities,
 		SecretEnv:         c.secretEnvNames(),
+		IngressService:    c.ingressService,
 	}
 	content, err := result.MarshalYAML()
 	if err != nil {

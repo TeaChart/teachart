@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    {{- include "ingress-chart.labels" (dict "root" . "name" "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: web
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    {{- include "ingress-chart.labels" (dict "root" . "name" "web") | nindent 4 }}
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ingress-chart.labels" (dict "root" . "name" "web") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ingress-chart.labels" (dict "root" . "name" "web") | nindent 8 }}
+    spec:
+      containers:
+        - name: web
+          image: {{ .Values.image | quote }}
+          args: ["-name", "web", "-port", "8080"]
+          ports:
+            - name: web
+              containerPort: 8080

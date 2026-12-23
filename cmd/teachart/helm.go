@@ -39,6 +39,10 @@ type helmOptions struct {
 	kubeVersion string
 	publishAll  bool
 	strict      bool
+
+	ingress          bool
+	ingressHTTPPort  int
+	ingressHTTPSPort int
 }
 
 func addHelmFlags(f *pflag.FlagSet, h *helmOptions) {
@@ -55,6 +59,28 @@ func addHelmRenderFlags(f *pflag.FlagSet, h *helmOptions) {
 	f.StringVar(&h.kubeVersion, "kube-version", "", "Kubernetes version used for .Capabilities.KubeVersion, used by standard Helm charts")
 	f.BoolVar(&h.publishAll, "publish-all", false, "also publish ClusterIP services to the host as port:targetPort, used by standard Helm charts")
 	f.BoolVar(&h.strict, "strict", false, "fail if any resource or field of a standard Helm chart is skipped")
+	f.BoolVar(&h.ingress, "ingress", false, "add a reverse proxy that serves the Ingress hosts and paths on this machine, used by standard Helm charts")
+	f.IntVar(&h.ingressHTTPPort, "ingress-http-port", 80, "host port of the --ingress proxy for HTTP")
+	f.IntVar(&h.ingressHTTPSPort, "ingress-https-port", 443, "host port of the --ingress proxy for HTTPS, only used if an Ingress has TLS hosts")
+}
+
+// checkIngress must run after the release record is applied, which may enable Ingress.
+func (h *helmOptions) checkIngress(flags *pflag.FlagSet) error {
+	for _, port := range []struct {
+		flag  string
+		value int
+	}{{"ingress-http-port", h.ingressHTTPPort}, {"ingress-https-port", h.ingressHTTPSPort}} {
+		if !h.ingress {
+			if flags.Changed(port.flag) {
+				return fmt.Errorf("--%s requires --ingress", port.flag)
+			}
+			continue
+		}
+		if port.value < 1 || port.value > 65535 {
+			return fmt.Errorf("invalid --%s %d: expected a port from 1 to 65535", port.flag, port.value)
+		}
+	}
+	return nil
 }
 
 type resolvedChart struct {
@@ -261,6 +287,9 @@ func convertHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *he
 		PreviousVolumeOwners:   h.previousVolumeOwners,
 		PreviousSubPathVolumes: h.previousSubPathVolumes,
 		NoSymlinks:             !h.linked && !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
+		Ingress:                h.ingress,
+		IngressHTTPPort:        h.ingressHTTPPort,
+		IngressHTTPSPort:       h.ingressHTTPSPort,
 	})
 	if err != nil {
 		return nil, nil, err

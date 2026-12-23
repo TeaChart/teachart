@@ -70,6 +70,9 @@ directories. Values flags apply when rendering charts.`,
 }
 
 func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) error {
+	if err := opts.helm.checkIngress(cmd.Flags()); err != nil {
+		return err
+	}
 	output := opts.output
 	if output == "" {
 		output = opts.GetProjectName() + "-compose"

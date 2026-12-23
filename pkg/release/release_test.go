@@ -68,10 +68,12 @@ func TestReleaseHelmMetadata(t *testing.T) {
 	}
 	r.VolumeOwners = map[string]string{"data": "team/StatefulSet/db/0/data"}
 	r.SubPathVolumes = map[string][]string{"data": {"a/b", "pg"}}
+	r.Helm = Helm{Ingress: true, IngressHTTPPort: 8080, IngressHTTPSPort: 8443}
 	require.NoError(t, Write(dir, r))
 	got, err := Read(dir)
 	require.NoError(t, err)
 	require.Equal(t, 1, got.SchemaVersion)
+	require.Equal(t, r.Helm, got.Helm)
 	require.Equal(t, r.ServiceIdentities, got.ServiceIdentities)
 	require.Equal(t, r.VolumeOwners, got.VolumeOwners)
 	require.Equal(t, r.SubPathVolumes, got.SubPathVolumes)

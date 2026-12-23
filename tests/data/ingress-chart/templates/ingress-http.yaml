@@ -1,0 +1,63 @@
+{{- if .Values.http.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: http
+spec:
+  rules:
+    - host: {{ .Values.http.webHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.web" . | nindent 14 }}
+          - path: {{ .Values.http.apiPath | quote }}
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+          - path: /exact
+            pathType: Exact
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+    - host: {{ .Values.http.apiHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+    - host: {{ .Values.http.wildcardHost | quote }}
+      http:
+        paths:
+          - path: /only
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.web" . | nindent 14 }}
+{{- end }}
+{{- if .Values.defaultBackend.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: default
+spec:
+  defaultBackend:
+    {{- include "ingress-chart.api" . | nindent 4 }}
+{{- end }}
+{{- if .Values.invalidBackend.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: invalid
+spec:
+  rules:
+    - host: {{ .Values.http.webHost | quote }}
+      http:
+        paths:
+          - path: {{ .Values.invalidBackend.path | quote }}
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.backend" (dict "name" "absent" "port" (dict "number" 80)) | nindent 14 }}
+{{- end }}

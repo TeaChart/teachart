@@ -220,12 +220,16 @@ func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFil
 		sources = append(sources, object{"configMap": volume["configMap"]})
 	}
 	if len(secrets) > 0 {
-		items, err := b.fileObject(p, name, secrets, dir, true)
-		if err != nil {
-			return err
+		secretName, items := b.tlsSecretItems(secrets, dir)
+		if secretName == "" {
+			secretName = name
+			var err error
+			if items, err = b.fileObject(p, name, secrets, dir, true); err != nil {
+				return err
+			}
 		}
-		volume["secret"] = object{"secretName": name, "items": items}
-		sources = append(sources, object{"secret": object{"name": name, "items": items}})
+		volume["secret"] = object{"secretName": secretName, "items": items}
+		sources = append(sources, object{"secret": object{"name": secretName, "items": items}})
 	}
 	if len(sources) > 1 {
 		volume = object{"projected": object{"sources": sources}}

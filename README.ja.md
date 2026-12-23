@@ -445,7 +445,8 @@ teachart lint ./mychart -p demo
 | `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` は Pod 内で複数回マウントしない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
-| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
+| Ingress（`networking.k8s.io/v1`） | `--ingress` を指定すると、すべての Ingress を処理するリバースプロキシのサービスを 1 つ追加。「Ingress」を参照。指定しない場合はスキップし、警告でこのフラグを案内 |
+| HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD など、その他の未知の種類 | スキップ。種類ごとに 1 件の警告を表示し、スキップしたリソース数を通知 |
 
 `emptyDir` をマウントする Pod、または `fsGroup` を設定して PVC をマウントする Pod の通常コンテナか初期化コンテナのいずれかで `runAsUser` が 0 以外、または `runAsNonRoot` が `true` の場合、
 teachart は一度だけ実行する Compose サービス `<service>-volume-permissions` を追加します。コンテナの設定は Pod の既定値を上書きします。
@@ -476,6 +477,93 @@ Job、初期化コンテナを持つワークロード、レプリカ数が 0 �
 Compose が同じサービスを複数のレプリカに拡張する場合、各レプリカは個別の匿名ボリュームまたは tmpfs を使います。
 コンテナ間で共有できない場合や、非 root ユーザー向けに匿名ボリュームの書き込み権限を調整できない場合は通知します。
 別々のサービスに分割したレプリカにはそれぞれヘルパーを使えます。
+
+#### Ingress
+
+`--ingress` を指定すると、teachart はプロジェクトに Caddy のリバースプロキシを追加します。チャートの Ingress に書かれたホスト名とパスで、このマシンからサービスにアクセスできます。
+
+``` bash
+teachart install ./mychart -p demo --ingress --ingress-http-port 8080 --ingress-https-port 8443
+curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
+```
+
+| フラグ | デフォルト | 説明 |
+|---|---|---|
+| `--ingress` | `false` | プロキシを追加する。チャートに使用できる Ingress がなければ、通知を表示し、プロキシなしで続行する |
+| `--ingress-http-port` | `80` | HTTP に使うホストポート |
+| `--ingress-https-port` | `443` | HTTPS に使うホストポート。TLS のホスト名を持つ Ingress がある場合だけ公開する |
+
+- これらのフラグは `install`、`upgrade`、`diff`、`template`、`convert`、`lint` で使えます。プロキシが有効でないときにポートを指定するとエラーになります。プロキシは `--ingress` で有効にします。`upgrade` と `diff` では、インストール済みのリリースで有効になっていればかまいません。
+- `upgrade` と `diff` は記録された選択とポートを引き継ぎます。`teachart upgrade --ingress=false` でプロキシを削除できます。
+- プロキシのサービス名は `teachart-ingress` です（名前が重複する場合は末尾に番号を付加）。`ingressClassName` に関係なく、すべての Ingress を処理します。ほかのサービスが公開するポートは変わりません。
+- 一部のサービスだけをインストールまたはアップグレードする場合も、プロキシは起動します。
+- リクエストは、一致する最も具体的なホスト名で処理します。優先順は、完全一致、ワイルドカード（1 階層のみ）、ホスト名のないルールです。そのホスト名に一致するパスがなければ、デフォルトバックエンドに送るか 404 を返し、より広いホスト名は試しません。
+- パスは大文字と小文字を区別します。`Exact` はパス全体、`Prefix` はセグメント単位で照合します。`/foo` は `/foo/bar` に一致しますが、`/foobar` には一致しません。最も長いパスを優先し、同じ長さなら `Exact` を優先します。`use-regex` または `rewrite-target` を使うホスト名では、種類に関係なくすべてのパスを正規表現として扱い、一致する最も長い正規表現を優先します。「Ingress のアノテーション」を参照してください。
+
+**ホスト名。** 変換時にアクセス先のアドレスを表示します。そのホスト名がこのマシンの IP アドレスに解決される必要があります。teachart は hosts ファイルを変更しないため、`/etc/hosts` などに自分で追加してください。
+
+``` text
+127.0.0.1 app.example.com api.example.com
+```
+
+hosts ファイルではワイルドカードを使えません。`*.example.com` のようなホスト名では、使う名前を一つずつ追加してください。ファイルを変更せずに試すには、上の例のように `curl --resolve` を使います。
+
+**ポート。** teachart はポートが空いているかどうかを事前に確認しません。使用中の場合は Docker がエラーを報告し、コマンドは失敗します。別のポートを指定して再実行してください。同時に実行する複数のプロジェクトには、それぞれ異なるポートが必要です。
+
+**プロキシが返すエラー：**
+
+| ステータス | 理由 |
+|---|---|
+| `400` | パスに `.` または `..` のセグメントがある。エンコードされたものや、書き換えで生じたものも含む。入力した URL にあるこれらのセグメントは、ドットを `%2e` と書いた場合も含め、ブラウザーと新しいバージョンの `curl` が送信前に解決する。エンコードされたスラッシュ（`%2F`）に隣接するものは解決せず、`curl --path-as-is` はどれも解決しない |
+| `404` | 一致するルールもデフォルトバックエンドもない。または、TLS のないホスト名に HTTPS のポートでアクセスした |
+| `502` | アプリケーションの準備ができていないか、そのサービスがインストールされていない。プロキシはアプリケーションの起動を待たず、準備ができた後の再起動も不要 |
+| `503` | teachart がこのパスを正しく処理できない。バックエンドを解決できないか、いずれかの Ingress がアクセスを制限している（「Ingress のアノテーション」を参照）。変換時に警告を表示 |
+
+#### Ingress の TLS
+
+`spec.tls` に書かれたホスト名は HTTPS で提供します。`hosts` のない項目は、その Ingress のすべてのルールに適用します。TLS のホスト名への HTTP リクエストは、ステータス 308 で HTTPS のポートにリダイレクトします。
+
+- `secretName` の Secret がチャートに含まれ、証明書と秘密鍵が有効で対応していれば、その証明書を使います。期限切れの場合、有効期間の開始前の場合、ホスト名が証明書に含まれない場合も使い、通知を表示します。
+- それ以外の場合は Caddy が自己署名証明書を発行し、自動で更新します。通知は表示しますが、`--strict` でも失敗しません。クラスターから Secret を読み取ることも、公開認証局に証明書を申請することもありません。
+- IP アドレスや未知の名前での接続と、ホスト名のないルールへの接続には、`localhost` の自己署名証明書を使います。ただし、ホスト名のないルールにチャートの証明書がある場合は、その証明書を使います。
+- チャートの証明書の秘密鍵は、`files/` の下にモード `0600` で書き込みます。`teachart diff` はその内容を表示しません。
+
+ブラウザーや `curl` は、Caddy のルート証明書を信頼するまで自己署名証明書を拒否します。実行中のプロキシからルート証明書を取り出してください。`demo` は自分のプロジェクト名に置き換えます。
+
+``` bash
+docker cp demo-teachart-ingress-1:/data/caddy/pki/authorities/local/root.crt teachart-root.crt
+curl --cacert teachart-root.crt --resolve app.example.com:8443:127.0.0.1 https://app.example.com:8443/
+```
+
+Debian や Ubuntu でシステム全体に信頼させるには、次を実行します。
+
+``` bash
+sudo install -m 644 teachart-root.crt /usr/local/share/ca-certificates/teachart-root.crt
+sudo update-ca-certificates
+```
+
+Firefox など独自の証明書ストアを持つブラウザーでは、設定からこのファイルをインポートしてください。システム全体の信頼を取り消すには、インストールしたファイルを削除し、`sudo update-ca-certificates --fresh` を実行します。
+
+ルート証明書とその秘密鍵は `teachart-ingress-data` ボリューム（Docker での名前は `demo_teachart-ingress-data`）に保存します。アップグレード、コンテナの再作成、通常のアンインストールでは残ります。`teachart uninstall --volumes` を実行すると削除されるため、新しいルート証明書を取り出して信頼し直す必要があります。
+
+#### Ingress のアノテーション
+
+接頭辞のない名前には、`nginx.ingress.kubernetes.io/` が付きます。
+
+| アノテーション | 処理 |
+|---|---|
+| `ssl-redirect` | 変換。`"false"` で HTTPS へのリダイレクトを無効にする |
+| `force-ssl-redirect` | ホスト名に TLS があれば変換。なければ警告を表示してスキップ |
+| `backend-protocol` | `HTTP`、`HTTPS`、`GRPC`、`GRPCS` を変換。バックエンドの証明書は検証しない。その他の値は警告を表示してスキップ |
+| `use-regex`、`rewrite-target` | `$1` などのグループも含めて変換。ingress-nginx と同じく、そのホスト名のすべてのパスを、大文字と小文字を区別せず、デコード後のパスの先頭から照合する正規表現として扱う。たとえば `/café` は `/caf%C3%A9/x` へのリクエストに一致する。nginx の変数や完全な URL を含む `rewrite-target` は警告を表示してスキップ。nginx と同じく、アプリケーションが受け取る書き換え後のパスでは `%2F` が `/` になる。文字としての `%`、`#`、`?` に一致させるパスの正規表現は `rewrite-target` と併用できず、該当するリクエストは 503 を返す場合がある（警告を表示） |
+| `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 通知。Caddy の既定の動作を使用 |
+| `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 警告を表示してスキップ。その Ingress のすべてのパスが 503 を返す |
+| `auth-tls-secret` | 警告を表示してスキップ。ingress-nginx はホスト名全体にクライアント証明書を要求するため、その Ingress のホスト名へのリクエストは、ほかの Ingress が同じホスト名に定義したパスも含めてすべて 503 を返す。ホスト名のないルールの場合や、デフォルトバックエンドだけの Ingress の場合は、独自のルールを持たないすべてのホスト名が 503 を返す |
+| `external-dns.alpha.kubernetes.io/*` | 通知。DNS レコードは作成しない |
+| `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身のアノテーション | 警告なしで無視 |
+| その他のアノテーション | 警告を表示してスキップ。ルートは引き続き使える |
+
+スキップしたアノテーションがあると `--strict` は失敗しますが、通知では失敗しません。アクセスを制限するアノテーションで 503 を返すのは、制限なしでリクエストを転送すると、チャートが保護しているサービスを公開してしまうためです。
 
 #### ヘルスチェック
 
@@ -589,7 +677,7 @@ teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.usernam
 - `-p` でプロジェクト名を指定します。出力先は既定で `./<project>-helm` です。`-o/--output` で変更できます。
   空でないディレクトリはエラーになります。`--force` を付けるとディレクトリを削除して置き換えます。
   警告は標準エラー、出力先の絶対パスは標準出力の最終行に表示します。`--strict` ではスキップがあると書き込み前に失敗します。
-  `--publish-all` と `--kube-version` は効果がなく、通知を表示します。
+  `--publish-all`、`--kube-version`、`--ingress` 関連のフラグは効果がなく、通知を表示します。
 
 #### 生成されるチャート
 
@@ -635,6 +723,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
 | `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444`。Helm から変換したサービスでは代わりに Kubernetes の既定値 `0644` を使用 |
+| `--ingress` で追加したプロキシ | ポート、設定、ボリュームとともに省く。元の Ingress をすべてのアノテーションとともに復元し、チャートに含まれていた TLS Secret も復元 |
 
 #### `x-kubernetes`
 
@@ -666,6 +755,7 @@ x-kubernetes:
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
+| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret を復元する。ただし、`x-kubernetes.manifests` に同名の Secret があれば作成しない |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -680,7 +770,7 @@ x-kubernetes:
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
 
-プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` などの新しいフィールドを認識できず、エラーになります。
+プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` や `tlsSecrets` などの新しいフィールドを認識できず、エラーになります。
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
 ハッシュには、ワークロード名、NUL バイト一つ、コンテナ名を順に連結して計算した SHA-256 の先頭 12 桁の 16 進数を使います。
@@ -744,7 +834,15 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 
 | 機能 | 処理 |
 |---|---|
-| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、レンダリングされた CRD、CronJob など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
+| HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、レンダリングされた CRD、CronJob など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
+| `--ingress` を指定しない場合の Ingress、または `v1beta1` など `networking.k8s.io/v1` 以外の API の Ingress | スキップし `manifests` に保存。このような Ingress だけが使う TLS Secret は保存しない |
+| Ingress のバックエンドが `resource`、ExternalName Service、フックの Service のいずれか、Service か TCP ポートが存在しない、または Service に対応するワークロードがない | スキップ。そのパスは 503 を返す。パスを省くと、より短いパスに一致したリクエストが誤ったサービスに届く可能性があるため |
+| Go で解析できない正規表現を含む Ingress のパス | そのパスをスキップ。同じホスト名のほかのパスがそのリクエストを受け取る場合がある。503 を返すべきパスの場合は、より長いパスに一致しない限り、正規表現の先頭の固定文字列で始まるすべてのリクエストに 503 を返す |
+| Kubernetes が受け付けない Ingress のホスト名 | 該当するルールまたは TLS の項目をスキップ |
+| ホスト名、パス、種類が同じ Ingress のルール、または複数のデフォルトバックエンド | 競合の警告を表示。`--strict` でも失敗しない。名前空間と名前の順で最初のものを使用 |
+| Ingress のパスの種類 `ImplementationSpecific` | `Prefix` として扱う |
+| 未対応の Ingress アノテーション | 「Ingress のアノテーション」を参照 |
+| `auth-secret` または `auth-tls-secret` アノテーションだけが参照する Secret | 保存しないため、Helm に戻しても復元されない。自分で作成する必要がある |
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
@@ -773,7 +871,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
-| 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all` と `--kube-version` は通知して無視 |
+| 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
 | `group_add` | `x-kubernetes.podSecurityContext` にないグループをそれぞれスキップ |

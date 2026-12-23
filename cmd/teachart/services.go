@@ -80,6 +80,25 @@ func uniqueServices(names []string) []string {
 	return services
 }
 
+// withIngressService keeps an empty selection, which means all services.
+func withIngressService(selected []string, ingressService string) []string {
+	if len(selected) == 0 || ingressService == "" {
+		return selected
+	}
+	return uniqueServices(append(slices.Clone(selected), ingressService))
+}
+
+func withoutIngressService(selected []string, ingressService string) ([]string, error) {
+	if len(selected) == 0 || ingressService == "" {
+		return selected, nil
+	}
+	services := slices.DeleteFunc(slices.Clone(selected), func(name string) bool { return name == ingressService })
+	if len(services) == 0 {
+		return nil, fmt.Errorf("cannot install only %s: name at least one service of the chart, the proxy is started with it", ingressService)
+	}
+	return services, nil
+}
+
 func splitInstallArgs(dir string, args []string) (chartArgs, services []string) {
 	if dir == "" && len(args) > 0 {
 		return args[:1], uniqueServices(args[1:])
