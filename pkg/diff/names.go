@@ -24,7 +24,8 @@ func isSeparator(r rune) bool {
 }
 
 func sensitiveName(name string) bool {
-	if name == "PWD" || name == "OLDPWD" || nginxDirective.MatchString(name) {
+	// Flags such as --password-stdin have no value.
+	if name == "PWD" || name == "OLDPWD" || strings.HasSuffix(name, "-stdin") || nginxDirective.MatchString(name) {
 		return false
 	}
 	words := strings.FieldsFunc(strings.ToLower(camelBoundary.ReplaceAllString(name, "${1}_${2}")), isSeparator)

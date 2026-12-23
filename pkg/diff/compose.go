@@ -377,25 +377,20 @@ func (t *tree) maskExpanded(values map[string][]string) {
 		if len(variants) == 0 {
 			continue
 		}
+		m := newMatcher(variants)
 		seen := map[*yaml.Node]bool{}
 		for _, definition := range definitions {
 			for _, p := range pairs(definition) {
 				switch p.key {
 				case "command", "entrypoint", "healthcheck", "environment", kubeKey:
-					eachScalar(p.value, seen, func(n *yaml.Node) { t.maskVariants(n, variants) })
+					eachScalar(p.value, seen, func(n *yaml.Node) {
+						if s := t.scalars[n]; !s.reference {
+							s.spans = append(s.spans, m.find(n.Value, s.item)...)
+						}
+					})
 				}
 			}
 		}
-	}
-}
-
-func (t *tree) maskVariants(n *yaml.Node, variants []string) {
-	s := t.scalars[n]
-	if s.reference {
-		return
-	}
-	for _, value := range variants {
-		s.spans = append(s.spans, occurrences(n.Value, value, s.item)...)
 	}
 }
 

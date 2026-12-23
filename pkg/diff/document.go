@@ -133,12 +133,7 @@ func isDistinctive(value string) bool {
 }
 
 func (d *document) collectDistinctive() {
-	var values []string
-	for _, s := range d.spans {
-		if !s.guess {
-			values = append(values, d.src[s.start:s.end])
-		}
-	}
+	values := searchable(d.src, d.spans)
 	if d.tree != nil {
 		values = append(values, d.tree.values()...)
 	}
@@ -148,18 +143,13 @@ func (d *document) collectDistinctive() {
 	d.distinctive = slices.DeleteFunc(values, func(value string) bool { return !isDistinctive(value) })
 }
 
-// isReference reports whether value names a secret elsewhere in the file and must stay readable.
-func (d *document) isReference(value string) bool {
-	return d.tree != nil && d.tree.isReference(value)
-}
-
-func (d *document) maskValue(value string) {
+func (d *document) maskValues(m *matcher) {
 	for _, region := range d.regions {
-		found := occurrences(d.src[region.start:region.end], value, "")
+		found := m.find(d.src[region.start:region.end], "")
 		d.spans = append(d.spans, shift(found, region.start)...)
 	}
 	if d.tree != nil {
-		d.tree.maskValue(value)
+		d.tree.maskValues(m)
 	}
 }
 
@@ -194,13 +184,16 @@ func (d *document) masked() (maskedText, error) {
 func maskBoth(before, after *document) (maskedText, maskedText, error) {
 	values := slices.Concat(before.distinctive, after.distinctive)
 	slices.Sort(values)
-	for _, value := range slices.Compact(values) {
-		if before.isReference(value) || after.isReference(value) {
-			continue
+	// The names of secrets must stay readable.
+	references := map[string]bool{}
+	for _, d := range []*document{before, after} {
+		if d.tree != nil {
+			d.tree.addReferences(references)
 		}
-		before.maskValue(value)
-		after.maskValue(value)
 	}
+	m := newMatcher(slices.DeleteFunc(slices.Compact(values), func(value string) bool { return references[value] }))
+	before.maskValues(m)
+	after.maskValues(m)
 	oldText, err := before.masked()
 	if err != nil {
 		return maskedText{}, maskedText{}, err

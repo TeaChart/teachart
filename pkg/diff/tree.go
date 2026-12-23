@@ -35,8 +35,10 @@ type scalar struct {
 
 // tree masks scalars in the original text, because encoding the nodes again would change its format.
 type tree struct {
-	src     string
-	lines   []int
+	src   string
+	lines []int
+	// last is where offset stopped, because counting from the start of a long line again is slow.
+	last    struct{ line, column, pos int }
 	roots   []*yaml.Node
 	nodes   []*yaml.Node
 	scalars map[*yaml.Node]*scalar
@@ -132,13 +134,18 @@ func (t *tree) offset(n *yaml.Node) (int, bool) {
 		return 0, false
 	}
 	pos := t.lines[n.Line-1]
-	for range n.Column - 1 {
+	column := 1
+	if t.last.line == n.Line && t.last.column <= n.Column {
+		column, pos = t.last.column, t.last.pos
+	}
+	for ; column < n.Column; column++ {
 		if pos >= len(t.src) {
 			return 0, false
 		}
 		_, size := utf8.DecodeRuneInString(t.src[pos:])
 		pos += size
 	}
+	t.last.line, t.last.column, t.last.pos = n.Line, column, pos
 	return pos, true
 }
 
@@ -352,11 +359,7 @@ func (t *tree) values() []string {
 		if s.whole && !s.guess {
 			values = append(values, n.Value)
 		}
-		for _, part := range s.spans {
-			if !part.guess {
-				values = append(values, n.Value[part.start:part.end])
-			}
-		}
+		values = append(values, searchable(n.Value, s.spans)...)
 	}
 	return values
 }
@@ -376,18 +379,20 @@ func (t *tree) hiddenValues(n *yaml.Node) []string {
 	return values
 }
 
-func (t *tree) maskValue(value string) {
+func (t *tree) maskValues(m *matcher) {
 	for _, n := range t.nodes {
 		if s := t.scalars[n]; !s.key && !s.reference {
-			s.spans = append(s.spans, occurrences(n.Value, value, s.item)...)
+			s.spans = append(s.spans, m.find(n.Value, s.item)...)
 		}
 	}
 }
 
-func (t *tree) isReference(value string) bool {
-	return slices.ContainsFunc(t.nodes, func(n *yaml.Node) bool {
-		return t.scalars[n].reference && n.Value == value
-	})
+func (t *tree) addReferences(references map[string]bool) {
+	for _, n := range t.nodes {
+		if t.scalars[n].reference {
+			references[n.Value] = true
+		}
+	}
 }
 
 func (t *tree) edits() ([]edit, error) {
