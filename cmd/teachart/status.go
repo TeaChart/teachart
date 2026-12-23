@@ -30,7 +30,7 @@ func NewStatusCmd(ctx context.Context, globalOptions *options.GlobalOptions) *co
 			out := cmd.OutOrStdout()
 			text := releaseStatus(r)
 			if history, err := release.LoadHistory(globalOptions.GetTempDir()); err == nil {
-				text += failureStatus(history, r)
+				text += failureStatus(history, r, globalOptions.GetProjectName(), globalOptions.GetTempDir())
 			}
 			if _, err := fmt.Fprintln(out, text); err != nil {
 				return err
@@ -71,7 +71,7 @@ func releaseStatus(r *release.Release) string {
 	return b.String()
 }
 
-func failureStatus(history *release.History, current *release.Release) string {
+func failureStatus(history *release.History, current *release.Release, projectName, tempDir string) string {
 	failed := history.LatestFailed(current)
 	if failed == nil {
 		return ""
@@ -81,7 +81,7 @@ func failureStatus(history *release.History, current *release.Release) string {
 		result = "was interrupted"
 	}
 	line := fmt.Sprintf("Latest operation: revision %d %s", failed.Release.Revision, result)
-	if target, err := history.DefaultTarget(current); err == nil {
+	if target, err := history.DefaultTarget(current); err == nil && checkRollback(projectName, tempDir, target) == nil {
 		line += fmt.Sprintf(", run `teachart rollback` to return to revision %d", target.Release.Revision)
 	}
 	return line + "\n"

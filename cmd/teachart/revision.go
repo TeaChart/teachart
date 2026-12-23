@@ -70,7 +70,7 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 		_, _ = fmt.Fprintf(stderr, "WARNING: old revisions remain in %s: %s\n", release.HistoryPath(tempDir), historyErr)
 	}
 	if err != nil {
-		return nil, withRollbackHint(err, tempDir, current)
+		return nil, withRollbackHint(err, opts.GetProjectName(), entry.TempDir, current)
 	}
 	return &startedRevision{client: client, services: services}, nil
 }
@@ -127,27 +127,30 @@ func (opts *installOptions) pruneOutput(ctx context.Context, client composeClien
 	return convert.PruneFiles(opts.GetTempDir(), convertFiles(entry.Files), release.FileName, release.HistoryDirName)
 }
 
-func withRollbackHint(err error, tempDir string, current *release.Release) error {
+func withRollbackHint(err error, projectName, tempDir string, current *release.Release) error {
 	if current == nil {
 		return err
 	}
 	var target *release.HistoryEntry
-	history, historyErr := release.LoadHistory(tempDir)
-	if historyErr == nil {
-		target, historyErr = history.DefaultTarget(current)
+	history, reason := release.LoadHistory(tempDir)
+	if reason == nil {
+		target, reason = history.DefaultTarget(current)
+	}
+	if reason == nil {
+		reason = checkRollback(projectName, tempDir, target)
 	}
 	switch {
-	case historyErr == nil:
+	case reason == nil:
 		return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)
-	case errors.Is(historyErr, release.ErrNoRollbackTarget):
+	case errors.Is(reason, release.ErrNoRollbackTarget):
 		return fmt.Errorf("%w\nthere is no revision to roll back to, run `teachart upgrade` to redeploy the recorded revision %d", err, current.Revision)
 	case history != nil && slices.ContainsFunc(history.Entries, func(e *release.HistoryEntry) bool {
 		_, targetErr := history.Target(e.Release.Revision, current)
-		return targetErr == nil
+		return targetErr == nil && checkRollback(projectName, tempDir, e) == nil
 	}):
-		return fmt.Errorf("%w\ncannot select a revision to roll back to: %v, run `teachart history` to list the revisions and `teachart rollback REVISION` to return to one", err, historyErr)
+		return fmt.Errorf("%w\ncannot select a revision to roll back to: %v, run `teachart history` to list the revisions and `teachart rollback REVISION` to return to one", err, reason)
 	default:
-		return fmt.Errorf("%w\ncannot roll back: %v, run `teachart upgrade` to redeploy the recorded revision %d", err, historyErr, current.Revision)
+		return fmt.Errorf("%w\ncannot roll back: %v, run `teachart upgrade` to redeploy the recorded revision %d", err, reason, current.Revision)
 	}
 }
 

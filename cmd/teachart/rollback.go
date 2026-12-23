@@ -75,8 +75,8 @@ func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, rev
 	if err != nil {
 		return err
 	}
-	if err := checkRollback(opts, tempDir, target); err != nil {
-		return err
+	if err := checkRollback(opts.GetProjectName(), tempDir, target); err != nil {
+		return fmt.Errorf("cannot roll back: %w", err)
 	}
 	opts.services = target.Release.Services
 	if isHelmRelease(&target.Release) {
@@ -126,13 +126,13 @@ func rollbackTarget(history *release.History, current *release.Release, revision
 	return target, err
 }
 
-func checkRollback(opts *installOptions, tempDir string, target *release.HistoryEntry) error {
+func checkRollback(projectName, tempDir string, target *release.HistoryEntry) error {
 	r := &target.Release
-	if name := opts.GetProjectName(); name != r.Project {
-		return fmt.Errorf("revision %d belongs to project %q, not %q: pass -p %s to roll back", r.Revision, r.Project, name, r.Project)
+	if projectName != r.Project {
+		return fmt.Errorf("revision %d belongs to project %q, not %q: pass -p %s to roll back", r.Revision, r.Project, projectName, r.Project)
 	}
 	if !isHelmRelease(r) && !sameDir(tempDir, target.TempDir) {
-		return fmt.Errorf("cannot roll back to revision %d: it was deployed in %s, not %s, and its generated files may contain the old absolute path", r.Revision, target.TempDir, tempDir)
+		return fmt.Errorf("revision %d was deployed in %s, not %s, and its generated files may contain the old absolute path", r.Revision, target.TempDir, tempDir)
 	}
 	return nil
 }

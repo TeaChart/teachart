@@ -887,7 +887,16 @@ func TestRollbackProjectMismatch(t *testing.T) {
 
 			p.global.ProjectName = "other"
 			assert.ErrorContains(t, p.requireUnchanged(newRollbackCmd), "pass -p demo")
+			err := p.failUp(newUpgradeCmd, "--set", "message=v3")
+			assert.ErrorContains(t, err, "\ncannot roll back: revision 2 belongs to project \"demo\"")
+			assert.ErrorContains(t, err, "run `teachart upgrade` to redeploy the recorded revision 2")
+			assert.NotContains(t, err.Error(), "teachart rollback")
+			out, _ := p.root("status")
+			assert.Contains(t, out, "Latest operation: revision 3 failed\n")
 			p.global.ProjectName = "demo"
+			const suggestion = "run `teachart rollback` to return to revision 2"
+			out, _ = p.root("status")
+			assert.Contains(t, out, "Latest operation: revision 3 failed, "+suggestion+"\n")
 
 			moved := filepath.Join(filepath.Dir(p.global.ProjectDir), "after")
 			require.NoError(t, os.Rename(p.global.ProjectDir, moved))
@@ -895,17 +904,48 @@ func TestRollbackProjectMismatch(t *testing.T) {
 				original := p.global.ProjectDir
 				p.global.ProjectDir = moved
 				assert.ErrorContains(t, p.requireUnchanged(newRollbackCmd), "old absolute path")
+				err := p.failUp(newUpgradeCmd, "--set", "message=v4")
+				assert.ErrorContains(t, err, "\ncannot roll back: revision 2 was deployed in ")
+				assert.ErrorContains(t, err, "old absolute path, run `teachart upgrade` to redeploy the recorded revision 2")
+				assert.NotContains(t, err.Error(), "teachart rollback")
+				out, _ := p.root("status")
+				assert.Contains(t, out, "Latest operation: revision 4 failed\n")
 				if err := os.Symlink(moved, original); err != nil {
 					t.Skip("this host cannot create symbolic links")
 				}
-				p.mustRun(newRollbackCmd)
+				p.mustRun(newRollbackCmd, "1")
 				p.requireMessage("v1")
 				return
 			}
 			p.global.ProjectDir = moved
-			p.mustRun(newRollbackCmd)
+			err = p.failUp(newUpgradeCmd, "--set", "message=v4")
+			assert.ErrorContains(t, err, suggestion)
+			out, _ = p.root("status")
+			assert.Contains(t, out, "Latest operation: revision 4 failed, "+suggestion+"\n")
+			p.mustRun(newRollbackCmd, "1")
 			assert.Equal(t, want, p.generated())
-			assert.Equal(t, p.path(), p.entry(3).TempDir)
+			assert.Equal(t, p.path(), p.entry(5).TempDir)
 		})
 	}
+
+	t.Run("another revision qualifies", func(t *testing.T) {
+		p := newTestProject(t)
+		parent := p.global.ProjectDir
+		first, second := filepath.Join(parent, "first"), filepath.Join(parent, "second")
+		p.global.ProjectDir = first
+		p.installed(teaTestChart(t), "v1")
+		require.NoError(t, os.Rename(first, second))
+		p.global.ProjectDir = second
+		p.upgrade("v2")
+		require.NoError(t, os.Rename(second, first))
+		p.global.ProjectDir = first
+
+		err := p.failUp(newUpgradeCmd, "--set", "message=v3")
+		assert.ErrorContains(t, err, "\ncannot select a revision to roll back to: revision 2 was deployed in ")
+		assert.ErrorContains(t, err, "`teachart rollback REVISION`")
+		out, _ := p.root("status")
+		assert.Contains(t, out, "Latest operation: revision 3 failed\n")
+		p.mustRun(newRollbackCmd, "1")
+		p.requireMessage("v1")
+	})
 }
