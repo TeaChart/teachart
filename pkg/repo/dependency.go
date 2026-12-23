@@ -69,7 +69,8 @@ func (s DependencySource) checkout(ctx context.Context, dir, remote, version str
 	client := NewClient(dir, NewClientOptions{})
 	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 		if err := client.Init(remote); err != nil {
-			return err
+			// A partial .git would be taken for a complete one by the next fetch.
+			return errors.Join(err, os.RemoveAll(dir))
 		}
 	} else if err != nil {
 		return err

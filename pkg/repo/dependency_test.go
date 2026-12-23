@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,13 +47,11 @@ func dependencyCachePath(cache, remote string) string {
 	return filepath.Join(cache, fmt.Sprintf("%x", sha256.Sum256([]byte(remote))))
 }
 
-func setTempDir(t *testing.T) string {
+func setTempDir(t *testing.T, dir string) {
 	t.Helper()
-	dir := t.TempDir()
 	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(key, dir)
 	}
-	return dir
 }
 
 func requireChart(t *testing.T, dir, want string) {
@@ -63,8 +62,8 @@ func requireChart(t *testing.T, dir, want string) {
 }
 
 func TestDependencyFetchIsolation(t *testing.T) {
-	remote, cache := newDependencyRemote(t), t.TempDir()
-	temp := setTempDir(t)
+	remote, cache, temp := newDependencyRemote(t), t.TempDir(), t.TempDir()
+	setTempDir(t, temp)
 	v1, cleanupV1, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
 	require.NoError(t, err)
 	v2, cleanupV2, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v2")
@@ -97,17 +96,62 @@ func TestDependencyFetchIsolation(t *testing.T) {
 }
 
 func TestDependencyCopyFailure(t *testing.T) {
-	remote, cache := newDependencyRemote(t), t.TempDir()
-	temp := setTempDir(t)
-	missing := filepath.Join(temp, "missing")
-	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(key, missing)
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a Unix socket file")
 	}
+	remote, cache, temp := newDependencyRemote(t), t.TempDir(), t.TempDir()
+	setTempDir(t, temp)
+	_, cleanup, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
+	require.NoError(t, err)
+	cleanup()
+
+	// go-git ignores sockets, and the name sorts after every file of the chart, so the copy fails last.
+	// The path is relative because socket paths are limited to about 100 bytes.
+	repoDir := dependencyCachePath(cache, remote)
+	t.Chdir(repoDir)
+	socket, err := net.Listen("unix", "z.sock")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, socket.Close()) })
+
+	dir, cleanup, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
+	require.ErrorContains(t, err, "copy Git dependency: unsupported file type")
+	require.Empty(t, dir)
+	require.Nil(t, cleanup)
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.NoFileExists(t, repoDir+".busy")
+}
+
+func TestDependencyMissingTempDir(t *testing.T) {
+	remote, cache := newDependencyRemote(t), t.TempDir()
+	setTempDir(t, filepath.Join(t.TempDir(), "missing"))
 	dir, cleanup, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Empty(t, dir)
 	require.Nil(t, cleanup)
 	require.NoFileExists(t, dependencyCachePath(cache, remote)+".busy")
+}
+
+func TestDependencyInitFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	remote, cache := newDependencyRemote(t), t.TempDir()
+	repoDir := dependencyCachePath(cache, remote)
+	require.NoError(t, os.Mkdir(repoDir, 0700))
+	// The dangling link looks like a missing .git but cannot be created as a directory.
+	require.NoError(t, os.Symlink("missing", filepath.Join(repoDir, ".git")))
+	_, cleanup, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
+	require.ErrorIs(t, err, os.ErrExist)
+	require.Nil(t, cleanup)
+	require.NoDirExists(t, repoDir)
+	require.NoFileExists(t, repoDir+".busy")
+
+	dir, cleanup, err := DependencySource{}.Fetch(t.Context(), cache, remote, "v1")
+	require.NoError(t, err)
+	defer cleanup()
+	requireChart(t, dir, "name: v1")
 }
 
 func TestDependencyLock(t *testing.T) {
