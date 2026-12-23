@@ -435,12 +435,13 @@ teachart lint ./mychart -p demo
 | initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
 | image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck` |
+| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`，见“健康检查”。`grpc` 会跳过并显示警告 |
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |
 | Service 端口 | 按“端口发布”一节的规则发布 |
 | 作为卷挂载的 ConfigMap | 以只读方式将 `files/` 下的整个目录挂载到原路径，并保留 Kubernetes 创建的符号链接。指定 `subPath` 时只通过 Compose `configs` 挂载对应的键。例外情况见下文 |
 | 作为卷挂载的 Secret | 解码后按与 ConfigMap 相同的方式挂载，指定 `subPath` 时使用 Compose `secrets`。每项的 `mode` 优先于 `defaultMode`。宿主机文件使用该权限，两者均未指定时使用 `0600`。仅在宿主机上，teachart 确保所有者可读，任一执行位已设置时也允许所有者执行 |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 独立 PVC 的命名卷使用 PVC 名。StatefulSet 序号为 0 的副本沿用单副本卷名 `<claim>`（已占用时用 `<claim>-<set>`），后续副本使用 `<claim>-<set>-<ordinal>`。仍有重名时依次追加 `-1`、`-2` 等后缀 |
+| 两类 PVC 的 `subPath` | `volume.subpath`，并设置 `nocopy`，见“PVC 子目录” |
 | `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在 Pod 中只挂载一次时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
@@ -453,6 +454,9 @@ teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`�
 如果 Pod 设置了 `fsGroup`，该服务还会将每个 PVC 卷的所属组设为该组，并执行 `chmod g+rwxs`。它只修改卷的根目录，不修改已有文件和 `hostPath`。
 容器通过 `group_add` 加入该组。这些卷使用 `nocopy` 挂载，否则 Docker 会将权限重置为镜像中对应目录的权限。
 Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-kubernetes.composeOnly: true` 标记。
+
+通过 `subPath` 挂载 PVC 的 Pod，无论使用什么用户，也都会有这个服务。Docker 不会自动创建子目录，因此由它创建缺少的子目录。新目录的权限为 `0777`；如果 Pod 设置了 `fsGroup` 且有容器以非 root 用户运行，
+则改为归该组所有并加上 `g+rwxs`。已有文件和目录的所有者和权限保持不变。
 
 ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/app.conf`。复制输出目录时需保留链接，例如使用 `cp -r` 或 `tar`。
 如果宿主机无法创建符号链接（例如 Windows 未启用开发者模式且没有管理员权限），teachart 会显示警告，并通过 `configs` 或 `secrets` 逐个挂载文件。此时依赖这些链接的程序可能无法工作。
@@ -470,6 +474,74 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
 由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。
 拆分为独立服务的副本可以各自使用权限设置服务。
+
+#### 健康检查
+
+`httpGet` 和 `tcpSocket` 存活探针在应用容器内部执行，但镜像不需要自带 `curl` 或 shell。
+一次性服务 `teachart-probe`（重名时追加数字后缀）会从 `curlimages/curl:8.17.0` 中把 `curl`、`busybox` 及其依赖库复制到一个很小的命名卷。
+带有这类探针的服务以只读方式将该卷挂载到 `/.teachart-probe`，并等待复制完成后再启动。没有这类探针的项目不会添加此服务。
+
+- 检查连接的是容器自己的 IP 地址，与 Kubernetes 访问 Pod IP 一致；探针设置了 `host` 时使用该值。不使用 `127.0.0.1`。
+- `httpGet` 的状态码在 200 到 399 之间即为健康。不跟随重定向，响应体没有结束也不影响结果，也不校验 HTTPS 证书。
+- `tcpSocket` 能建立连接即为健康。
+- 每个副本各自检查自己。容器中的代理变量和 `LD_*` 变量不影响检查。
+- **与 Kubernetes 不同，健康检查失败时 Docker 不会重启容器**，只会将其显示为 `unhealthy`，并使 `--wait` 失败。
+
+| Compose | `httpGet` 和 `tcpSocket` 的取值 |
+|---|---|
+| `interval` | `periodSeconds`，默认 10 秒 |
+| `retries` | `failureThreshold`，默认 3 |
+| `timeout` | `timeoutSeconds`（默认 1 秒，即请求本身的时限）再加 5 秒，留给 Docker 启动检查进程 |
+| `start_period` | `initialDelaySeconds`。有 `startupProbe` 时，再加上它的 `initialDelaySeconds` 和 `periodSeconds` × `failureThreshold` |
+
+对于 `exec` 探针，`timeout` 就是 `timeoutSeconds`，`startupProbe` 也不会延长 `start_period`。
+
+#### PVC 子目录
+
+独立 PVC 或 `volumeClaimTemplates` 卷使用 `subPath` 时，挂载的是卷中对应的子目录。同一个卷可以挂载多个子目录，也可以同时挂载子目录和整个卷。
+
+使用 PVC `subPath` 的 chart 需要 **Docker Engine 26.0 或更新版本**。如果直接用 `docker compose` 运行转换结果，还需要 **Docker Compose 2.26.0 或更新版本**。
+Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据会写到错误的位置。
+`teachart install` 使用内置的 Compose，不受本机 Compose 版本影响。其他 chart 没有新的版本要求。
+
+对于带 `subPath` 的 `volumeClaimTemplates`，旧版 teachart 挂载的是整个卷，因此数据位于卷的根目录。teachart 不会自动移动这些数据：
+
+- `teachart upgrade` 会让这类已有安装继续挂载整个卷，并显示警告。使用 `--strict` 时升级失败。
+- 卸载后留下的卷如果有数据，但所需的子目录一个都没有，`teachart install` 会失败。应用不会启动，`teachart logs` 会显示卷名和子目录。
+
+按以下步骤把数据移到子目录。示例中的项目名为 `demo`，声明名为 `data`，并设置了 `subPath: pgdata`。如果同一声明的多个子目录曾共用整个卷，需要自行把文件分到各自的子目录。
+
+1. 停止项目并查出卷名。卸载会删除安装记录，请先保存安装时使用的配置值。
+
+   ``` bash
+   docker compose -p demo stop
+   docker volume ls --filter label=com.docker.compose.project=demo
+   cp .teachart/teachart-release.json demo-release.json
+   ```
+
+2. 备份卷。
+
+   ``` bash
+   docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
+   ```
+
+3. 移动数据。如果子目录已经存在，命令会直接停止，不做任何修改。新目录沿用卷根目录的所有者和权限，最后会列出结果。
+
+   ``` bash
+   docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
+     mkdir "$DIR"
+     chown "$(stat -c %u:%g .)" "$DIR"
+     chmod "$(stat -c %a .)" "$DIR"
+     find . -mindepth 1 -maxdepth 1 ! -name "$DIR" ! -name lost+found -exec mv {} "$DIR"/ \;
+     ls -la . "$DIR"'
+   ```
+
+4. 卸载时**不要**加 `--volumes`，否则数据会被删除。然后用相同的 chart 版本和配置值重新安装。
+
+   ``` bash
+   teachart uninstall -p demo
+   teachart install ./mychart -p demo -f values.yaml
+   ```
 
 #### 副本和环境变量
 
@@ -578,6 +650,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
+| 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
 | 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
@@ -591,6 +664,8 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
+
+将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck` 等新字段，会报错退出。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
@@ -631,6 +706,7 @@ make test-e2e-kind
 `make test-e2e-kind` 构建 teachart，转换并检查 chart，安装到临时命名空间，通过端口转发检查示例服务，最后删除命名空间。
 如需验证管理员登录和 runner 在线状态，请在运行前将 `TEACHART_GITEA_CHART_DIR` 导出为本地 [TeaChart/gitea](https://github.com/TeaChart/gitea)
 检出目录的绝对路径，否则跳过 Gitea 测试。缺少工具或上下文时也会跳过。`make test` 默认不运行 kind 测试。
+健康检查测试（`TestProbe…`）只使用 Docker，不需要集群；缺少 Docker 时测试失败。
 
 | 目标 | 测试内容 |
 |---|---|
@@ -660,13 +736,15 @@ make test-e2e-kind
 | 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |
 | DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
 | 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
-| `httpGet`、`tcpSocket`、`grpc` | 跳过非 exec 存活探针。这三种类型的存活、就绪和启动探针保存在 `x-kubernetes`。Compose 忽略就绪和启动探针，不显示警告，包括 exec 探针 |
+| `grpc` 存活探针 | 跳过。`httpGet` 和 `tcpSocket` 会转换，但容器中找不到指定名称的端口时跳过 |
+| 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用 |
 | `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
 | 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
-| 独立的 PVC 卷使用 `subPath`，或 `subPath` 未匹配到 ConfigMap/Secret 的键 | 跳过挂载 |
-| `volumeClaimTemplates` 卷使用 `subPath` | 忽略 `subPath`，挂载整个卷并显示警告。同一声明的不同 `subPath` 会共享相同的文件 |
+| `subPath` 未匹配到 ConfigMap/Secret 的键，或 PVC 的 `subPath` 是绝对路径或包含 `..` | 跳过挂载 |
+| 旧版本安装的 `volumeClaimTemplates` 卷使用 `subPath` | 跳过 `subPath`，挂载整个卷。移动数据的方法见“PVC 子目录” |
+| PVC 使用 `subPathExpr` | 跳过该表达式，挂载整个卷 |
 | 同一 `emptyDir` 既整体挂载又使用 `subPath`，或 `subPath` 相互嵌套（如 `a` 和 `a/b`） | 跳过 `subPath` 挂载，因为拆分为独立的卷后无法共享文件。`emptyDir` 的 `subPathExpr` 也会跳过 |
 | 多副本 Deployment 的容器共享 `emptyDir` | 提示。Compose 无法只在单个副本内共享，因此每个服务使用独立的挂载 |
 | 多副本 Deployment 的非 root 容器访问 `emptyDir` | 提示。Compose 不会调整各副本匿名卷的写权限 |
@@ -681,7 +759,7 @@ make test-e2e-kind
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
-| 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
+| 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
 | `group_add` | 逐个跳过未在 `x-kubernetes.podSecurityContext` 中列出的组 |
 | `depends_on.<service>.restart: true` 或 `required: false` | 即使依赖项转为 initContainer，也会逐项跳过这些选项 |
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |

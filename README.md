@@ -435,12 +435,13 @@ teachart lint ./mychart -p demo
 | initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck` |
+| livenessProbe (`exec`, `httpGet`, `tcpSocket`) | `healthcheck`, see "Health checks". `grpc` is skipped with a warning |
 | Service | Network aliases on the selected workload, see "Port publishing" |
 | Service ports | Published as described in "Port publishing" |
 | ConfigMap mounted as volume | Mounted read-only at the original path as one directory under `files/`, with the symbolic links Kubernetes creates. With `subPath`, only that key is mounted, as a Compose `configs` entry. See below for exceptions |
 | Secret mounted as volume | Decoded and mounted like a ConfigMap, with Compose `secrets` for `subPath`. Per-item `mode` overrides `defaultMode`. Host files use that mode or fall back to `0600`. Only on the host, teachart ensures owner read access and adds owner execute access if any execute bit is set |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | Named volumes use the PVC name for standalone claims. StatefulSet ordinal 0 keeps the single-replica name `<claim>` (or `<claim>-<set>` if taken). Later replicas use `<claim>-<set>-<ordinal>`. Further collisions add `-1`, `-2`, etc. |
+| `subPath` on either kind of PVC | `volume.subpath` with `nocopy`, see "PVC sub-paths" |
 | `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless mounted more than once in the pod. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
@@ -455,6 +456,9 @@ to emulate Kubernetes permissions. If the pod sets `fsGroup`, the helper also gi
 and runs `chmod g+rwxs`. It changes only the volume root, never existing files or `hostPath`. Containers join the group through
 `group_add`. These volumes are mounted with `nocopy` because Docker would otherwise reset the permissions to those of the image directory. All containers in the pod wait for it to succeed.
 The helper carries `x-kubernetes.composeOnly: true`.
+
+Pods that mount a PVC by `subPath` also get this helper, whatever their user. It creates the missing sub-directories, because Docker does not. New ones get mode `0777`, or the group and
+`g+rwxs` if the pod sets `fsGroup` and a container needs non-root access. Existing files and directories keep their owner and mode.
 
 ConfigMap and Secret directories contain relative links such as `app.conf -> ..data/app.conf`. Copy the output with links preserved, for example
 with `cp -r` or `tar`. If the host cannot create symbolic links, as on Windows without Developer Mode or administrator rights, teachart prints a
@@ -475,6 +479,74 @@ An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original
 When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
 Containers cannot share these mounts. teachart warns when sharing is lost or non-root write permissions on
 anonymous volumes cannot be adjusted. Replicas split into separate services can each use their own helper.
+
+#### Health checks
+
+`httpGet` and `tcpSocket` liveness probes run inside the application container, but the image does not need `curl` or a shell.
+A one-shot service named `teachart-probe` (with a numeric suffix if the name is taken) copies `curl`, `busybox` and their libraries from `curlimages/curl:8.17.0`
+into a small named volume. Services with such a probe mount it read-only at `/.teachart-probe` and wait for the copy to finish. Projects without these probes do not get the service.
+
+- The check connects to the container's own IP address, as Kubernetes does with the pod IP, or to the probe's `host` if set. `127.0.0.1` is not used.
+- For `httpGet`, status codes 200 to 399 are healthy. Redirects are not followed, and the response body does not have to end. HTTPS certificates are not verified.
+- For `tcpSocket`, an accepted connection is healthy.
+- Every replica checks itself. Proxy and `LD_*` variables of the container do not affect the check.
+- **Docker does not restart a container when its health check fails**, unlike Kubernetes. The container is only shown as `unhealthy`, and `--wait` fails.
+
+| Compose | Value for `httpGet` and `tcpSocket` |
+|---|---|
+| `interval` | `periodSeconds`, 10 seconds by default |
+| `retries` | `failureThreshold`, 3 by default |
+| `timeout` | `timeoutSeconds` (1 second by default), which limits the request itself, plus 5 seconds for Docker to start the check |
+| `start_period` | `initialDelaySeconds`. With a `startupProbe`, its `initialDelaySeconds` and `periodSeconds` × `failureThreshold` are added |
+
+For `exec` probes, `timeout` is `timeoutSeconds` and `startupProbe` does not extend `start_period`.
+
+#### PVC sub-paths
+
+A `subPath` on a standalone PVC or a `volumeClaimTemplates` volume mounts that sub-directory of the volume. Several sub-paths, or a sub-path and the whole volume, can be mounted from the same volume.
+
+Charts that use a PVC `subPath` need **Docker Engine 26.0 or later**. To run the converted project with `docker compose` directly, you also need **Docker Compose 2.26.0 or later**.
+Compose 2.25.0 ignores the sub-path without an error and mounts the whole volume, so data ends up in the wrong place.
+`teachart install` includes its own Compose, so the installed Compose version does not matter. Other charts have no new requirements.
+
+Earlier versions of teachart mounted the whole volume for `volumeClaimTemplates` with a `subPath`, so the data is at the root of the volume. teachart never moves it:
+
+- `teachart upgrade` keeps mounting the whole volume of such an installation and prints a warning. With `--strict` it fails.
+- `teachart install` on a volume left by an uninstalled project fails if the volume has data but none of the sub-directories. The application does not start, and `teachart logs` shows the volume and the sub-directories.
+
+To move the data into the sub-directory, follow these steps. The example uses project `demo`, claim `data` and `subPath: pgdata`. If several sub-paths of one claim shared the volume, sort the files into their sub-directories yourself.
+
+1. Stop the project and find the volume name. Keep a copy of the values you installed with, because uninstalling deletes the install record.
+
+   ``` bash
+   docker compose -p demo stop
+   docker volume ls --filter label=com.docker.compose.project=demo
+   cp .teachart/teachart-release.json demo-release.json
+   ```
+
+2. Back up the volume.
+
+   ``` bash
+   docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
+   ```
+
+3. Move the data. The command stops without changes if the sub-directory already exists. It gives the new directory the owner and mode of the volume root and lists the result.
+
+   ``` bash
+   docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
+     mkdir "$DIR"
+     chown "$(stat -c %u:%g .)" "$DIR"
+     chmod "$(stat -c %a .)" "$DIR"
+     find . -mindepth 1 -maxdepth 1 ! -name "$DIR" ! -name lost+found -exec mv {} "$DIR"/ \;
+     ls -la . "$DIR"'
+   ```
+
+4. Uninstall **without** `--volumes`, which would delete the data, and install again with the same chart version and values.
+
+   ``` bash
+   teachart uninstall -p demo
+   teachart install ./mychart -p demo -f values.yaml
+   ```
 
 #### Replicas and environment variables
 
@@ -585,6 +657,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
 | Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
+| Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`. Without a saved `livenessProbe`, the health check counts as skipped |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
@@ -598,6 +671,8 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
+
+Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` as unknown and fail.
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
@@ -641,6 +716,7 @@ for single-node ReadWriteMany tests with local-path-provisioner v0.0.39.
 demo over port forwarding and deletes the namespaces. Export `TEACHART_GITEA_CHART_DIR` with the absolute path
 to a [TeaChart/gitea](https://github.com/TeaChart/gitea) checkout before running to include admin login and runner
 status checks. Otherwise Gitea is skipped. Missing tools or context also cause skips. `make test` excludes kind by default.
+The health check tests (`TestProbe…`) run in Docker only, do not need the cluster and fail if Docker is missing.
 
 | Target | What it runs |
 |---|---|
@@ -670,13 +746,15 @@ for each affected image from the sample tables.
 | Fixed host ports | Only StatefulSet ordinal 0 publishes the Service port. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
 | DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
 | Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
-| `httpGet`, `tcpSocket`, `grpc` | Skip non-exec liveness probes. Preserve these three probe types for liveness, readiness and startup in `x-kubernetes`. Compose ignores readiness and startup without a warning, including exec probes |
+| `grpc` liveness probe | Skip. `httpGet` and `tcpSocket` are converted, but skipped if the container has no port with the given name |
+| Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm |
 | Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
 | `runAsGroup` without `runAsUser` | Skip the group |
 | Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
-| `subPath` on a standalone PVC volume, or no matching ConfigMap/Secret key | Skip the mount |
-| `subPath` on a `volumeClaimTemplates` volume | Ignore the `subPath` and mount the whole volume, with a warning. Different `subPath` values of one claim then share the same files |
+| `subPath` with no matching ConfigMap/Secret key, or a PVC `subPath` that is absolute or contains `..` | Skip the mount |
+| `subPath` on a `volumeClaimTemplates` volume installed by an earlier version | Skip the `subPath` and mount the whole volume. See "PVC sub-paths" for moving the data |
+| `subPathExpr` on a PVC | Skip the expression and mount the whole volume |
 | `emptyDir` mounted both whole and by `subPath`, or with nested `subPath` values such as `a` and `a/b` | Skip the `subPath` mounts because separate volumes could not share their files. `subPathExpr` on an `emptyDir` is also skipped |
 | `emptyDir` shared by containers of a replicated Deployment | Notice. Each service uses a private mount because Compose cannot share it only within each replica |
 | Non-root access to an `emptyDir` of a replicated Deployment | Notice. Compose does not adjust write permissions on per-replica anonymous volumes |
@@ -691,7 +769,7 @@ for each affected image from the sample tables.
 | Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
 | Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all` and `--kube-version` with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
-| Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |
+| Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes, mounts with `volume.subpath` or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |
 | `group_add` | Skip each group that is not listed in `x-kubernetes.podSecurityContext` |
 | `depends_on.<service>.restart: true` or `required: false` | Skip each option even when the dependency becomes an initContainer |
 | `build` | Skip when `image` is present. Missing `image` is an error |
