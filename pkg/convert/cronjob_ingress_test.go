@@ -102,8 +102,10 @@ func TestCronJobAndIngressSecret(t *testing.T) {
 			[]string{"CronJob/nightly", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
 		"unsupported CronJob": {[]string{cronJobManifest("nightly", "schedule: '@every 1h'", "", task)},
 			[]string{"CronJob/nightly", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
-		"CronJob in another namespace": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), inNamespace("other", secret)},
+		"CronJob with another Secret": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), inNamespace("other", strings.Replace(secret, "private", "changed", 1))},
 			[]string{"CronJob/nightly", "Ingress/demo", "Secret/cert"}, false, []string{"caddy.json", "tls-0-note", "tls-0-tls.crt", "tls-0-tls.key"}},
+		"CronJob with an equal Secret": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), cronJobManifest("daily", "schedule: '@daily'", "", task), inNamespace("other", secret)},
+			[]string{"CronJob/nightly", "CronJob/daily", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
 		"CronJob without its own Secret": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), cronJobManifest("daily", "schedule: '@daily'", "", task)},
 			[]string{"CronJob/nightly", "CronJob/daily", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
 	} {

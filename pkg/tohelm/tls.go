@@ -25,65 +25,94 @@ type tlsSecret struct {
 	preserved bool
 }
 
-type knownTLSSecret struct {
-	tlsSecret
-	service  string
-	manifest bool
-}
-
 // readTLSSecrets reads the Secrets that Ingresses use. Edited files of the proxy change those in the manifests.
 func (b *builder) readTLSSecrets() error {
-	manifests, known := map[string]object{}, map[string]knownTLSSecret{}
+	manifests, known := map[string]object{}, map[string]tlsSecret{}
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
 			name, _ := meta["name"].(string)
 			manifests[name] = m
 		}
 	}
+	type entry struct {
+		service string
+		xkube.TLSSecret
+	}
+	var entries []entry
 	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
 		ext, err := xkube.DecodeService(key, b.project.Services[key].Extensions)
 		if err != nil {
 			return err
 		}
 		for _, saved := range ext.TLSSecrets {
-			manifest := manifests[saved.Name]
-			if manifest != nil && !saved.Manifest {
-				return fmt.Errorf("services.%s: TLS Secret %s and the Secret of the same name in x-kubernetes.manifests are different resources, for example from different namespaces; a chart cannot contain both", key, saved.Name)
+			entries = append(entries, entry{key, saved})
+		}
+	}
+	// Entries that belong to a manifest come first, because their files can be newer than it.
+	slices.SortStableFunc(entries, func(x, y entry) int {
+		if x.Manifest == y.Manifest {
+			return 0
+		}
+		if x.Manifest {
+			return -1
+		}
+		return 1
+	})
+	for _, saved := range entries {
+		secret := tlsSecret{name: saved.Name, kind: cmp.Or(saved.Type, string(core.SecretTypeTLS)), data: map[string][]byte{}}
+		manifest := manifests[saved.Name]
+		if manifest != nil && saved.Manifest {
+			secret = manifestSecret(manifest)
+		}
+		for _, item := range slices.Sorted(maps.Keys(saved.Data)) {
+			source := saved.Data[item]
+			cfg, ok := b.project.Secrets[source]
+			if !ok || cfg.File == "" && cfg.Content == "" {
+				b.warn(convert.WarningSkip, "%s: skipped key %s of TLS Secret %s, Compose secret %s has no file or content", saved.service, item, saved.Name, source)
+				delete(secret.data, item)
+				continue
 			}
-			b.preserved[saved.Name] = true
-			secret := tlsSecret{name: saved.Name, kind: cmp.Or(saved.Type, string(core.SecretTypeTLS)), data: map[string][]byte{}}
-			for _, item := range slices.Sorted(maps.Keys(saved.Data)) {
-				source := saved.Data[item]
-				cfg, ok := b.project.Secrets[source]
-				if !ok || cfg.File == "" && cfg.Content == "" {
-					b.warn(convert.WarningSkip, "%s: skipped key %s of TLS Secret %s, Compose secret %s has no file or content", key, item, saved.Name, source)
-					continue
+			secret.data[item] = []byte(cfg.Content)
+			if cfg.File != "" {
+				content, err := readFile(b.source(cfg.File))
+				if err != nil {
+					return fmt.Errorf("services.%s: TLS Secret %s: %w", saved.service, saved.Name, err)
 				}
-				secret.data[item] = []byte(cfg.Content)
-				if cfg.File != "" {
-					if secret.data[item], err = readFile(b.source(cfg.File)); err != nil {
-						return fmt.Errorf("services.%s: TLS Secret %s: %w", key, saved.Name, err)
-					}
-				}
+				secret.data[item] = content
 			}
-			if first, ok := known[saved.Name]; ok {
-				// Compose files merged by hand can have several proxies with the same Secret.
-				if first.service != key && first.manifest == saved.Manifest && first.kind == secret.kind && maps.EqualFunc(first.data, secret.data, bytes.Equal) {
-					continue
-				}
-				return fmt.Errorf("services.%s: tlsSecrets has another Secret named %s, for example from a different namespace; a chart cannot contain both", key, saved.Name)
+		}
+		same, exists := known[saved.Name]
+		if !exists && manifest != nil && !saved.Manifest {
+			same, exists = manifestSecret(manifest), true
+		}
+		if exists {
+			if same.kind != secret.kind || !maps.EqualFunc(same.data, secret.data, bytes.Equal) {
+				return fmt.Errorf("services.%s: TLS Secret %s differs from another Secret of the same name, for example from a different namespace or because only one of them was edited; a chart cannot contain both", saved.service, saved.Name)
 			}
-			known[saved.Name] = knownTLSSecret{tlsSecret: secret, service: key, manifest: saved.Manifest}
-			switch {
-			case manifest != nil:
-				updateManifest(manifest, slices.Collect(maps.Keys(saved.Data)), secret.data)
-			case len(secret.data) > 0:
-				b.tlsSecrets = append(b.tlsSecrets, secret)
-			}
+			continue
+		}
+		known[saved.Name] = secret
+		b.preserved[saved.Name] = true
+		switch {
+		case manifest != nil:
+			updateManifest(manifest, slices.Collect(maps.Keys(saved.Data)), secret.data)
+		case len(secret.data) > 0:
+			b.tlsSecrets = append(b.tlsSecrets, secret)
 		}
 	}
 	b.preservedTLSSecrets()
 	return nil
+}
+
+func manifestSecret(m object) tlsSecret {
+	var secret core.Secret
+	_ = decodeManifest(m, &secret)
+	data := map[string][]byte{}
+	maps.Copy(data, secret.Data)
+	for key, value := range secret.StringData {
+		data[key] = []byte(value)
+	}
+	return tlsSecret{name: secret.Name, kind: cmp.Or(string(secret.Type), string(core.SecretTypeOpaque)), data: data, preserved: true}
 }
 
 // updateManifest sets the given keys of a Secret and removes those without content.
@@ -136,12 +165,7 @@ func (b *builder) preservedTLSSecrets() {
 		if m["kind"] != "Secret" || !decodeManifest(m, &secret) || !used[secret.Name] || secret.Annotations["helm.sh/hook"] != "" {
 			continue
 		}
-		data := map[string][]byte{}
-		maps.Copy(data, secret.Data)
-		for key, value := range secret.StringData {
-			data[key] = []byte(value)
-		}
-		b.tlsSecrets = append(b.tlsSecrets, tlsSecret{name: secret.Name, data: data, preserved: true})
+		b.tlsSecrets = append(b.tlsSecrets, manifestSecret(m))
 	}
 }
 

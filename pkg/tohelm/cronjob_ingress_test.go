@@ -291,8 +291,22 @@ func TestTLSSecretsOfDifferentNamespaces(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := produceOptions(t, secrets+ingress+task, convert.Options{Ingress: true, NoSymlinks: true})
-			_, err := Convert(p, "")
-			require.ErrorContains(t, err, "services.teachart-ingress: TLS Secret web-file-1 and the Secret of the same name in x-kubernetes.manifests are different resources")
+			r, err := Convert(p, "")
+			if name != "same data" {
+				require.ErrorContains(t, err, "services.teachart-ingress: TLS Secret web-file-1 differs from another Secret of the same name")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, certificate, decode[core.Secret](t, render(t, r), "Secret/web-file-1").Data["tls.crt"])
+
+			for source, secret := range p.Secrets {
+				if strings.HasPrefix(source, "teachart-ingress-") && strings.HasSuffix(source, "-tls.crt") {
+					require.NoError(t, os.WriteFile(secret.File, other, 0o600))
+				}
+			}
+			r, err = Convert(p, "")
+			require.NoError(t, err)
+			require.Equal(t, other, decode[core.Secret](t, render(t, r), "Secret/web-file-1").Data["tls.crt"])
 		})
 	}
 }

@@ -3,8 +3,11 @@
 package convert
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,6 +20,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -347,28 +352,22 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 }
 
 // keepReferences preserves what the CronJobs refer to, except claims that the conversion back to
-// Helm generates from the mounted volumes of other workloads.
+// Helm generates from the mounted volumes of other workloads. Resources of several namespaces with the
+// same name and content are kept once.
 func (c *converter) keepReferences(mounted map[string]bool) {
-	kept, secrets := map[string]bool{}, map[string]bool{}
+	kept := map[string][]object{}
 	keep := func(key string) {
 		obj, ok := c.references[key]
 		if !ok {
 			return
 		}
-		id := c.objectNamespace(obj) + "/" + obj.meta.Name
-		if !kept[obj.kind+"/"+id] {
-			kept[obj.kind+"/"+id] = true
+		name := obj.kind + "/" + obj.meta.Name
+		if !slices.ContainsFunc(kept[name], func(other object) bool { return sameContent(other, obj) }) {
+			kept[name] = append(kept[name], obj)
 			c.manifests = append(c.manifests, obj)
-			if obj.kind != "Secret" {
-				return
-			}
-			secrets[obj.meta.Name] = true
-			if secret, ok := c.ingressSecrets[id]; ok {
-				secret.saved = true
-				c.ingressSecrets[id] = secret
-			}
 		}
 	}
+	var claims []string
 	for _, job := range c.cronJobs {
 		w := job.workload
 		for _, key := range podReferences(w.pod) {
@@ -391,25 +390,82 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 				c.recordClaimName(name, claim)
 			}
 			if name == "" || !mounted[name] {
-				keep(owner)
+				claims = append(claims, owner)
 			}
 		}
 	}
-	// An Ingress without the proxy must not end up with the Secret of a CronJob from another namespace.
-	for _, obj := range slices.Clone(c.manifests) {
-		if obj.kind != "Ingress" || c.opts.Ingress && obj.raw["apiVersion"] == networkingv1.SchemeGroupVersion.String() {
-			continue
+	for _, owner := range claims {
+		if !c.generatesClaim(owner, mounted) {
+			keep(owner)
 		}
+	}
+
+	proxied := map[string]bool{}
+	for _, ingress := range c.proxiedIngresses() {
+		for _, entry := range ingress.Spec.TLS {
+			proxied[entry.SecretName], proxied[ingress.Namespace+"/"+entry.SecretName] = true, true
+		}
+	}
+	// The proxy does not save the Secrets of other Ingresses, which must not end up with that of another namespace.
+	for _, obj := range slices.Clone(c.manifests) {
 		var ingress networkingv1.Ingress
-		if obj.decode(&ingress) != nil {
+		if obj.kind != "Ingress" || obj.decode(&ingress) != nil {
 			continue
 		}
 		for _, entry := range ingress.Spec.TLS {
-			if secrets[entry.SecretName] {
-				keep(c.objectNamespace(obj) + "/" + secretKey(entry.SecretName))
+			taken := len(kept["Secret/"+entry.SecretName]) > 0 || proxied[entry.SecretName]
+			if namespace := c.objectNamespace(obj); taken && !proxied[namespace+"/"+entry.SecretName] {
+				keep(namespace + "/" + secretKey(entry.SecretName))
 			}
 		}
 	}
+	for id, secret := range c.ingressSecrets {
+		secret.saved = secret.saved || slices.ContainsFunc(kept["Secret/"+secret.Name], func(obj object) bool {
+			var other corev1.Secret
+			return obj.decode(&other) == nil && sameSecretData(secret.Secret, other)
+		})
+		c.ingressSecrets[id] = secret
+	}
+}
+
+// generatesClaim reports whether the conversion back to Helm creates an equal claim for another workload.
+func (c *converter) generatesClaim(owner string, mounted map[string]bool) bool {
+	claim := c.references[owner]
+	for name := range mounted {
+		other := c.references[c.reservedVolumes[name]]
+		if claim.raw == nil || other.kind != claim.kind || other.meta.Name != claim.meta.Name {
+			continue
+		}
+		ext, _ := c.volumes[name].Extensions[kubeKey].(map[string]any)
+		named := ext["claimName"] == claim.meta.Name || name == claim.meta.Name && len(validation.IsDNS1035Label(name)) == 0
+		if named && sameContent(claim, other) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameContent(a, b object) bool {
+	if a.kind != b.kind || !maps.Equal(a.meta.Labels, b.meta.Labels) || !maps.Equal(a.meta.Annotations, b.meta.Annotations) {
+		return false
+	}
+	switch a.kind {
+	case "ConfigMap":
+		var x, y corev1.ConfigMap
+		return a.decode(&x) == nil && b.decode(&y) == nil && isTrue(x.Immutable) == isTrue(y.Immutable) &&
+			maps.EqualFunc(configMapData(x), configMapData(y), bytes.Equal)
+	case "Secret":
+		var x, y corev1.Secret
+		return a.decode(&x) == nil && b.decode(&y) == nil && isTrue(x.Immutable) == isTrue(y.Immutable) && sameSecretData(x, y)
+	case "PersistentVolumeClaim":
+		var x, y corev1.PersistentVolumeClaim
+		return a.decode(&x) == nil && b.decode(&y) == nil && equality.Semantic.DeepEqual(x.Spec, y.Spec)
+	}
+	return false
+}
+
+func sameSecretData(a, b corev1.Secret) bool {
+	return cmp.Or(a.Type, corev1.SecretTypeOpaque) == cmp.Or(b.Type, corev1.SecretTypeOpaque) && maps.EqualFunc(secretData(a), secretData(b), bytes.Equal)
 }
 
 // recordClaimName lets the conversion back to Helm find claims that would share a name.
