@@ -516,7 +516,8 @@ Earlier versions of teachart mounted the whole volume for `volumeClaimTemplates`
 
 To move the data into the sub-directory, follow these steps. The example uses project `demo`, claim `data` and `subPath: pgdata`. If several sub-paths of one claim shared the volume, sort the files into their sub-directories yourself.
 
-1. Stop the project and find the volume name. Keep a copy of the values you installed with, because uninstalling deletes the install record.
+1. Stop the project and find the full volume name, which starts with the project name (`demo_data`, shown as `data` in the logs). Keep a copy of the install record, which contains your values, because uninstalling deletes it.
+   Skip the `cp` command if the installation failed, because there is no record yet.
 
    ``` bash
    docker compose -p demo stop
