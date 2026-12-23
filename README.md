@@ -96,7 +96,7 @@ teachart repo update
 
 #### Inspect and install a chart
 
-Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs` and `upgrade`.
+Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs`, `upgrade`, `history` and `rollback`.
 `show chart` prints `Chart.yaml` and `show values` prints the default `values.yaml`. Edit a copy and pass it to `install` with `--values` (`-f`), or override individual values with `--set`.
 For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show`, `template`, `lint`, `convert`, `install` and `upgrade`. Supply authentication flags again when needed.
 
@@ -117,7 +117,7 @@ teachart uninstall worker
 
 #### Compose options
 
-For `install` and `upgrade`, `--pull` accepts `always`, `missing`, `never` or `policy` (default, respect each service's `pull_policy`). `--quiet-pull` hides progress. Repeat `--scale` to set replica counts. `--wait` waits for running or healthy services, with `--wait-timeout` in seconds.
+For `install`, `upgrade` and `rollback`, `--pull` accepts `always`, `missing`, `never` or `policy` (default, respect each service's `pull_policy`). `--quiet-pull` hides progress. Repeat `--scale` to set replica counts. `--wait` waits for running or healthy services, with `--wait-timeout` in seconds.
 
 ``` bash
 teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
@@ -130,7 +130,7 @@ teachart install REPO_NAME --no-start --no-recreate
 teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
 ```
 
-On `install`, `upgrade` and `uninstall`, `--timeout` (`-t`) sets the shutdown timeout in seconds and `--remove-orphans` removes containers for services absent from the Compose file.
+On `install`, `upgrade`, `rollback` and `uninstall`, `--timeout` (`-t`) sets the shutdown timeout in seconds and `--remove-orphans` removes containers for services absent from the Compose file.
 On uninstall, `--rmi local` removes images without custom tags (`all` removes all service images). `--volumes` (`-v`) deletes declared named volumes and attached anonymous volumes **including their data**. `--clean-temp=false` keeps the generated files.
 
 ``` bash
@@ -139,11 +139,11 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 
 #### Manage an installation
 
-Keep the temporary directory (by default, `.teachart` in the working directory). It contains the generated Docker Compose YAML files.
-On success, `install` also saves an install record at `<temp dir>/teachart-release.json` (default `.teachart/teachart-release.json`, mode `0600`).
+Keep the temporary directory (by default, `.teachart` in the working directory). It contains the generated Docker Compose YAML files, the install record and the revision history.
+Each successful `install`, `upgrade` or `rollback` saves the install record at `<temp dir>/teachart-release.json` (default `.teachart/teachart-release.json`, mode `0600`).
 It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
 
-`status` reads the record and shows the current chart and container states. `list` (`ls`) shows TeaChart projects on this machine.
+`status` reads the record and shows the current chart and container states. If the latest operation failed or was interrupted, it also shows that revision. `list` (`ls`) shows TeaChart projects on this machine.
 `logs` shows all services or just the ones you name. Follow output with `--follow` (`-f`), limit lines per container with `--tail` (`-n`) or select a time range with `--since` and `--until`. Use `--timestamps` (`-t`) for timestamps, `--no-color` for plain output and `--no-log-prefix` to hide container prefixes.
 
 ``` bash
@@ -153,20 +153,73 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade.
+`upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade and rollback.
 
 ``` bash
 teachart upgrade --version 1.2.3
 teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
-A full uninstall also deletes the install record.
+A full uninstall also deletes the install record and the history, even with `--clean-temp=false`. Uninstalling services by name keeps both.
 
 ``` bash
 teachart uninstall
 ```
 
 You can use `-h` flag to check more optional flags which are not mentioned here.
+
+#### History and rollback
+
+`history` lists the revisions created by `install`, `upgrade` and `rollback`, newest first. It does not need Docker.
+
+``` bash
+teachart history
+```
+
+``` text
+REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  DESCRIPTION
+4         2026-12-23T10:30:00Z  deployed    demo   1.0.0          1.0          Rollback to 2
+3         2026-12-23T10:20:00Z  failed      demo   1.1.0          1.1          Upgrade
+2         2026-12-23T10:10:00Z  superseded  demo   1.0.0          1.0          Upgrade
+1         2026-12-23T10:00:00Z  superseded  demo   1.0.0          1.0          Install
+```
+
+| Status | Meaning |
+| --- | --- |
+| `deployed` | The current revision |
+| `superseded` | Succeeded, then replaced by a later revision |
+| `failed` | The operation failed |
+| `pending` | In progress, or interrupted before it finished |
+
+`rollback` restores the files of an earlier successful revision and starts its services. It does not download the chart, and it saves the result as a new revision.
+
+``` bash
+teachart rollback
+teachart rollback 2 --wait
+```
+
+Without `REVISION`, the target depends on the latest operation:
+
+- After a success, it is the previous successful revision. Running `rollback` twice therefore switches back again. Pass `REVISION` to go further back.
+- After a failed or interrupted install or upgrade, it is the last deployed revision.
+- After a failed or interrupted rollback, it is the same target again.
+
+A failed upgrade is not rolled back automatically. The install record stays at the last successful revision, and the error suggests `teachart rollback` if there is a revision to return to.
+
+`rollback` accepts the same deployment flags as `upgrade`, but no values, chart version or authentication flags.
+
+The history is stored in `teachart-history` in the temporary directory and keeps up to 10 revisions. Installing again continues the revision numbers.
+It contains your values and the generated files, so **it may contain passwords**. The directory has mode `0700` and its files `0600`. Repository credentials passed via authentication flags are not saved.
+For projects installed by a TeaChart version without this feature, the history starts at the next upgrade. You cannot roll back to the revision before it.
+
+A rollback has these limits:
+
+- Data in volumes is not restored.
+- Images are not stored. A missing image is pulled, and a tag such as `latest` may now point to a newer image.
+- `--scale` values are not saved. Pass them again.
+- `${VAR}` in TeaChart charts uses the current environment.
+- Files outside the temporary directory are not restored.
+- A TeaChart chart cannot be rolled back to a revision from before the project directory was moved.
 
 #### Command overview
 
@@ -192,6 +245,8 @@ Run `teachart <command> -h` for all flags.
 | `teachart list` (`ls`) | List projects deployed by teachart on this machine |
 | `teachart logs [SERVICE...]` | Show Compose logs for all or selected services |
 | `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values |
+| `teachart history` | List the revisions of the current project |
+| `teachart rollback [REVISION]` | Return to an earlier successful revision |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | Remove the project or selected services |
 | `teachart version` | print the version information |
 | `teachart help [command]` | Help about any command |
@@ -330,7 +385,7 @@ ConfigMap and Secret directories contain relative links such as `app.conf -> ..d
 with `cp -r` or `tar`. If the host cannot create symbolic links, as on Windows without Developer Mode or administrator rights, teachart prints a
 warning and mounts each file separately as `configs` or `secrets`. Programs that expect the links may then not work.
 A directory is also mounted file by file, with a warning, if another file is mounted inside it.
-After `install`, `upgrade` or `convert --force`, running containers see changed files in these directories as in Kubernetes, but programs that read their configuration only at start-up, and files mounted one by one, still need a container restart.
+After `install`, `upgrade`, `rollback` or `convert --force`, running containers see changed files in these directories as in Kubernetes, but programs that read their configuration only at start-up, and files mounted one by one, still need a container restart.
 After `convert --force`, also run `docker compose up -d`, because a changed mount can get a new directory name and the old directory is removed immediately.
 
 A failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
@@ -783,7 +838,7 @@ teachart version --format yaml
 | `pkg/engine` | TeaChart dependencies, template rendering and output files |
 | `pkg/helmchart` | Chart type detection and standard Helm chart location, loading and rendering |
 | `pkg/options` | Global and chart options |
-| `pkg/release` | Install records for deployed charts |
+| `pkg/release` | Install records and revision history for deployed charts |
 | `pkg/repo` | Git repository management with `go-git` |
 | `pkg/values` | TeaChart metadata for templates |
 | `tests/data` | Test fixtures |

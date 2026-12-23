@@ -96,7 +96,7 @@ teachart repo update
 
 #### チャートの確認とインストール
 
-標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`upgrade` が使えます。
+標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`upgrade`、`history`、`rollback` が使えます。
 `show chart` は `Chart.yaml`、`show values` はデフォルトの `values.yaml` を出力します。コピーを編集して `--values`（`-f`）で `install` に渡すか、`--set` で個別の値を上書きします。
 Git のチャートでは、`show`、`template`、`lint`、`convert`、`install`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
 
@@ -117,7 +117,7 @@ teachart uninstall worker
 
 #### Compose のオプション
 
-`install` と `upgrade` の `--pull` には `always`、`missing`、`never`、`policy`（デフォルト。各サービスの `pull_policy` に従う）を指定できます。`--quiet-pull` は取得の進捗を非表示にします。`--scale` を繰り返すとサービスごとにレプリカ数を指定できます。`--wait` はサービスが稼働中または正常になるまで待ち、`--wait-timeout` で待ち時間の上限を秒単位で指定できます。
+`install`、`upgrade`、`rollback` の `--pull` には `always`、`missing`、`never`、`policy`（デフォルト。各サービスの `pull_policy` に従う）を指定できます。`--quiet-pull` は取得の進捗を非表示にします。`--scale` を繰り返すとサービスごとにレプリカ数を指定できます。`--wait` はサービスが稼働中または正常になるまで待ち、`--wait-timeout` で待ち時間の上限を秒単位で指定できます。
 
 ``` bash
 teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
@@ -130,7 +130,7 @@ teachart install REPO_NAME --no-start --no-recreate
 teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
 ```
 
-`install`、`upgrade`、`uninstall` では `--timeout`（`-t`）で停止のタイムアウトを秒単位で指定し、`--remove-orphans` で Compose ファイルに定義されていないサービスのコンテナを削除できます。
+`install`、`upgrade`、`rollback`、`uninstall` では `--timeout`（`-t`）で停止のタイムアウトを秒単位で指定し、`--remove-orphans` で Compose ファイルに定義されていないサービスのコンテナを削除できます。
 アンインストール時に `--rmi local` はカスタムタグのないイメージを削除します（`all` なら全サービスのイメージ）。`--volumes`（`-v`）は宣言された名前付きボリュームと接続された匿名ボリュームを**データごと削除します**。`--clean-temp=false` は生成したファイルを残します。
 
 ``` bash
@@ -139,11 +139,11 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 
 #### インストール済みのプロジェクトの管理
 
-生成された Docker Compose の YAML ファイルが入っている一時ディレクトリ（デフォルトは作業ディレクトリの `.teachart`）は削除しないでください。
-`install` が成功すると、インストール記録も `<一時ディレクトリ>/teachart-release.json`（デフォルトは `.teachart/teachart-release.json`、パーミッションは `0600`）に保存されます。
+生成された Docker Compose の YAML ファイル、インストール記録、リビジョンの履歴が入っている一時ディレクトリ（デフォルトは作業ディレクトリの `.teachart`）は削除しないでください。
+`install`、`upgrade`、`rollback` が成功するたびに、インストール記録が `<一時ディレクトリ>/teachart-release.json`（デフォルトは `.teachart/teachart-release.json`、パーミッションは `0600`）に保存されます。
 記録にはチャート、バージョンまたはコミット、ユーザーが指定した values が含まれます。認証オプションで渡したリポジトリの認証情報は保存されません。
 
-`status` は記録を読み込み、現在のチャートとコンテナの状態を表示します。`list`（`ls`）はこのマシンの TeaChart プロジェクトを一覧表示します。
+`status` は記録を読み込み、現在のチャートとコンテナの状態を表示します。直近の操作が失敗または中断した場合は、そのリビジョンも表示します。`list`（`ls`）はこのマシンの TeaChart プロジェクトを一覧表示します。
 `logs` はすべてのサービスまたは指定したサービスのログを表示します。`--follow`（`-f`）で出力を追跡し、`--tail`（`-n`）でコンテナごとの行数を制限し、`--since` と `--until` で時間範囲を指定できます。`--timestamps`（`-t`）はタイムスタンプを表示し、`--no-color` は色付けを無効にし、`--no-log-prefix` はコンテナの接頭辞を非表示にします。
 
 ``` bash
@@ -153,20 +153,73 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレード時の `--remove-orphans` のデフォルトは `true` です。
+`upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレードとロールバックでは `--remove-orphans` のデフォルトは `true` です。
 
 ``` bash
 teachart upgrade --version 1.2.3
 teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
-すべてのサービスをアンインストールすると、インストール記録も削除されます。
+プロジェクト全体をアンインストールすると、`--clean-temp=false` を指定した場合でも、インストール記録と履歴が削除されます。サービス名を指定したアンインストールでは、どちらも残ります。
 
 ``` bash
 teachart uninstall
 ```
 
 ここで紹介していないオプションは `-h` で確認できます。
+
+#### 履歴とロールバック
+
+`history` は `install`、`upgrade`、`rollback` で作成されたリビジョンを新しい順に一覧表示します。Docker は必要ありません。
+
+``` bash
+teachart history
+```
+
+``` text
+REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  DESCRIPTION
+4         2026-12-23T10:30:00Z  deployed    demo   1.0.0          1.0          Rollback to 2
+3         2026-12-23T10:20:00Z  failed      demo   1.1.0          1.1          Upgrade
+2         2026-12-23T10:10:00Z  superseded  demo   1.0.0          1.0          Upgrade
+1         2026-12-23T10:00:00Z  superseded  demo   1.0.0          1.0          Install
+```
+
+| 状態 | 意味 |
+| --- | --- |
+| `deployed` | 現在のリビジョン |
+| `superseded` | 成功した後、新しいリビジョンに置き換えられた |
+| `failed` | 操作が失敗した |
+| `pending` | 実行中、または途中で中断された |
+
+`rollback` は以前に成功したリビジョンのファイルを復元し、そのサービスを起動します。チャートのダウンロードは不要で、結果は新しいリビジョンとして保存されます。
+
+``` bash
+teachart rollback
+teachart rollback 2 --wait
+```
+
+`REVISION` を省略した場合、戻り先は直近の操作によって決まります。
+
+- 成功した場合は、1 つ前の成功したリビジョンに戻ります。そのため、`rollback` を 2 回続けて実行すると元に戻ります。さらに前に戻すには `REVISION` を指定してください。
+- インストールまたはアップグレードが失敗または中断した場合は、最後にデプロイに成功したリビジョンに戻ります。
+- ロールバックが失敗または中断した場合は、同じリビジョンへのロールバックを再試行します。
+
+アップグレードが失敗しても、自動ではロールバックされません。インストール記録は最後に成功したリビジョンのままで、戻せるリビジョンがあれば、エラーメッセージで `teachart rollback` が案内されます。
+
+`rollback` では `upgrade` と同じデプロイ用オプションを使えますが、values、チャートのバージョン、認証のオプションは使えません。
+
+履歴は一時ディレクトリ内の `teachart-history` に最大 10 リビジョンまで保存されます。再度インストールしても、リビジョン番号は続きから増えます。
+指定した values と生成されたファイルが含まれるため、**パスワードが含まれることがあります**。パーミッションはディレクトリが `0700`、ファイルが `0600` です。認証オプションで渡したリポジトリの認証情報は保存されません。
+この機能がない古いバージョンの TeaChart でインストールしたプロジェクトでは、次のアップグレードから履歴が記録されます。それより前のリビジョンには戻せません。
+
+ロールバックには次の制限があります。
+
+- ボリューム内のデータは復元されません。
+- イメージは保存されません。ローカルにないイメージは取得されます。`latest` などのタグは、より新しいイメージを指していることがあります。
+- `--scale` の値は保存されないため、再度指定してください。
+- TeaChart 独自形式のチャート内の `${VAR}` には、現在の環境変数の値が使われます。
+- 一時ディレクトリの外にあるファイルは復元されません。
+- TeaChart 独自形式のチャートは、プロジェクトディレクトリを移動する前のリビジョンには戻せません。
 
 #### コマンド一覧
 
@@ -192,6 +245,8 @@ teachart uninstall
 | `teachart list` (`ls`) | このマシンで TeaChart がデプロイしたプロジェクトを一覧表示します。 |
 | `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。 |
 | `teachart upgrade [SERVICE...]` | 新しいバージョンまたは values で再レンダリングして再デプロイします。 |
+| `teachart history` | 現在のプロジェクトのリビジョンを一覧表示します。 |
+| `teachart rollback [REVISION]` | 以前に成功したリビジョンに戻します。 |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | プロジェクト全体または指定したサービスをアンインストールします。 |
 | `teachart version` | バージョン情報を表示します。 |
 | `teachart help [command]` | 指定したコマンドのヘルプを表示します。 |
@@ -328,7 +383,7 @@ Pod 内の全コンテナはヘルパーの正常終了を待ってから起動�
 ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` のような相対リンクが含まれます。出力をコピーするときは、`cp -r` や `tar` などでリンクを保持してください。
 開発者モードも管理者権限もない Windows など、ホストでシンボリックリンクを作成できない場合、teachart は警告を表示し、`configs` または `secrets` としてファイルを 1 つずつマウントします。この場合、リンクを必要とするプログラムは動作しない可能性があります。
 ディレクトリ内に別のファイルをマウントする場合も、警告を表示してファイルを 1 つずつマウントします。
-`install`、`upgrade`、`convert --force` の実行後、実行中のコンテナからは Kubernetes と同様にこれらのディレクトリ内の変更後のファイルが見えますが、起動時にしか設定を読み込まないプログラムと、1 つずつマウントされたファイルについては、コンテナの再起動が必要です。
+`install`、`upgrade`、`rollback`、`convert --force` の実行後、実行中のコンテナからは Kubernetes と同様にこれらのディレクトリ内の変更後のファイルが見えますが、起動時にしか設定を読み込まないプログラムと、1 つずつマウントされたファイルについては、コンテナの再起動が必要です。
 `convert --force` の後は `docker compose up -d` も実行してください。マウントの変更によりディレクトリ名が変わることがあり、古いディレクトリはすぐに削除されるためです。
 
 失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
@@ -778,7 +833,7 @@ teachart version --format yaml
 | `pkg/engine` | TeaChart の依存関係の管理、テンプレートのレンダリングとファイル出力 |
 | `pkg/helmchart` | チャートの種類の判定と、標準の Helm チャートの検索、読み込み、レンダリング |
 | `pkg/options` | グローバルオプションとチャートのオプション |
-| `pkg/release` | デプロイしたチャートのインストール記録 |
+| `pkg/release` | デプロイしたチャートのインストール記録とリビジョン履歴 |
 | `pkg/repo` | `go-git` による Git リポジトリ管理 |
 | `pkg/values` | テンプレートで使う TeaChart のメタデータ |
 | `tests/data` | テスト用データ |
