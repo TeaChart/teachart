@@ -496,6 +496,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 - 代理服务名为 `teachart-ingress`，重名时追加数字后缀。它处理所有 Ingress，不区分 `ingressClassName`。其他服务发布的端口不变。
 - 只安装或升级指定服务时，代理也会启动。
 - 请求由最具体的匹配主机名处理：先是精确主机名，再是通配主机名（只匹配一级），最后是不写主机名的规则。如果该主机名下没有匹配的路径，则交给默认后端或返回 404，不会再尝试更宽泛的主机名。
+- 路径区分大小写。`Exact` 匹配完整路径，`Prefix` 按路径段匹配：`/foo` 匹配 `/foo/bar`，但不匹配 `/foobar`。最长的路径优先，长度相同时 `Exact` 优先。在使用 `use-regex` 或 `rewrite-target` 的主机名上，所有路径不论类型都按正则表达式处理，匹配的表达式中最长的优先，见“Ingress 注解”。
 
 **主机名。** 转换时会列出可访问的地址，其中的主机名需要解析到本机。teachart 不会修改 hosts 文件，请自行添加，例如写入 `/etc/hosts`：
 
@@ -511,7 +512,7 @@ hosts 文件不支持通配符。对于 `*.example.com` 这样的主机名，请
 
 | 状态码 | 原因 |
 |---|---|
-| `400` | 路径中含有 `.` 或 `..` 段，包括经过编码的和由重写产生的。浏览器和 `curl` 会在发送请求前处理掉这些段 |
+| `400` | 路径中含有 `.` 或 `..` 段，包括经过编码的和由重写产生的。对于输入的 URL 中的这些段，包括把点写成 `%2e` 的，浏览器和较新版本的 `curl` 会在发送请求前处理掉。与编码斜杠（`%2F`）相邻的段不会被处理，`curl --path-as-is` 则完全不处理 |
 | `404` | 没有匹配的规则，也没有默认后端；或通过 HTTPS 端口访问没有 TLS 的主机名 |
 | `502` | 应用尚未就绪，或对应的服务没有安装。代理不等待应用启动，应用就绪后也无需重启代理 |
 | `503` | teachart 无法正确处理该路径：找不到可用的后端，或有 Ingress 限制了对它的访问，见“Ingress 注解”。转换时会显示警告 |
@@ -552,10 +553,10 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 | `ssl-redirect` | 转换。设为 `"false"` 时不跳转到 HTTPS |
 | `force-ssl-redirect` | 主机名有 TLS 时转换，否则跳过并显示警告 |
 | `backend-protocol` | 转换 `HTTP`、`HTTPS`、`GRPC` 和 `GRPCS`，不校验后端证书。其他值跳过并显示警告 |
-| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理。`rewrite-target` 含有 nginx 变量或完整 URL 时跳过并显示警告。与 nginx 一致，应用收到的重写后路径中 `%2F` 会变成 `/`。需要匹配字面 `%`、`#` 或 `?` 的路径表达式不能与 `rewrite-target` 一起使用：这类请求可能返回 503，并显示警告 |
+| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从解码后的路径开头匹配的正则表达式处理：`/café` 可以匹配对 `/caf%C3%A9/x` 的请求。`rewrite-target` 含有 nginx 变量或完整 URL 时跳过并显示警告。与 nginx 一致，应用收到的重写后路径中 `%2F` 会变成 `/`。需要匹配字面 `%`、`#` 或 `?` 的路径表达式不能与 `rewrite-target` 一起使用：这类请求可能返回 503，并显示警告 |
 | `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 提示。使用 Caddy 的默认行为 |
 | `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 跳过并显示警告，该 Ingress 的所有路径返回 503 |
-| `auth-tls-secret` | 跳过并显示警告。ingress-nginx 对整个主机名要求客户端证书，因此发往该 Ingress 各主机名的所有请求都返回 503，包括其他 Ingress 在这些主机名上定义的路径。如果规则没有写主机名，或该 Ingress 只有默认后端，则所有没有自己规则的主机名都返回 503 |
+| `auth-tls-secret` | 跳过并显示警告。ingress-nginx 要求该主机名下的所有请求都提供客户端证书，因此发往该 Ingress 各主机名的所有请求都返回 503，包括其他 Ingress 在这些主机名上定义的路径。如果规则没有写主机名，或该 Ingress 只有默认后端，则所有没有自己规则的主机名都返回 503 |
 | `external-dns.alpha.kubernetes.io/*` | 提示。不会创建 DNS 记录 |
 | `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
 | 其他注解 | 跳过并显示警告，路由仍然可用 |
