@@ -443,6 +443,10 @@ func TestIngressAnnotationBehaviour(t *testing.T) {
 	if want := "/new/a/b?query=1"; rewritten.URL != want {
 		t.Errorf("api received %s, want %s", rewritten.URL, want)
 	}
+	escaped := waitForService(t, p.http("rewrite.example.test", "/%6Fld/caf%C3%A9%3F"), "api", nil)
+	if want := "/new/caf%C3%A9%3F"; escaped.URL != want {
+		t.Errorf("api received %s, want %s", escaped.URL, want)
+	}
 	secure := waitForService(t, p.http("https-backend.example.test", "/"), "https-backend", nil)
 	if want := net.JoinHostPort("https-backend.example.test", p.httpPort); secure.Host != want {
 		t.Errorf("https-backend received host %s, want %s", secure.Host, want)

@@ -496,7 +496,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 | `--ingress-http-port` | `80` | Host port for HTTP |
 | `--ingress-https-port` | `443` | Host port for HTTPS, published only if an Ingress has a TLS host |
 
-- `install`, `upgrade`, `diff`, `template`, `convert` and `lint` accept these flags. A port flag without `--ingress` is an error.
+- `install`, `upgrade`, `diff`, `template`, `convert` and `lint` accept these flags. A port flag is an error unless the proxy is enabled, either by `--ingress` or, for `upgrade` and `diff`, by the installed release.
 - `upgrade` and `diff` keep the recorded choice and ports. `teachart upgrade --ingress=false` removes the proxy.
 - The proxy service is named `teachart-ingress`, with a numeric suffix if the name is taken. It handles all Ingresses, whatever their `ingressClassName`. Published ports of other services do not change.
 - It also starts when you install or upgrade only selected services.
@@ -518,7 +518,7 @@ The hosts file has no wildcards. For a host such as `*.example.com`, add each na
 |---|---|
 | `404` | No rule matches and there is no default backend, or the host has no TLS and was requested on the HTTPS port |
 | `502` | The application is not ready yet, or its service is not installed. The proxy does not wait for applications and needs no restart once they are ready |
-| `503` | teachart cannot serve this path correctly: its backend cannot be resolved, or its Ingress restricts access, see "Ingress annotations". The conversion prints a warning |
+| `503` | teachart cannot serve this path correctly: its backend cannot be resolved, or an Ingress restricts access to it, see "Ingress annotations". The conversion prints a warning |
 
 #### Ingress TLS
 
@@ -556,9 +556,10 @@ Names without a prefix start with `nginx.ingress.kubernetes.io/`.
 | `ssl-redirect` | Converted. `"false"` turns off the redirect to HTTPS |
 | `force-ssl-redirect` | Converted if the host has TLS, otherwise skipped with a warning |
 | `backend-protocol` | `HTTP`, `HTTPS`, `GRPC` and `GRPCS` are converted, without verifying the backend's certificate. Other values are skipped with a warning |
-| `use-regex`, `rewrite-target` | Converted, including groups such as `$1`. As in ingress-nginx, all paths of the host then become case-insensitive regular expressions matched from the start of the path. A `rewrite-target` with nginx variables or a full URL is skipped with a warning |
+| `use-regex`, `rewrite-target` | Converted, including groups such as `$1`. As in ingress-nginx, all paths of the host then become case-insensitive regular expressions matched from the start of the path. A `rewrite-target` with nginx variables or a full URL is skipped with a warning. As in nginx, the application receives a rewritten path in which `%2F` has become `/`. A path expression that must match a literal `%`, `#` or `?` cannot be combined with `rewrite-target`: such requests can return 503, with a warning |
 | `proxy-body-size`, `proxy-read-timeout`, `proxy-send-timeout`, `proxy-connect-timeout`, `proxy-buffering`, `proxy-request-buffering` | Notice. Caddy's defaults apply |
-| `auth-url`, `auth-type`, `auth-tls-secret`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Skipped with a warning. All paths of the Ingress return 503 |
+| `auth-url`, `auth-type`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Skipped with a warning. All paths of the Ingress return 503 |
+| `auth-tls-secret` | Skipped with a warning. ingress-nginx requires the client certificate for whole hosts, so every request to the hosts of this Ingress returns 503, including paths that other Ingresses define on them. A rule without a host, or an Ingress with only a default backend, blocks every host that has no rules of its own |
 | `external-dns.alpha.kubernetes.io/*` | Notice. No DNS records are created |
 | `cert-manager.io/*`, `kubernetes.io/ingress.class`, Helm's own annotations | Ignored without a warning |
 | Any other annotation | Skipped with a warning. The routes still work |

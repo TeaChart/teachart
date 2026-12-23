@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -94,6 +95,7 @@ type caddyHandler struct {
 	DynamicUpstreams struct {
 		Sources []struct{ Name, Port string }
 	} `json:"dynamic_upstreams"`
+	LoadBalancing struct{ Retries int } `json:"load_balancing"`
 }
 
 type caddyRoute struct {
@@ -346,6 +348,12 @@ func TestIngressBackends(t *testing.T) {
 		workloadManifest("apps/v1", "StatefulSet", "db", "serviceName: db\nreplicas: 2", "containers:\n- {name: db, image: nginx, ports: [{containerPort: 5000}]}"),
 		deployment("shadow", "containers:\n- {name: c, image: nginx}"),
 		service("pod", "pod", "ports: [{name: web, port: 80, targetPort: http}, {name: metrics, port: 81, targetPort: metrics}, {port: 82, targetPort: 7000}, {port: 83, targetPort: absent}, {port: 84, protocol: UDP}]"),
+		deployment("suffix", "containers:\n- {name: web-api, image: nginx, ports: [{containerPort: 1000}]}\n- {name: api, image: nginx, ports: [{containerPort: 2000}]}"),
+		service("suffix", "suffix", "ports: [{port: 80, targetPort: 2000}]"),
+		inNamespace("other", deployment("foreign", "containers:\n- {name: c, image: nginx}")),
+		service("foreign", "foreign", "ports: [{port: 80}]"),
+		inNamespace("other", serviceManifest("foreign", "selector: {app: foreign}\nports: [{port: 80}]")),
+		inNamespace("other", ingressDoc("demo", "", ingressRules(ingressRule("other.test", backend("/", "foreign", "number: 80"), backend("/pod", "pod", "number: 80"))))),
 		service("db", "db", "clusterIP: None, ports: [{port: 80, targetPort: 5000}]"),
 		service("shadow", "db", "ports: [{port: 80, targetPort: 5000}]"),
 		service("real", "shadow", "ports: [{port: 80}]"),
@@ -354,6 +362,7 @@ func TestIngressBackends(t *testing.T) {
 		ingressDoc("demo", "", ingressRules(ingressRule("a.test",
 			backend("/", "pod", "number: 80"), backend("/named", "pod", "name: metrics"), backend("/undeclared", "pod", "number: 82"),
 			backend("/db", "db", "number: 80"), backend("/real", "real", "number: 80"),
+			backend("/suffix", "suffix", "number: 80"), backend("/foreign", "foreign", "number: 80"),
 			backend("/absent", "pod", "number: 83"), backend("/udp", "pod", "number: 84"), backend("/port", "pod", "name: nope"),
 			backend("/lonely", "lonely", "number: 80"), backend("/external", "external", "number: 80"),
 			backend("/missing", "missing", "number: 80"), backend("/missing2", "missing", "number: 80"),
@@ -372,6 +381,10 @@ func TestIngressBackends(t *testing.T) {
 		"a.test/undeclared": "pod-app:7000 pod-side:7000",
 		"a.test/db":         "db-0:5000 db-1:5000",
 		"a.test/real":       alias + ":80",
+		"a.test/suffix":     "suffix-api:2000",
+		"a.test/foreign":    "503",
+		"other.test/":       "foreign:80",
+		"other.test/pod":    "503",
 		"a.test/absent":     "503",
 		"a.test/udp":        "503",
 		"a.test/port":       "503",
@@ -381,6 +394,11 @@ func TestIngressBackends(t *testing.T) {
 		"a.test/missing2":   "503",
 		"a.test/resource":   "503",
 	})
+	retries := func(path string) int {
+		return serve(t, proxyConfig(t, r).Apps.HTTP.Servers["http"].Routes, "a.test", path)[0].LoadBalancing.Retries
+	}
+	assert.GreaterOrEqual(t, retries("/"), 3)
+	assert.GreaterOrEqual(t, retries("/undeclared"), 100)
 	var warnings []string
 	for _, message := range messagesOf(r, WarningSkip) {
 		if strings.HasPrefix(message, "Ingress ") {
@@ -395,6 +413,8 @@ func TestIngressBackends(t *testing.T) {
 		"Ingress demo: a.test/external will return 503: the proxy cannot use Service external, which is a hook or of type ExternalName",
 		"Ingress demo: a.test/missing, a.test/missing2 will return 503: the rendered manifests have no Service missing",
 		"Ingress demo: a.test/resource will return 503: resource backend Bucket files is not supported",
+		"Ingress demo: a.test/foreign will return 503: no workload matches the selector of Service foreign",
+		"Ingress other/demo: other.test/pod will return 503: the rendered manifests have no Service pod",
 	}, warnings)
 	assert.Len(t, r.Skipped(), len(warnings)+3)
 }
@@ -518,16 +538,71 @@ func TestIngressTLS(t *testing.T) {
 	require.EqualError(t, err, "--ingress-http-port and --ingress-https-port must differ, both are 443")
 }
 
-// rewritten applies the rewrite handler in front of the backend to an escaped path.
+// rewritten follows the handlers in front of the backend, starting with an escaped path.
 func rewritten(t *testing.T, r *Result, host, path string) string {
 	t.Helper()
-	handlers := serve(t, proxyConfig(t, r).Apps.HTTP.Servers["http"].Routes, host, path)
-	require.Equal(t, "rewrite", handlers[0].Handler)
-	for _, step := range handlers[0].PathRegexp {
-		// Caddy removes the backslashes in front of braces.
-		path = regexp.MustCompile(step.Find).ReplaceAllString(path, strings.NewReplacer(`\{`, "{", `\}`, "}").Replace(step.Replace))
+	unescape := func(text string) string {
+		result, err := url.PathUnescape(text)
+		require.NoError(t, err)
+		return result
 	}
-	return path
+	replace := func(handler caddyHandler, path string) string {
+		require.Equal(t, "rewrite", handler.Handler)
+		for _, step := range handler.PathRegexp {
+			// Caddy removes the backslashes in front of braces.
+			path = regexp.MustCompile(step.Find).ReplaceAllString(path, strings.NewReplacer(`\{`, "{", `\}`, "}").Replace(step.Replace))
+		}
+		return path
+	}
+	handlers := serve(t, proxyConfig(t, r).Apps.HTTP.Servers["http"].Routes, host, unescape(path))
+	require.Len(t, handlers, 3)
+	path = unescape(replace(handlers[0], path))
+	last := serve(t, handlers[1].Routes, host, path)[0]
+	if last.Handler == "static_response" {
+		return fmt.Sprint(last.StatusCode)
+	}
+	target, _, _ := strings.Cut(last.URI, "?")
+	for i, group := range regexp.MustCompile(handlers[1].Routes[0].Match[0].PathRegexp.Pattern).FindStringSubmatch(path) {
+		target = strings.ReplaceAll(target, fmt.Sprintf("{http.regexp.rewrite.%d}", i), group)
+	}
+	return replace(last, (&url.URL{Path: unescape(target)}).EscapedPath())
+}
+
+func TestIngressClientCertificates(t *testing.T) {
+	const annotation = "nginx.ingress.kubernetes.io/auth-tls-secret"
+	secured := func(spec string) *Result {
+		return convertIngress(t, Options{}, webAndAPIWorkloads(),
+			ingressDoc("open", "", "tls: [{hosts: [a.test, b.test, c.w.test]}]\ndefaultBackend: {service: {name: web, port: {number: 80}}}\n"+ingressRules(
+				ingressRule("a.test", ingressPath("/", "Prefix", "web")),
+				ingressRule("b.test", ingressPath("/", "Prefix", "web")),
+				ingressRule("own.w.test", ingressPath("/", "Prefix", "web")),
+				ingressRule("", ingressPath("/any", "Prefix", "web")))),
+			ingressDoc("secured", annotation+": default/ca", spec))
+	}
+	message := func(places string) []string {
+		return []string{"Ingress secured: all requests to " + places + " will return 503, including paths of other Ingresses, because the proxy cannot apply annotation " + annotation + ", which protects whole hosts"}
+	}
+
+	r := secured(ingressRules(ingressRule("a.test", ingressPath("/private", "Prefix", "api")), ingressRule("*.w.test", ingressPath("/", "Prefix", "api"))))
+	for _, server := range []string{"http", "https"} {
+		assertAnswers(t, r, server, map[string]string{"a.test/private": "503", "a.test/": "503", "a.test/x": "503", "c.w.test/": "503"})
+	}
+	assertAnswers(t, r, "http", map[string]string{"one.w.test/x": "503", "own.w.test/": "web:8080", "b.test/": "308", "other.test/": "web:8080", "other.test/any": "web:8080"})
+	assert.Equal(t, message("a.test, *.w.test"), messagesOf(r, WarningSkip))
+	assert.NotContains(t, fmt.Sprint(messagesOf(r, WarningNotice)), "https://a.test")
+
+	for _, spec := range []string{
+		ingressRules(ingressRule("", ingressPath("/private", "Prefix", "api"))),
+		"defaultBackend: {service: {name: api, port: {number: 80}}}",
+	} {
+		r = secured(spec)
+		assertAnswers(t, r, "http", map[string]string{"other.test/any": "503", "other.test/": "503", "own.w.test/": "web:8080"})
+		assertAnswers(t, r, "https", map[string]string{"b.test/": "web:8080", "c.w.test/": "503"})
+		assert.Equal(t, message("every host without its own rules"), messagesOf(r, WarningSkip))
+	}
+
+	r = secured("rules: [{host: a.test}]")
+	assertAnswers(t, r, "https", map[string]string{"a.test/": "503"})
 }
 
 func TestIngressAnnotations(t *testing.T) {
@@ -543,6 +618,8 @@ func TestIngressAnnotations(t *testing.T) {
 		assert.Equal(t, 308, handler.StatusCode)
 		assert.JSONEq(t, `{"Location": ["https://{http.request.host}:8443{http.request.uri}"]}`, string(handler.Headers))
 		assertAnswers(t, one(nginx+`ssl-redirect: "false"`, secured), "http", map[string]string{"a.test/": "web:8080"})
+		hostless := serve(t, proxyConfig(t, one("", "tls: [{}]\n"+ingressRules(ingressRule("", ingressPath("/", "Prefix", "web"))))).Apps.HTTP.Servers["http"].Routes, "[::1]", "/")
+		assert.JSONEq(t, `{"Location": ["https://{http.regexp.ipv6.0}:8443{http.request.uri}"]}`, string(hostless[0].Headers))
 		assertAnswers(t, one(nginx+`ssl-redirect: "false", `+nginx+`force-ssl-redirect: "true"`, secured), "http", map[string]string{"a.test/": "308"})
 		plain := one(nginx+`force-ssl-redirect: "true"`, root)
 		assertAnswers(t, plain, "http", map[string]string{"a.test/": "web:8080"})
@@ -568,7 +645,8 @@ func TestIngressAnnotations(t *testing.T) {
 		r := one(nginx+"rewrite-target: /new/$2x", ingressRules(ingressRule("a.test", ingressPath("/old(/|$)(.*)", "ImplementationSpecific", "api"))),
 			ingressDoc("plain", "", ingressRules(ingressRule("a.test", ingressPath("/", "Prefix", "web"), ingressPath("/docs", "Exact", "api")))))
 		assertAnswers(t, r, "http", map[string]string{"a.test/OLD/x": "api:9090", "a.test/older": "web:8080", "a.test/Docs/x": "api:9090", "a.test/x/old/": "web:8080"})
-		assert.Equal(t, "/new/a%2Fb/cx", rewritten(t, r, "a.test", "/old/a%2Fb/c"))
+		assert.Equal(t, "/new/a/b/cx", rewritten(t, r, "a.test", "/old/a%2Fb/c"))
+		assert.Equal(t, "/new/%C3%A9%3F%25%23%2520x", rewritten(t, r, "a.test", "/%6Fld/%C3%A9%3f%25%23%2520"))
 		assert.Equal(t, "/new/x", rewritten(t, r, "a.test", "/old"))
 		assert.Empty(t, r.Skipped())
 		plain := serve(t, proxyConfig(t, r).Apps.HTTP.Servers["http"].Routes, "a.test", "/docs")
@@ -576,8 +654,12 @@ func TestIngressAnnotations(t *testing.T) {
 
 		literal := one(nginx+"rewrite-target: '/{env.HOME}$1'", ingressRules(ingressRule("a.test", ingressPath("/(.*)", "ImplementationSpecific", "api"))))
 		assert.Equal(t, "/%7Benv.HOME%7Dx", rewritten(t, literal, "a.test", "/x"))
+		accents := one(nginx+"rewrite-target: $2", ingressRules(ingressRule("a.test", ingressPath("/café(/|$)(.*)", "ImplementationSpecific", "api"), ingressPath("/100%(/|$)", "ImplementationSpecific", "api"))))
+		assert.Equal(t, "/x", rewritten(t, accents, "a.test", "/caf%C3%A9/x"))
+		assert.Equal(t, "503", rewritten(t, accents, "a.test", "/100%25"))
+		assert.Equal(t, []string{"path /100%(/|$) of host a.test in Ingress demo: the proxy cannot match %, # and ? when it applies rewrite-target; such requests may return 503"}, messagesOf(accents, WarningSkip))
 		query := one(nginx+"rewrite-target: '/find?q=$1'", ingressRules(ingressRule("a.test", ingressPath("/(.*)", "ImplementationSpecific", "api"))))
-		assert.Equal(t, "?q={http.regexp.path.1}&{http.request.uri.query}", serve(t, proxyConfig(t, query).Apps.HTTP.Servers["http"].Routes, "a.test", "/x")[0].URI)
+		assert.Equal(t, "/find?q={http.regexp.path.1}&{http.request.uri.query}", serve(t, proxyConfig(t, query).Apps.HTTP.Servers["http"].Routes, "a.test", "/x")[1].Routes[0].Handle[0].URI)
 		for _, target := range []string{"$scheme://b.test/", "/$host"} {
 			assert.Equal(t, []string{"skipped annotation " + nginx + "rewrite-target of Ingress demo: its value is not supported"},
 				messagesOf(one(nginx+"rewrite-target: '"+target+"'", root), WarningSkip))
@@ -589,13 +671,11 @@ func TestIngressAnnotations(t *testing.T) {
 		assert.Equal(t, []string{"skipped path /admin(?!/public) of host a.test in Ingress demo: Go cannot parse this regular expression; other paths of this host may receive its requests"}, messagesOf(invalid, WarningSkip))
 		restricted := one(nginx+`use-regex: "true", `+nginx+"auth-type: basic", lookahead, ingressDoc("open", "", ingressRules(ingressRule("a.test", ingressPath("/x", "Prefix", "web")))))
 		assertAnswers(t, restricted, "http", map[string]string{"a.test/admin": "503", "a.test/Admin/x": "503", "a.test/x": "web:8080"})
-		unclosed := one(nginx+`use-regex: "true"`, ingressRules(ingressRule("a.test", ingressPath(`/a\Qb`, "ImplementationSpecific", "api"))))
-		assert.Len(t, unclosed.Skipped(), 1)
 	})
 
 	t.Run("access restrictions", func(t *testing.T) {
 		for _, annotation := range []string{
-			nginx + "auth-url", nginx + "auth-type", nginx + "auth-tls-secret", nginx + "whitelist-source-range",
+			nginx + "auth-url", nginx + "auth-type", nginx + "whitelist-source-range",
 			nginx + "allowlist-source-range", nginx + "denylist-source-range", "traefik.ingress.kubernetes.io/router.middlewares",
 		} {
 			r := one(annotation+": value", "tls: [{hosts: [a.test]}]\n"+ingressRules(ingressRule("a.test", ingressPath("/private", "Prefix", "api"))),

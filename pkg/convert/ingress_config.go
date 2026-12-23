@@ -19,13 +19,15 @@ type caddyObject = map[string]any
 const (
 	// ingressMatchName is the prefix of the placeholders for the groups of a matched path.
 	ingressMatchName = "path"
+	// ingressRewriteName is the same for a path whose percent, question and number signs are escaped.
+	ingressRewriteName = "rewrite"
 	// ingressTLSFallback is the name on the certificate for unknown names and clients without SNI.
 	ingressTLSFallback = "localhost"
 	// ingressDNSRefresh is how long a recreated container may be unknown to the proxy.
 	ingressDNSRefresh = "1s"
 )
 
-// ingressRewrite holds templates for the path, in the syntax of Go regular expressions, and the query.
+// ingressRewrite holds templates for the path and the query.
 type ingressRewrite struct {
 	path  string
 	query *string
@@ -36,7 +38,7 @@ func parseRewrite(target string) *ingressRewrite {
 	if strings.Contains(target, "://") {
 		return nil
 	}
-	template := func(text, open, end string) (string, bool) {
+	template := func(text, match string) (string, bool) {
 		var b strings.Builder
 		for i := 0; i < len(text); i++ {
 			switch char := text[i]; {
@@ -45,7 +47,7 @@ func parseRewrite(target string) *ingressRewrite {
 				if i == len(text) || text[i] < '0' || text[i] > '9' {
 					return "", false
 				}
-				b.WriteString(open + text[i:i+1] + end)
+				b.WriteString("{http.regexp." + match + "." + text[i:i+1] + "}")
 			case char <= ' ' || char >= 0x7f || strings.IndexByte("{}\\#\"", char) >= 0:
 				// Braces and backslashes would be placeholders and escapes for Caddy.
 				fmt.Fprintf(&b, "%%%02X", char)
@@ -56,8 +58,7 @@ func parseRewrite(target string) *ingressRewrite {
 		return b.String(), true
 	}
 	target, query, hasQuery := strings.Cut(target, "?")
-	// Caddy replaces placeholders in this template before Go sees it, so the braces are escaped.
-	location, ok := template(target, `$\{`, `\}`)
+	location, ok := template(target, ingressRewriteName)
 	if !ok {
 		return nil
 	}
@@ -65,7 +66,7 @@ func parseRewrite(target string) *ingressRewrite {
 	if hasQuery {
 		// As in nginx, a trailing question mark drops the query of the request.
 		own, replace := strings.CutSuffix(query, "?")
-		result, ok := template(own, "{http.regexp."+ingressMatchName+".", "}")
+		result, ok := template(own, ingressMatchName)
 		if !ok {
 			return nil
 		}
@@ -77,28 +78,48 @@ func parseRewrite(target string) *ingressRewrite {
 	return r
 }
 
-// wholePathPattern matches the entire path if pattern matches a part of it, with the same groups.
-func wholePathPattern(pattern string) string {
-	return "^(?s:.*?)(?:" + pattern + ")(?s:.*)$"
+func pathMatch(name, pattern string) []any {
+	return []any{caddyObject{"path_regexp": caddyObject{"name": name, "pattern": pattern}}}
 }
 
-func (r *ingressRewrite) handler(pattern string) caddyObject {
-	steps := []any{
-		caddyObject{"find": "//+", "replace": "/"},
-		caddyObject{"find": wholePathPattern(pattern), "replace": r.path},
+// handlers rewrite the path like nginx, which matches and inserts unescaped text. Caddy unescapes the
+// new path and cuts it at a question or number sign, so these signs are escaped once more before.
+func (r *ingressRewrite) handlers(pattern string) []any {
+	uri := r.path
+	if !strings.HasPrefix(uri, "/") {
+		uri = "/" + uri
 	}
-	if !strings.HasPrefix(r.path, "/") {
-		steps = append(steps, caddyObject{"find": "^/*", "replace": "/"})
-	}
-	handler := caddyObject{"handler": "rewrite", "path_regexp": steps}
 	if r.query != nil {
-		handler["uri"] = "?" + *r.query
+		uri += "?" + *r.query
 	}
-	return handler
+	rewrite := caddyObject{"handler": "rewrite", "uri": uri}
+	if !strings.HasPrefix(r.path, "/") {
+		rewrite["path_regexp"] = []any{caddyObject{"find": "^/+", "replace": "/"}}
+	}
+	return []any{
+		caddyObject{"handler": "rewrite", "path_regexp": []any{caddyObject{"find": "%(2[35]|3[Ff])", "replace": `%25$\{1\}`}}},
+		caddyObject{"handler": "subroute", "routes": []any{
+			caddyObject{"group": ingressRewriteName, "match": pathMatch(ingressRewriteName, pattern), "handle": []any{rewrite}},
+			// The escaped signs can keep the pattern from matching again.
+			caddyObject{"group": ingressRewriteName, "handle": []any{staticResponse(http.StatusServiceUnavailable, "teachart cannot rewrite this path.")}},
+		}},
+	}
 }
 
 func staticResponse(status int, body string) caddyObject {
 	return caddyObject{"handler": "static_response", "status_code": status, "body": body + "\n"}
+}
+
+func ingressUnavailable() caddyObject {
+	return staticResponse(http.StatusServiceUnavailable, "teachart cannot serve this request, see the warnings of the conversion.")
+}
+
+func (p *ingressProxy) redirect(host string) caddyObject {
+	return caddyObject{
+		"handler":     "static_response",
+		"status_code": http.StatusPermanentRedirect,
+		"headers":     caddyObject{"Location": []string{"https://" + host + portSuffix(p.httpsPort, defaultHTTPSPort) + "{http.request.uri}"}},
+	}
 }
 
 func ingressNotFound() caddyObject {
@@ -106,28 +127,41 @@ func ingressNotFound() caddyObject {
 }
 
 func (r *ingressRoute) handlers(proxy *ingressProxy, host *ingressHost, https bool) []any {
-	if len(r.backends) == 0 {
-		return []any{staticResponse(http.StatusServiceUnavailable, "teachart cannot serve this Ingress path, see the warnings of the conversion.")}
+	if !r.forwards() {
+		return []any{ingressUnavailable()}
 	}
 	if !https && host.tls && (r.settings.sslRedirect || r.settings.forceRedirect) {
-		return []any{caddyObject{
-			"handler":     "static_response",
-			"status_code": http.StatusPermanentRedirect,
-			"headers":     caddyObject{"Location": []string{"https://{http.request.host}" + portSuffix(proxy.httpsPort, defaultHTTPSPort) + "{http.request.uri}"}},
-		}}
+		redirect := proxy.redirect("{http.request.host}")
+		if host.name != "" {
+			return []any{redirect}
+		}
+		// The placeholder has no brackets if the client sends a port.
+		return []any{caddyObject{"handler": "subroute", "routes": []any{
+			caddyObject{
+				"match":    []any{caddyObject{"header_regexp": caddyObject{"Host": caddyObject{"name": "ipv6", "pattern": `^\[[0-9A-Fa-f:.]+\]`}}}},
+				"handle":   []any{proxy.redirect("{http.regexp.ipv6.0}")},
+				"terminal": true,
+			},
+			caddyObject{"handle": []any{redirect}},
+		}}}
 	}
 	var handlers []any
 	if r.settings.rewrite != nil && r.pattern != "" {
-		handlers = append(handlers, r.settings.rewrite.handler(r.pattern))
+		handlers = append(handlers, r.settings.rewrite.handlers(r.pattern)...)
 	}
 	port := proxy.httpPort
 	if https {
 		port = proxy.httpsPort
 	}
 	var sources []any
-	for _, address := range r.backends {
+	for _, address := range r.backends.addresses {
 		name, number, _ := net.SplitHostPort(address)
 		sources = append(sources, caddyObject{"source": "a", "name": name, "port": number, "refresh": ingressDNSRefresh})
+	}
+	retries := r.backends.replicas + 2
+	if r.backends.guessed {
+		// All replicas of a wrong container refuse connections, and scaling can add more of them later.
+		retries = max(retries, 100)
 	}
 	handler := caddyObject{
 		"handler": "reverse_proxy",
@@ -135,8 +169,9 @@ func (r *ingressRoute) handlers(proxy *ingressProxy, host *ingressHost, https bo
 		"dynamic_upstreams": caddyObject{"source": "multi", "sources": sources},
 		"load_balancing": caddyObject{
 			"selection_policy": caddyObject{"policy": "round_robin"},
-			"retries":          len(r.backends) + 2,
-			"try_interval":     "50ms",
+			"retries":          retries,
+			"try_interval":     "10ms",
+			"try_duration":     "5s",
 		},
 		"headers": caddyObject{"request": caddyObject{"set": caddyObject{
 			"Host":             []string{"{http.request.hostport}"},
@@ -159,10 +194,13 @@ func (r *ingressRoute) handlers(proxy *ingressProxy, host *ingressHost, https bo
 }
 
 func (p *ingressProxy) hostRoutes(host *ingressHost, https bool) []any {
+	if host.blocked {
+		return []any{caddyObject{"handle": []any{ingressUnavailable()}}}
+	}
 	var routes []any
 	for _, r := range host.routes {
 		routes = append(routes, caddyObject{
-			"match":    []any{caddyObject{"path_regexp": caddyObject{"name": ingressMatchName, "pattern": r.pattern}}},
+			"match":    pathMatch(ingressMatchName, r.pattern),
 			"handle":   r.handlers(p, host, https),
 			"terminal": true,
 		})

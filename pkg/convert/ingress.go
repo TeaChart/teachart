@@ -39,10 +39,18 @@ type ingressRoute struct {
 	path     string
 	exact    bool
 	settings *ingressSettings
-	// backends are host:port addresses. The route returns 503 if there are none.
-	backends []string
+	// backends has no addresses if the route returns 503.
+	backends ingressBackends
 	// pattern matches the path, once the host is known to use regular expressions or not.
 	pattern string
+}
+
+type ingressBackends struct {
+	// addresses are host:port pairs.
+	addresses []string
+	replicas  int
+	// guessed is set if some of the containers may not listen on the port.
+	guessed bool
 }
 
 type ingressHost struct {
@@ -55,6 +63,8 @@ type ingressHost struct {
 	certReason string
 	// derived hosts have copies of the routes of another host, for which problems are already reported.
 	derived bool
+	// blocked hosts return 503 for every request.
+	blocked bool
 }
 
 type ingressProxy struct {
@@ -106,11 +116,14 @@ func (c *converter) addIngressProxy() error {
 	if !c.opts.Ingress {
 		return nil
 	}
-	ingresses := slices.DeleteFunc(c.ingresses, func(ingress networkingv1.Ingress) bool { return !isUsableIngress(ingress) })
-	if len(ingresses) == 0 {
+	if !slices.ContainsFunc(c.ingresses, isUsableIngress) {
 		c.warn(WarningNotice, "--ingress has no effect: the chart has no usable %s Ingress", networkingv1.SchemeGroupVersion)
 		return nil
 	}
+	// A rule without paths still configures its host, for example with restrictions.
+	ingresses := slices.DeleteFunc(c.ingresses, func(ingress networkingv1.Ingress) bool {
+		return ingress.Spec.DefaultBackend == nil && len(ingress.Spec.Rules) == 0
+	})
 	slices.SortStableFunc(ingresses, func(a, b networkingv1.Ingress) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
@@ -176,7 +189,7 @@ func (p *ingressProxy) addRules(ingress networkingv1.Ingress) bool {
 	failed := map[string][]string{}
 	route := func(place string, backend networkingv1.IngressBackend) *ingressRoute {
 		r := &ingressRoute{ingress: name, settings: settings}
-		if len(settings.restrictions) > 0 {
+		if settings.restricted() {
 			return r
 		}
 		var err error
@@ -212,18 +225,22 @@ func (p *ingressProxy) addRules(ingress networkingv1.Ingress) bool {
 	if hasDefault && p.fallback == nil {
 		p.fallback = route("the default backend", *ingress.Spec.DefaultBackend)
 	}
+	for _, blocked := range settings.blockedHosts() {
+		p.host(blocked).blocked = true
+	}
 	for _, reason := range sortedKeys(failed) {
 		p.c.warn(WarningSkip, "Ingress %s: %s will return 503: %s", name, strings.Join(failed[reason], ", "), reason)
 	}
 	return hasDefault
 }
 
-func (p *ingressProxy) backends(namespace string, backend networkingv1.IngressBackend) ([]string, error) {
+func (p *ingressProxy) backends(namespace string, backend networkingv1.IngressBackend) (ingressBackends, error) {
+	var found ingressBackends
 	if backend.Resource != nil {
-		return nil, fmt.Errorf("resource backend %s %s is not supported", backend.Resource.Kind, backend.Resource.Name)
+		return found, fmt.Errorf("resource backend %s %s is not supported", backend.Resource.Kind, backend.Resource.Name)
 	}
 	if backend.Service == nil {
-		return nil, errors.New("it has no backend Service")
+		return found, errors.New("it has no backend Service")
 	}
 	name, wanted := backend.Service.Name, backend.Service.Port
 	i := slices.IndexFunc(p.c.k8sService, func(input serviceInput) bool {
@@ -233,9 +250,9 @@ func (p *ingressProxy) backends(namespace string, backend networkingv1.IngressBa
 		if slices.ContainsFunc(p.c.manifests, func(obj object) bool {
 			return obj.kind == "Service" && obj.meta.Name == name && p.c.namespaceOr(obj.meta.Namespace) == namespace
 		}) {
-			return nil, fmt.Errorf("the proxy cannot use Service %s, which is a hook or of type ExternalName", name)
+			return found, fmt.Errorf("the proxy cannot use Service %s, which is a hook or of type ExternalName", name)
 		}
-		return nil, fmt.Errorf("the rendered manifests have no Service %s", name)
+		return found, fmt.Errorf("the rendered manifests have no Service %s", name)
 	}
 	input := p.c.k8sService[i]
 	port := slices.IndexFunc(input.service.Spec.Ports, func(port corev1.ServicePort) bool {
@@ -248,35 +265,40 @@ func (p *ingressProxy) backends(namespace string, backend networkingv1.IngressBa
 		return port.Port == wanted.Number
 	})
 	if port < 0 {
-		return nil, fmt.Errorf("there is no TCP port %s in Service %s", cmp.Or(wanted.Name, strconv.Itoa(int(wanted.Number))), name)
+		return found, fmt.Errorf("there is no TCP port %s in Service %s", cmp.Or(wanted.Name, strconv.Itoa(int(wanted.Number))), name)
 	}
 	servicePort := input.service.Spec.Ports[port]
 	workloads := slices.DeleteFunc(slices.Clone(input.matched), func(w *workload) bool { return w.isJob })
 	if len(workloads) == 0 {
-		return nil, fmt.Errorf("no workload matches the selector of Service %s", name)
+		return found, fmt.Errorf("no workload matches the selector of Service %s", name)
 	}
-	var addresses []string
 	for _, w := range workloads {
 		target, ok := targetPort(servicePort, w)
 		if !ok {
 			continue
 		}
 		services := []string{publishTarget(w, target, servicePort.TargetPort.StrVal)}
-		if !slices.ContainsFunc(w.pod.Containers, func(ctr corev1.Container) bool { return declaresPort(ctr, target) }) {
+		if len(w.mainServices) > 1 && !slices.ContainsFunc(w.pod.Containers, func(ctr corev1.Container) bool { return declaresPort(ctr, target) }) {
 			// Any container may listen on an undeclared port. The proxy tries another one if the first refuses.
 			services = w.mainServices
+			found.guessed = true
+		}
+		replicas := 1
+		if w.replicas != nil {
+			replicas = int(*w.replicas)
 		}
 		for _, service := range services {
 			address := net.JoinHostPort(p.dialName(service), strconv.Itoa(target))
-			if !slices.Contains(addresses, address) {
-				addresses = append(addresses, address)
+			if !slices.Contains(found.addresses, address) {
+				found.addresses = append(found.addresses, address)
+				found.replicas += replicas
 			}
 		}
 	}
-	if len(addresses) == 0 {
-		return nil, fmt.Errorf("no workload of Service %s declares its targetPort %s", name, servicePort.TargetPort.StrVal)
+	if len(found.addresses) == 0 {
+		return found, fmt.Errorf("no workload of Service %s declares its targetPort %s", name, servicePort.TargetPort.StrVal)
 	}
-	return addresses, nil
+	return found, nil
 }
 
 // dialName returns a name that resolves only to this Compose service. A Kubernetes Service with the
@@ -302,6 +324,10 @@ func (p *ingressProxy) dialName(service string) string {
 
 // finishRoutes orders the routes of a host by precedence and removes those that can never match.
 func (p *ingressProxy) finishRoutes(host *ingressHost) {
+	if host.blocked {
+		host.routes = nil
+		return
+	}
 	if host.regex {
 		host.routes = slices.DeleteFunc(host.routes, func(r *ingressRoute) bool { return !p.parseRegex(host, r) })
 		// This is the order of ingress-nginx.
@@ -345,14 +371,14 @@ func (p *ingressProxy) finishRoutes(host *ingressHost) {
 // parseRegex reports whether the route can stay.
 func (p *ingressProxy) parseRegex(host *ingressHost, r *ingressRoute) bool {
 	r.pattern = "(?i)^" + r.path
-	_, err := regexp.Compile(r.pattern)
-	// An unclosed \Q is valid only at the end.
-	_, wholeErr := regexp.Compile(wholePathPattern(r.pattern))
-	if err == nil && wholeErr == nil {
+	if _, err := regexp.Compile(r.pattern); err == nil {
+		if r.settings.rewrite != nil && r.forwards() && !host.derived && (strings.ContainsAny(r.path, "%#") || strings.Contains(r.path, `\?`)) {
+			p.c.warn(WarningSkip, "path %s of host %s in Ingress %s: the proxy cannot match %%, # and ? when it applies rewrite-target; such requests may return 503", r.path, cmp.Or(host.name, "*"), r.ingress)
+		}
 		return true
 	}
 	effect := "other paths of this host may receive its requests"
-	if len(r.backends) == 0 {
+	if !r.forwards() {
 		// Another path must not serve what this one blocks, so block too much rather than too little.
 		prefix := literalPrefix(r.path)
 		r.pattern = "(?i)^" + regexp.QuoteMeta(prefix)
@@ -361,7 +387,7 @@ func (p *ingressProxy) parseRegex(host *ingressHost, r *ingressRoute) bool {
 	if !host.derived {
 		p.c.warn(WarningSkip, "skipped path %s of host %s in Ingress %s: Go cannot parse this regular expression; %s", r.path, cmp.Or(host.name, "*"), r.ingress, effect)
 	}
-	return len(r.backends) == 0
+	return !r.forwards()
 }
 
 // literalPrefix returns text with which every match of the regular expression path starts.
@@ -463,17 +489,18 @@ func (p *ingressProxy) addService() error {
 	return nil
 }
 
+func (r *ingressRoute) forwards() bool { return r != nil && len(r.backends.addresses) > 0 }
+
 func (p *ingressProxy) reportAddresses() {
-	reachable := func(r *ingressRoute) bool { return r != nil && len(r.backends) > 0 }
 	var addresses []string
 	for _, name := range p.hostNames() {
 		host := p.hosts[name]
-		if !reachable(p.fallback) && !slices.ContainsFunc(host.routes, reachable) {
+		if host.blocked || !p.fallback.forwards() && !slices.ContainsFunc(host.routes, (*ingressRoute).forwards) {
 			continue
 		}
 		addresses = append(addresses, p.address(host.tls, cmp.Or(name, "localhost")))
 	}
-	if p.hosts[""] == nil && reachable(p.fallback) {
+	if p.hosts[""] == nil && p.fallback.forwards() {
 		addresses = append(addresses, p.address(false, "localhost"))
 	}
 	if len(addresses) > 0 {

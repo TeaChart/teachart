@@ -3,6 +3,7 @@
 package convert
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,11 +11,13 @@ import (
 
 const nginxAnnotation = "nginx.ingress.kubernetes.io/"
 
+// clientCertAnnotation applies to the whole host in ingress-nginx, unlike restrictingAnnotations.
+const clientCertAnnotation = nginxAnnotation + "auth-tls-secret"
+
 var (
 	restrictingAnnotations = []string{
 		nginxAnnotation + "auth-url",
 		nginxAnnotation + "auth-type",
-		nginxAnnotation + "auth-tls-secret",
 		nginxAnnotation + "whitelist-source-range",
 		nginxAnnotation + "allowlist-source-range",
 		nginxAnnotation + "denylist-source-range",
@@ -46,11 +49,14 @@ type ingressSettings struct {
 	grpc          bool
 
 	restrictions []string
+	clientCert   bool
 	tuning       []string
 	dns          bool
 	unsupported  []string
 	invalid      []string
 }
+
+func (s *ingressSettings) restricted() bool { return s.clientCert || len(s.restrictions) > 0 }
 
 func (p *ingressProxy) readAnnotations(ingress string, annotations map[string]string) *ingressSettings {
 	s := &ingressSettings{ingress: ingress, sslRedirect: true}
@@ -70,6 +76,8 @@ func (p *ingressProxy) readAnnotations(ingress string, annotations map[string]st
 			if value != "" {
 				s.restrictions = append(s.restrictions, key)
 			}
+		case key == clientCertAnnotation:
+			s.clientCert = value != ""
 		case slices.Contains(tuningAnnotations, key):
 			s.tuning = append(s.tuning, key)
 		case strings.HasPrefix(key, dnsAnnotation):
@@ -125,6 +133,15 @@ func (p *ingressProxy) reportAnnotations() {
 		if len(s.restrictions) > 0 {
 			p.c.warn(WarningSkip, "Ingress %s: all its paths will return 503, because the proxy cannot apply the access restrictions of annotation %s", s.ingress, strings.Join(s.restrictions, ", "))
 		}
+		if s.clientCert {
+			var places []string
+			for _, name := range s.blockedHosts() {
+				if name = cmp.Or(name, "every host without its own rules"); !slices.Contains(places, name) {
+					places = append(places, name)
+				}
+			}
+			p.c.warn(WarningSkip, "Ingress %s: all requests to %s will return 503, including paths of other Ingresses, because the proxy cannot apply annotation %s, which protects whole hosts", s.ingress, strings.Join(places, ", "), clientCertAnnotation)
+		}
 		for _, key := range s.invalid {
 			p.c.warn(WarningSkip, "skipped annotation %s of Ingress %s: its value is not supported", key, s.ingress)
 		}
@@ -149,6 +166,17 @@ func (p *ingressProxy) reportAnnotations() {
 	if len(dns) > 0 {
 		p.c.warn(WarningNotice, "Ingress %s: external-dns annotations have no effect, no DNS records are created", strings.Join(dns, ", "))
 	}
+}
+
+// blockedHosts treats an Ingress without rules, which only has a default backend, like one without a host.
+func (s *ingressSettings) blockedHosts() []string {
+	switch {
+	case !s.clientCert:
+		return nil
+	case len(s.hosts) == 0:
+		return []string{""}
+	}
+	return s.hosts
 }
 
 func joinHosts(hosts []string) string {

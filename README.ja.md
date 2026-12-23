@@ -493,7 +493,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 | `--ingress-http-port` | `80` | HTTP に使うホストポート |
 | `--ingress-https-port` | `443` | HTTPS に使うホストポート。TLS のホスト名を持つ Ingress がある場合だけ公開する |
 
-- これらのフラグは `install`、`upgrade`、`diff`、`template`、`convert`、`lint` で使えます。`--ingress` なしでポートを指定するとエラーになります。
+- これらのフラグは `install`、`upgrade`、`diff`、`template`、`convert`、`lint` で使えます。プロキシが有効でないときにポートを指定するとエラーになります。プロキシは `--ingress` で有効にします。`upgrade` と `diff` では、インストール済みのリリースで有効になっていればかまいません。
 - `upgrade` と `diff` は記録された選択とポートを引き継ぎます。`teachart upgrade --ingress=false` でプロキシを削除できます。
 - プロキシのサービス名は `teachart-ingress` です（名前が重複する場合は末尾に番号を付加）。`ingressClassName` に関係なく、すべての Ingress を処理します。ほかのサービスが公開するポートは変わりません。
 - 一部のサービスだけをインストールまたはアップグレードする場合も、プロキシは起動します。
@@ -515,7 +515,7 @@ hosts ファイルではワイルドカードを使えません。`*.example.com
 |---|---|
 | `404` | 一致するルールもデフォルトバックエンドもない。または、TLS のないホスト名に HTTPS のポートでアクセスした |
 | `502` | アプリケーションの準備ができていないか、そのサービスがインストールされていない。プロキシはアプリケーションの起動を待たず、準備ができた後の再起動も不要 |
-| `503` | teachart がこのパスを正しく処理できない。バックエンドを解決できないか、Ingress がアクセスを制限している（「Ingress のアノテーション」を参照）。変換時に警告を表示 |
+| `503` | teachart がこのパスを正しく処理できない。バックエンドを解決できないか、いずれかの Ingress がアクセスを制限している（「Ingress のアノテーション」を参照）。変換時に警告を表示 |
 
 #### Ingress の TLS
 
@@ -553,9 +553,10 @@ Firefox など独自の証明書ストアを持つブラウザーでは、設定
 | `ssl-redirect` | 変換。`"false"` で HTTPS へのリダイレクトを無効にする |
 | `force-ssl-redirect` | ホスト名に TLS があれば変換。なければ警告を表示してスキップ |
 | `backend-protocol` | `HTTP`、`HTTPS`、`GRPC`、`GRPCS` を変換。バックエンドの証明書は検証しない。その他の値は警告を表示してスキップ |
-| `use-regex`、`rewrite-target` | `$1` などのグループも含めて変換。ingress-nginx と同じく、そのホスト名のすべてのパスを、大文字と小文字を区別せずパスの先頭から照合する正規表現として扱う。nginx の変数や完全な URL を含む `rewrite-target` は警告を表示してスキップ |
+| `use-regex`、`rewrite-target` | `$1` などのグループも含めて変換。ingress-nginx と同じく、そのホスト名のすべてのパスを、大文字と小文字を区別せずパスの先頭から照合する正規表現として扱う。nginx の変数や完全な URL を含む `rewrite-target` は警告を表示してスキップ。nginx と同じく、アプリケーションが受け取る書き換え後のパスでは `%2F` が `/` になる。文字としての `%`、`#`、`?` に一致させるパスの正規表現は `rewrite-target` と併用できず、該当するリクエストは 503 を返す場合がある（警告を表示） |
 | `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 通知。Caddy の既定の動作を使用 |
-| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 警告を表示してスキップ。その Ingress のすべてのパスが 503 を返す |
+| `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 警告を表示してスキップ。その Ingress のすべてのパスが 503 を返す |
+| `auth-tls-secret` | 警告を表示してスキップ。ingress-nginx はホスト名全体にクライアント証明書を要求するため、その Ingress のホスト名へのリクエストは、ほかの Ingress が同じホスト名に定義したパスも含めてすべて 503 を返す。ホスト名のないルールの場合や、デフォルトバックエンドだけの Ingress の場合は、独自のルールを持たないすべてのホスト名が 503 を返す |
 | `external-dns.alpha.kubernetes.io/*` | 通知。DNS レコードは作成しない |
 | `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身のアノテーション | 警告なしで無視 |
 | その他のアノテーション | 警告を表示してスキップ。ルートは引き続き使える |

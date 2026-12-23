@@ -491,7 +491,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 | `--ingress-http-port` | `80` | HTTP 使用的宿主机端口 |
 | `--ingress-https-port` | `443` | HTTPS 使用的宿主机端口，只有 Ingress 中存在 TLS 主机名时才发布 |
 
-- `install`、`upgrade`、`diff`、`template`、`convert` 和 `lint` 都支持这些参数。未启用 `--ingress` 却指定端口会报错。
+- `install`、`upgrade`、`diff`、`template`、`convert` 和 `lint` 都支持这些参数。未启用代理却指定端口会报错。代理可以由 `--ingress` 启用；对于 `upgrade` 和 `diff`，已安装的版本启用了代理也可以。
 - `upgrade` 和 `diff` 沿用安装记录中的选择和端口。`teachart upgrade --ingress=false` 会移除代理。
 - 代理服务名为 `teachart-ingress`，重名时追加数字后缀。它处理所有 Ingress，不区分 `ingressClassName`。其他服务发布的端口不变。
 - 只安装或升级指定服务时，代理也会启动。
@@ -513,7 +513,7 @@ hosts 文件不支持通配符。对于 `*.example.com` 这样的主机名，请
 |---|---|
 | `404` | 没有匹配的规则，也没有默认后端；或通过 HTTPS 端口访问没有 TLS 的主机名 |
 | `502` | 应用尚未就绪，或对应的服务没有安装。代理不等待应用启动，应用就绪后也无需重启代理 |
-| `503` | teachart 无法正确处理该路径：找不到可用的后端，或所属 Ingress 限制了访问，见“Ingress 注解”。转换时会显示警告 |
+| `503` | teachart 无法正确处理该路径：找不到可用的后端，或有 Ingress 限制了对它的访问，见“Ingress 注解”。转换时会显示警告 |
 
 #### Ingress 的 TLS
 
@@ -551,9 +551,10 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 | `ssl-redirect` | 转换。设为 `"false"` 时不跳转到 HTTPS |
 | `force-ssl-redirect` | 主机名有 TLS 时转换，否则跳过并显示警告 |
 | `backend-protocol` | 转换 `HTTP`、`HTTPS`、`GRPC` 和 `GRPCS`，不校验后端证书。其他值跳过并显示警告 |
-| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理。`rewrite-target` 含有 nginx 变量或完整 URL 时跳过并显示警告 |
+| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理。`rewrite-target` 含有 nginx 变量或完整 URL 时跳过并显示警告。与 nginx 一致，应用收到的重写后路径中 `%2F` 会变成 `/`。需要匹配字面 `%`、`#` 或 `?` 的路径表达式不能与 `rewrite-target` 一起使用：这类请求可能返回 503，并显示警告 |
 | `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 提示。使用 Caddy 的默认行为 |
-| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 跳过并显示警告，该 Ingress 的所有路径返回 503 |
+| `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 跳过并显示警告，该 Ingress 的所有路径返回 503 |
+| `auth-tls-secret` | 跳过并显示警告。ingress-nginx 对整个主机名要求客户端证书，因此发往该 Ingress 各主机名的所有请求都返回 503，包括其他 Ingress 在这些主机名上定义的路径。如果规则没有写主机名，或该 Ingress 只有默认后端，则所有没有自己规则的主机名都返回 503 |
 | `external-dns.alpha.kubernetes.io/*` | 提示。不会创建 DNS 记录 |
 | `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
 | 其他注解 | 跳过并显示警告，路由仍然可用 |

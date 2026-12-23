@@ -185,6 +185,7 @@ func (p *ingressProxy) tlsHost(name string) *ingressHost {
 	host.derived = true
 	if source != nil {
 		host.regex = source.regex
+		host.blocked = source.blocked
 		for _, r := range source.routes {
 			host.routes = append(host.routes, new(*r))
 		}
