@@ -4,7 +4,10 @@ package cmd
 
 import (
 	"errors"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -182,4 +185,149 @@ func TestRepoDefaultBranchPathConflict(t *testing.T) {
 			})
 		}
 	}
+}
+
+func (f *repoFixture) detachHead() {
+	f.t.Helper()
+	f.git("checkout", "--detach")
+	f.commit("name: detached")
+}
+
+func (f *repoFixture) serveHTTP() {
+	f.t.Helper()
+	git, err := exec.LookPath("git")
+	require.NoError(f.t, err)
+	server := httptest.NewServer(&cgi.Handler{
+		Path: git,
+		Args: []string{"http-backend"},
+		Env:  []string{"GIT_PROJECT_ROOT=" + f.dir, "GIT_HTTP_EXPORT_ALL=1"},
+	})
+	f.t.Cleanup(server.Close)
+	f.url = server.URL + "/.git"
+}
+
+func TestRepoDetachedHead(t *testing.T) {
+	for _, scheme := range []string{"file", "http"} {
+		t.Run(scheme, func(t *testing.T) {
+			f := newRepoFixture(t, "main")
+			if scheme == "http" {
+				f.serveHTTP()
+			}
+			f.commit("name: first")
+			f.detachHead()
+			require.Contains(t, f.success("add", "demo", f.url), "checked out main")
+			require.Equal(t, "name: first", f.chart("demo"))
+			require.Equal(t, "main", f.version("demo"))
+
+			f.git("checkout", "main")
+			second := f.commit("name: second")
+			f.detachHead()
+			f.success("update", "demo")
+			require.NoError(t, f.checkout("demo", "", ""))
+			require.Equal(t, "name: second", f.chart("demo"))
+			require.Equal(t, "main", f.version("demo"))
+
+			f.git("tag", "v1", second)
+			f.success("add", "tagged", f.url)
+			require.Equal(t, "v1", f.version("tagged"))
+		})
+	}
+}
+
+func TestRepoDetachedHeadExplicitVersion(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: first")
+	f.success("add", "demo", f.url)
+	f.commit("name: tagged")
+	f.git("tag", "v1")
+	direct := f.commit("name: direct")
+	history := f.commit("name: history")
+	f.commit("name: tip")
+	f.detachHead()
+
+	for _, tc := range []struct{ name, version, commit, shaWants string }{
+		{"tagged", "v1", "", "true"},
+		{"direct", "", direct, "true"},
+		{"history", "", history, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.git("config", "uploadpack.allowReachableSHA1InWant", tc.shaWants)
+			require.NoError(t, f.checkout("demo", tc.version, tc.commit))
+			require.Equal(t, "name: "+tc.name, f.chart("demo"))
+		})
+	}
+}
+
+func TestRepoDetachedHeadWithoutMain(t *testing.T) {
+	f := newRepoFixture(t, "other")
+	f.commit("name: tagged")
+	f.detachHead()
+	requireNoVersion := func() {
+		t.Helper()
+		_, err := f.run("add", "demo", f.url)
+		require.ErrorIs(t, err, repo.ErrNoVersion)
+		require.ErrorContains(t, err, "default branch or tag not found")
+		leftovers, err := filepath.Glob(filepath.Join(f.root, "*"))
+		require.NoError(t, err)
+		require.Empty(t, leftovers)
+	}
+	requireNoVersion()
+
+	f.git("tag", "v1", "other")
+	require.Contains(t, f.success("add", "demo", f.url), "checked out v1")
+	require.Equal(t, "name: tagged", f.chart("demo"))
+	require.Equal(t, "v1", f.version("demo"))
+
+	f.success("remove", "demo")
+	f.git("tag", "-d", "v1")
+	f.git("branch", "-D", "other")
+	requireNoVersion()
+}
+
+func TestRepoDetachedHeadOnBranch(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: on-main")
+	f.git("checkout", "-b", "develop")
+	f.commit("name: on-develop")
+	f.git("checkout", "--detach")
+	f.success("add", "demo", f.url)
+	require.Equal(t, "develop", f.version("demo"))
+	require.Equal(t, "name: on-develop", f.chart("demo"))
+}
+
+func TestGitDependencyDetachedHead(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	parent := newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
+	t.Chdir(t.TempDir())
+	addCommit := func(service string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "templates"), 0755))
+		data := "services:\n  " + service + ":\n    image: busybox\n"
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "templates", "sub.yaml"), []byte(data), 0644))
+		f.git("add", "templates")
+		f.commit("name: sub\nversion: 0.1.0\n")
+	}
+	requireService := func(version, service string) {
+		t.Helper()
+		writeDependency(t, parent, "git+"+f.url, version)
+		out, _, err := runTeachart(t, "template", "--dir", parent)
+		require.NoError(t, err)
+		require.Contains(t, out, service+":")
+	}
+	addCommit("first")
+	f.git("checkout", "--detach")
+	addCommit("detached")
+	requireService("", "first")
+	requireService("latest", "first")
+
+	f.git("checkout", "main")
+	addCommit("second")
+	f.git("tag", "v1")
+	addCommit("third")
+	f.git("checkout", "--detach")
+	addCommit("detached")
+	requireService("v1", "second")
+	requireService("", "second")
+	f.git("tag", "-d", "v1")
+	requireService("", "third")
 }
