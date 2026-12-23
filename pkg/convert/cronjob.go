@@ -350,8 +350,7 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 }
 
 // keepReferences preserves what the CronJobs refer to, except claims that the conversion back to
-// Helm generates from the mounted volumes of other workloads. ConfigMaps and Secrets of several namespaces
-// with the same name and content are kept once.
+// Helm generates from the mounted volumes of other workloads.
 func (c *converter) keepReferences(mounted map[string]bool) {
 	kept := map[string][]object{}
 	keep := func(key string) {
@@ -384,11 +383,10 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 				continue
 			}
 			owner := claimOwner(w.namespace, claim)
-			name := c.volumeNames[owner]
-			if _, exists := c.volumes[name]; exists {
-				c.recordClaimName(name, claim)
-			}
-			if name == "" || !mounted[name] {
+			// Compose does not create the volume if no service mounts it, as for a skipped CronJob.
+			name := c.reserveVolume(claim, owner)
+			c.recordClaimName(name, claim)
+			if !mounted[name] {
 				keep(owner)
 			}
 		}

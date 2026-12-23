@@ -65,6 +65,7 @@ func convertBack(t *testing.T, options convert.Options, docs []string, check fun
 func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 	const claim, settings, token = "persistentVolumeClaim: {claimName: data}", "configMap: {name: settings}", "secret: {secretName: token}"
 	const setClaim = "persistentVolumeClaim: {claimName: data-db-1}"
+	every := func(cronJob string) string { return strings.Replace(cronJob, "@daily", "@every 1h", 1) }
 	configMap := func(namespace, value string) string {
 		return namespacedDoc(namespace, "v1", "ConfigMap", "settings", "data: {mode: "+value+"}")
 	}
@@ -96,6 +97,12 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 		"PVC of a StatefulSet": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), namespacedCronJob("other", "two", setClaim)},
 			"and StatefulSet db both map to PVC data-db-1"},
 		"PVC of a StatefulSet, not in the chart": {[]string{namespacedStatefulSet("other"), namespacedCronJob("", "two", setClaim)},
+			"and StatefulSet db both map to PVC data-db-1"},
+		"PVC of a skipped CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), every(namespacedCronJob("other", "two", claim))},
+			"map to PVC data"},
+		"PVC of two skipped CronJobs, none in the chart": {[]string{every(namespacedCronJob("", "one", claim)), every(namespacedCronJob("other", "two", claim))},
+			"map to PVC data"},
+		"PVC of a StatefulSet and a skipped CronJob": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), every(namespacedCronJob("other", "two", setClaim))},
 			"and StatefulSet db both map to PVC data-db-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -190,6 +197,37 @@ func TestIngressSecretsOfDifferentNamespaces(t *testing.T) {
 		})
 		convertBack(t, convert.Options{}, two, func(t *testing.T, _ *Result, err error) { require.NoError(t, err) })
 	})
+}
+
+func TestEmptyIngressSecretOfAnotherNamespace(t *testing.T) {
+	encode := base64.StdEncoding.EncodeToString
+	certificate, private := testCertificate(t)
+	empty := func(namespace string) string {
+		return namespacedDoc(namespace, "v1", "Secret", "cert", "type: kubernetes.io/tls")
+	}
+	full := namespacedDoc("other", "v1", "Secret", "cert", "type: kubernetes.io/tls\ndata: {tls.crt: "+encode(certificate)+", tls.key: "+encode(private)+"}")
+	web, api := namespacedIngress("", "v1", "web", "cert"), namespacedIngress("other", "v1", "api", "cert")
+	job := namespacedCronJob("other", "one", "secret: {secretName: cert}")
+	for name, tc := range map[string]struct {
+		docs  []string
+		fails bool
+	}{
+		"certificate of an Ingress": {[]string{empty(""), full, web, api}, true},
+		"certificate of a CronJob":  {[]string{empty(""), full, web, job}, true},
+		"both empty":                {[]string{empty(""), empty("other"), web, api}, false},
+		"single":                    {[]string{empty(""), web}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convertBack(t, convert.Options{Ingress: true}, tc.docs, func(t *testing.T, r *Result, err error) {
+				if tc.fails {
+					require.ErrorContains(t, err, "TLS Secret cert differs from another Secret of the same name")
+					return
+				}
+				require.NoError(t, err)
+				require.NotContains(t, render(t, r), "Secret/cert")
+			})
+		})
+	}
 }
 
 func TestRepeatedProxySecret(t *testing.T) {

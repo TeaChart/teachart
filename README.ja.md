@@ -795,7 +795,7 @@ x-kubernetes:
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
-| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret をファイルの現在の内容で復元する。`manifest: true` は、CronJob が使う Secret など、`x-kubernetes.manifests` にも保存されている Secret を示す。この場合、ファイルを変更すると `manifests` の Secret に反映される。この指定がない場合、`manifests` にある同名の Secret と内容が異なると、変換はエラーで終了する |
+| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応、データのない Secret では `{}`）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret をファイルの現在の内容で復元する。`manifest: true` は、CronJob が使う Secret など、`x-kubernetes.manifests` にも保存されている Secret を示す。この場合、ファイルを変更すると `manifests` の Secret に反映される。この指定がない場合、`manifests` にある同名の Secret と内容が異なると、変換はエラーで終了する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -809,7 +809,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
-| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob がその PVC を使う場合、teachart が設定する |
+| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob がその PVC を使う場合、teachart が設定する。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する |
 
 プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` や `tlsSecrets` などの新しいフィールドを認識できず、エラーになります。
 

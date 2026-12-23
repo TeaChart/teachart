@@ -476,7 +476,7 @@ func (p *ingressProxy) addService() error {
 				svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: dir + "-" + cert.files[key], Target: path.Join(ingressSecretsDir, cert.files[key])})
 			}
 		}
-		if len(cert.files) > 0 {
+		if len(cert.files) > 0 || !cert.secret.saved {
 			saved = append(saved, cert.metadata(dir))
 		}
 	}

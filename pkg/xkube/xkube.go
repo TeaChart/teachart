@@ -359,7 +359,7 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		if len(validation.IsDNS1123Subdomain(secret.Name)) != 0 {
 			return w, fmt.Errorf("%s.name: expected a DNS name", field)
 		}
-		if len(secret.Data) == 0 {
+		if secret.Data == nil {
 			return w, fmt.Errorf("%s.data: required", field)
 		}
 		for key, source := range secret.Data {
