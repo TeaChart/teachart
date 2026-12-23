@@ -78,13 +78,13 @@ func (c *resolvedChart) teaChartEngine(tea *teaValues.TeaChart, strict bool) (en
 }
 
 func gitFetcher(ctx context.Context, global *options.GlobalOptions, source repo.DependencySource) helmchart.GitFetcher {
-	return func(remote, version string) (string, error) {
+	return func(remote, version string) (string, func(), error) {
 		cache, err := global.DependencyCacheDir()
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := os.MkdirAll(cache, 0700); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		return source.Fetch(ctx, cache, remote, version)
 	}

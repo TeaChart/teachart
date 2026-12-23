@@ -35,29 +35,52 @@ func (s DependencySource) authFor(remote string) transport.AuthMethod {
 	return s.Auth
 }
 
-func (s DependencySource) Fetch(ctx context.Context, cache, remote, version string) (string, error) {
+// Fetch returns a private copy of the repository at version. The caller must call cleanup, which is nil on error, to remove it.
+func (s DependencySource) Fetch(ctx context.Context, cache, remote, version string) (dir string, cleanup func(), err error) {
 	u, err := url.Parse(remote)
 	if err != nil || u.RawQuery != "" || u.Fragment != "" || (u.User != nil && u.Scheme != "ssh") {
-		return "", errors.New("invalid Git dependency URL, use command flags for credentials")
+		return "", nil, errors.New("invalid Git dependency URL, use command flags for credentials")
 	}
 	if _, ok := u.User.Password(); ok {
-		return "", errors.New("remove the password from the Git dependency URL")
+		return "", nil, errors.New("remove the password from the Git dependency URL")
 	}
-	dir := filepath.Join(cache, fmt.Sprintf("%x", sha256.Sum256([]byte(remote))))
+	repoDir := filepath.Join(cache, fmt.Sprintf("%x", sha256.Sum256([]byte(remote))))
+	var private string
+	err = withCacheLock(ctx, repoDir, func() error {
+		if err := s.checkout(ctx, repoDir, remote, version); err != nil {
+			return err
+		}
+		var err error
+		if private, err = os.MkdirTemp("", "teachart-dependency-*"); err != nil {
+			return err
+		}
+		if err := copyCheckout(ctx, repoDir, private); err != nil {
+			return fmt.Errorf("copy Git dependency: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", nil, errors.Join(err, os.RemoveAll(private))
+	}
+	return private, func() { _ = os.RemoveAll(private) }, nil
+}
+
+func (s DependencySource) checkout(ctx context.Context, dir, remote, version string) error {
 	client := NewClient(dir, NewClientOptions{})
 	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 		if err := client.Init(remote); err != nil {
-			return "", err
+			// A partial .git would be taken for a complete one by the next fetch.
+			return errors.Join(err, os.RemoveAll(dir))
 		}
 	} else if err != nil {
-		return "", err
+		return err
 	}
 	origin, err := client.GetRemote()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if urls := origin.Config().URLs; len(urls) != 1 || urls[0] != remote {
-		return "", errors.New("cached dependency remote does not match repository")
+		return errors.New("cached dependency remote does not match repository")
 	}
 	if version == "" {
 		version = "latest"
@@ -70,7 +93,7 @@ func (s DependencySource) Fetch(ctx context.Context, cache, remote, version stri
 				break
 			}
 		}
-		return "", fmt.Errorf("checkout Git version %q: %w", version, err)
+		return fmt.Errorf("checkout Git version %q: %w", version, err)
 	}
-	return dir, nil
+	return nil
 }

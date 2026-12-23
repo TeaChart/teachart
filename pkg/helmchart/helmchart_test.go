@@ -357,17 +357,55 @@ func TestGitDependencyIgnoresLock(t *testing.T) {
 		"Chart.yaml": parent + dependency,
 		"Chart.lock": dependency + "    version: 1.0.0\n",
 	})
-	deps := Dependencies{FetchGit: func(remote, version string) (string, error) {
+	cleanups := 0
+	deps := Dependencies{FetchGit: func(remote, version string) (string, func(), error) {
 		require.Equal(t, "ssh://git@example.org/child", remote)
 		require.Empty(t, version)
-		return newChartDir(t, map[string]string{"Chart.yaml": "name: child\nversion: 2.0.0\n"}), nil
+		return newChartDir(t, map[string]string{"Chart.yaml": "name: child\nversion: 2.0.0\n"}), func() { cleanups++ }, nil
 	}}
 	ch, err := deps.LoadTeaChart(dir)
 	require.NoError(t, err)
 	require.Len(t, ch.Dependencies(), 1)
+	require.Equal(t, 1, cleanups)
 	writeFiles(t, dir, map[string]string{"Chart.yaml": "apiVersion: v2\n" + parent + dependency})
 	_, err = Load(dir, Source{})
 	require.ErrorContains(t, err, "is not supported")
+}
+
+func TestGitDependencyFetchCleanup(t *testing.T) {
+	const child = "name: child\nversion: 1.0.0\n"
+	const nested = child + "dependencies:\n  - name: leaf\n    repository: file://leaf\n"
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		wantErr string
+	}{
+		{"resolved", map[string]string{"Chart.yaml": nested, "leaf/Chart.yaml": "name: leaf\nversion: 1.0.0\n"}, ""},
+		{"invalid chart", map[string]string{"Chart.yaml": "name: ["}, `cannot resolve dependency "child" of chart "parent"`},
+		{"name mismatch", map[string]string{"Chart.yaml": "name: other\nversion: 1.0.0\n"}, `fetched chart name "other"`},
+		{"nested failure", map[string]string{"Chart.yaml": nested}, `cannot resolve dependency "leaf" of chart "child"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := newChartDir(t, map[string]string{
+				"Chart.yaml": "name: parent\nversion: 1.0.0\ndependencies:\n  - name: child\n    repository: git+https://example.org/child\n",
+			})
+			checkout := newChartDir(t, tc.files)
+			cleanups := 0
+			deps := Dependencies{FetchGit: func(string, string) (string, func(), error) {
+				return checkout, func() {
+					cleanups++
+					require.NoError(t, os.RemoveAll(checkout))
+				}, nil
+			}}
+			_, err := deps.LoadTeaChart(parent)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			require.Equal(t, 1, cleanups)
+		})
+	}
 }
 
 func TestTeaChartRepositoryDependency(t *testing.T) {

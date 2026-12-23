@@ -530,7 +530,10 @@ func TestGitDependencyCache(t *testing.T) {
 	require.Contains(t, out, "sub:")
 	entries, err := os.ReadDir(cache)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
+	require.Len(t, entries, 2)
+	require.True(t, entries[0].IsDir())
+	require.False(t, entries[1].IsDir())
+	require.Equal(t, entries[0].Name()+".lock", entries[1].Name())
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(cache)
 		require.NoError(t, err)

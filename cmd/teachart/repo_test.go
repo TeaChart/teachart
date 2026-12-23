@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
 )
@@ -28,8 +30,25 @@ type repoFixture struct {
 	day    int
 }
 
+const commandProcessEnv = "TEACHART_TEST_COMMAND_PROCESS"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(commandProcessEnv) != "" {
+		os.Exit(runCommandProcess())
+	}
 	os.Exit(runTests(m))
+}
+
+func runCommandProcess() int {
+	root, err := NewRootCmd(context.Background(), options.NewGlobalOptions(app.DefaultRepoDir))
+	if err == nil {
+		err = root.Execute()
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 func runTests(m *testing.M) int {
