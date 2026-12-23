@@ -79,7 +79,6 @@ func (p *testProject) upgrade(message string) {
 	p.mustRun(newUpgradeCmd, "--set", "message="+message)
 }
 
-// failUp runs a command whose containers do not start.
 func (p *testProject) failUp(construct commandConstructor, args ...string) error {
 	p.t.Helper()
 	p.client.upErr = errUp
@@ -844,6 +843,27 @@ func TestHistoryUnreadableEntry(t *testing.T) {
 		p.mustRun(newRollbackCmd, "2")
 		p.requireMessage("v2")
 		assert.Equal(t, 5, p.record().Revision)
+	})
+	t.Run("only entry", func(t *testing.T) {
+		p := newTestProject(t).installed(chart, "v1")
+		require.NoError(t, os.WriteFile(p.entryPath(1), []byte("{bad"), 0600))
+
+		p.client.upErr = errUp
+		_, stderr, err := p.run(newUpgradeCmd, "--set", "message=v2")
+		p.client.upErr = nil
+		require.ErrorIs(t, err, errUp)
+		assert.ErrorContains(t, err, errUp.Error()+"\ncannot roll back: decode "+p.entryPath(1))
+		assert.ErrorContains(t, err, "run `teachart upgrade` to redeploy the recorded revision 1")
+		assert.NotContains(t, err.Error(), "teachart rollback")
+		assert.NotContains(t, err.Error(), "there is no revision")
+		assert.NotContains(t, stderr, "has no history")
+		for _, args := range [][]string{nil, {"1"}, {"2"}} {
+			_ = p.requireUnchanged(newRollbackCmd, args...)
+		}
+
+		p.mustRun(newUpgradeCmd)
+		p.requireMessage("v1")
+		assert.Equal(t, 3, p.record().Revision)
 	})
 	t.Run("status", func(t *testing.T) {
 		p := newTestProject(t).installed(chart, "v1")

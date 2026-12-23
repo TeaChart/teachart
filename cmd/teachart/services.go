@@ -34,7 +34,6 @@ func sameService(old, current release.ServiceIdentity) bool {
 		(old.Ordinal == nil || current.Ordinal == nil || *old.Ordinal == *current.Ordinal)
 }
 
-// reconcileServices finds the services selected in r among names, which may differ after scaling.
 func reconcileServices(w io.Writer, r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
 	recorded := r.Services
 	var selected []string

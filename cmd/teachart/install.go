@@ -357,7 +357,6 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 	return r
 }
 
-// renderedProject holds what a chart renders to before anything is written to the temp directory.
 type renderedProject struct {
 	files             []release.File
 	composeFiles      []string
