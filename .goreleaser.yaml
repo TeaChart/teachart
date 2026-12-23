@@ -29,6 +29,8 @@ checksum:
 
 release:
   prerelease: auto
+  header: |
+    > **Note:** CI runs on Linux only. The Windows and macOS builds are provided but have not been tested in CI.
 
 changelog:
   use: github-native
