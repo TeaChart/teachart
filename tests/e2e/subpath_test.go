@@ -70,7 +70,7 @@ func TestClaimSubPathKeepsOldData(t *testing.T) {
 		}
 	}
 	logs := output(t, p.teachart("logs", "--no-color", "--no-log-prefix", "database-volume-permissions"))
-	want := regexp.MustCompile(`volume (` + regexp.QuoteMeta(p.name) + `_)?data has data at its root.*: pgdata\b`)
+	want := regexp.MustCompile(`volume ` + regexp.QuoteMeta(p.name) + `_data has data at its root.*: pgdata\b`)
 	if !want.MatchString(logs) {
 		t.Fatalf("helper logs do not match %s:\n%s", want, logs)
 	}
