@@ -109,10 +109,10 @@ Repositories and the cache for [Git dependencies](#teachart-dependencies) are st
 
 On Linux, relative paths in these XDG variables are ignored. A repository added with `sudo` belongs to root, and ordinary users do not see it.
 
-Older versions stored repositories in `repos` next to the executable. Those repositories keep working there and are not moved. These rules apply when a name is used in both locations.
+Older versions stored repositories in `repos` next to the executable. Those repositories keep working there and are not moved. These rules apply to repositories with the same name.
 
 - `repo add` fails without `--force` if the old location has a repository with that name. With `--force`, it adds the repository to the new location and keeps the old one. TeaChart then uses the new one.
-- `repo list` and `repo update` list and update only the new one, and print a warning with the path of the unused old one.
+- If both locations have a repository with that name, `repo list` and `repo update` list and update only the new one, and print a warning with the path of the unused old one.
 - `repo remove` removes the repository in use. After the new one is removed, the old one becomes active again.
 
 If you cannot write to the old location, run `teachart repo add NAME URL --force` to add the repository to your own directory.
