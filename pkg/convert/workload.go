@@ -339,6 +339,9 @@ func (c *converter) applySecurity(svc *types.ServiceConfig, w *workload, ctr cor
 		if ctx.Privileged != nil && *ctx.Privileged {
 			svc.Privileged = true
 		}
+		if ctx.ReadOnlyRootFilesystem != nil && *ctx.ReadOnlyRootFilesystem {
+			svc.ReadOnly = true
+		}
 		if caps := ctx.Capabilities; caps != nil {
 			for _, capability := range caps.Add {
 				svc.CapAdd = append(svc.CapAdd, string(capability))

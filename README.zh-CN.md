@@ -433,7 +433,7 @@ teachart lint ./mychart -p demo
 | Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
 | CronJob | 跳过并显示警告 |
 | initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
-| image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
+| image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
 | livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`，见“健康检查”。`grpc` 会跳过并显示警告 |
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |

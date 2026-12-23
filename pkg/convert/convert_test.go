@@ -170,6 +170,36 @@ services:
 `,
 		},
 		{
+			name: "read-only root filesystem",
+			manifest: joinDocs(
+				deployment("web", `
+initContainers:
+- {name: prep, image: busybox, securityContext: {readOnlyRootFilesystem: true}}
+- {name: seed, image: busybox}
+containers:
+- {name: web, image: nginx, securityContext: {readOnlyRootFilesystem: true}}
+`),
+				deployment("writable", "containers:\n- {name: c, image: nginx, securityContext: {readOnlyRootFilesystem: false}}"),
+			),
+			want: `
+services:
+  web-init-prep: {image: busybox, read_only: true, restart: on-failure}
+  web-init-seed:
+    image: busybox
+    restart: on-failure
+    depends_on: {web-init-prep: {condition: service_completed_successfully, required: true}}
+  web:
+    image: nginx
+    read_only: true
+    deploy: {replicas: 1}
+    depends_on:
+      web-init-prep: {condition: service_completed_successfully, required: true}
+      web-init-seed: {condition: service_completed_successfully, required: true}
+  writable: {image: nginx, deploy: {replicas: 1}}
+`,
+			wantWarnings: []string{},
+		},
+		{
 			name: "multiple containers get one service each",
 			manifest: workloadManifest("apps/v1", "Deployment", "app", "replicas: 3", `
 containers:

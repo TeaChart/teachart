@@ -928,6 +928,30 @@ spec:
 	require.Equal(t, names["/conf"], pod.InitContainers[0].VolumeMounts[0].Name)
 }
 
+func TestRoundTripReadOnlyRootFilesystem(t *testing.T) {
+	r, err := Convert(produce(t, `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    spec:
+      initContainers:
+        - {name: prep, image: busybox, securityContext: {readOnlyRootFilesystem: true}}
+        - {name: seed, image: busybox}
+      containers:
+        - {name: web, image: nginx, securityContext: {readOnlyRootFilesystem: true}, livenessProbe: {httpGet: {port: 80}}}
+        - {name: side, image: busybox}
+`), "")
+	require.NoError(t, err)
+	pod := decode[apps.Deployment](t, render(t, r), "Deployment/web-web").Spec.Template.Spec
+	require.Len(t, pod.InitContainers, 2)
+	require.Len(t, pod.Containers, 2)
+	for _, containers := range [][]core.Container{pod.InitContainers, pod.Containers} {
+		require.Equal(t, &core.SecurityContext{ReadOnlyRootFilesystem: new(true)}, containers[0].SecurityContext)
+		require.Nil(t, containers[1].SecurityContext)
+	}
+}
+
 func TestGroupAddWithoutPodSecurityContext(t *testing.T) {
 	r, err := Convert(&types.Project{Name: "demo", Services: types.Services{"web": {Image: "nginx", GroupAdd: []string{"1000", "docker"}}}}, "")
 	require.NoError(t, err)

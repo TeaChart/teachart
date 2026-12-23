@@ -285,12 +285,7 @@ func TestProbeIsolation(t *testing.T) {
 		Capabilities:           &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
 	p := newProbeProject(t, ctr)
-	out := filepath.Join(p.dir, "compose")
-	run(t, p.teachart("convert", p.chart, "--strict", "-o", out))
-	// teachart does not convert readOnlyRootFilesystem, so Compose adds it from a second file.
-	override := filepath.Join(p.dir, "read-only.yaml")
-	writeFile(t, override, []byte("services:\n  isolated:\n    read_only: true\n"))
-	run(t, exec.Command("docker", "compose", "-p", p.name, "-f", filepath.Join(out, "compose.yaml"), "-f", override, "up", "--detach"))
+	run(t, p.teachart("install", p.chart, "--strict"))
 	state := p.waitForHealth(t, "isolated", "healthy", nil)
 	if !state.HostConfig.ReadonlyRootfs || strings.Join(state.HostConfig.CapDrop, ",") != "ALL" {
 		t.Fatalf("container was not restricted: %+v", state.HostConfig)
