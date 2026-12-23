@@ -99,8 +99,12 @@ func (h *Helm) RenderValues(userValues map[string]interface{}, save bool) (map[s
 	if err != nil {
 		return nil, err
 	}
-	if save {
-		err = h.save(files)
+	if !save {
+		return files, nil
 	}
-	return files, err
+	outputs, err := h.Outputs(files)
+	if err != nil {
+		return files, err
+	}
+	return files, WriteFiles(h.teachart.TempDir, outputs)
 }

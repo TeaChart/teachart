@@ -5,12 +5,15 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
+	"github.com/yp05327/teachart/pkg/engine/helm"
 	"github.com/yp05327/teachart/pkg/helmchart"
+	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/values"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	helm_values "helm.sh/helm/v3/pkg/cli/values"
@@ -185,4 +188,120 @@ func TestDisabledDependencies(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, files, 2)
 	assert.NoDirExists(t, filepath.Join(chart.TempDir, "charts"))
+}
+
+func TestOutputsDoesNotWrite(t *testing.T) {
+	archive := chartArchive(t, map[string]string{
+		"Chart.yaml":                      "name: parent\nversion: 1.0.0\n",
+		"templates/start.sh":              "#!/bin/sh",
+		"templates/compose.yaml":          "services: {}",
+		"templates/empty.yaml":            "",
+		"templates/www/index.html":        "hello",
+		"charts/cache/Chart.yaml":         "name: cache\nversion: 1.0.0\n",
+		"charts/cache/templates/app.yaml": "cache",
+	})
+	chart := values.TeaChart{TempDir: filepath.Join(t.TempDir(), "output")}
+	e, err := NewRenderEngine(archive, &chart, true, helmchart.Dependencies{})
+	require.NoError(t, err)
+	files, err := e.Render(helm_values.Options{}, false)
+	require.NoError(t, err)
+	outputs, err := e.Outputs(files)
+	require.NoError(t, err)
+	require.Equal(t, []release.File{
+		{Path: "charts/cache/app.yaml", Content: []byte("cache"), Mode: 0644},
+		{Path: "compose.yaml", Content: []byte("services: {}"), Mode: 0644},
+		{Path: "start.sh", Content: []byte("#!/bin/sh"), Mode: 0755},
+		{Path: "www/index.html", Content: []byte("hello"), Mode: 0644},
+	}, outputs)
+	require.NoDirExists(t, chart.TempDir)
+
+	require.NoError(t, helm.WriteFiles(chart.TempDir, outputs))
+	for _, output := range outputs {
+		content, err := os.ReadFile(filepath.Join(chart.TempDir, filepath.FromSlash(output.Path)))
+		require.NoError(t, err)
+		require.Equal(t, output.Content, content)
+	}
+}
+
+func TestReservedOutputs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reserved bool
+	}{
+		{"teachart-release.json", true},
+		{"teachart-history", true},
+		{"teachart-history/1.json", true},
+		{"TeaChart-History/nested/compose.yaml", true},
+		{"teachart-history.yaml", false},
+		{"www/teachart-history/index.html", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := chartArchive(t, map[string]string{
+				"Chart.yaml":           "name: parent\nversion: 1.0.0\n",
+				"templates/" + tc.name: "content",
+			})
+			chart := values.TeaChart{TempDir: filepath.Join(t.TempDir(), "output")}
+			e, err := NewRenderEngine(archive, &chart, true, helmchart.Dependencies{})
+			require.NoError(t, err)
+			_, err = e.Render(helm_values.Options{}, true)
+			if !tc.reserved {
+				require.NoError(t, err)
+				require.FileExists(t, filepath.Join(chart.TempDir, filepath.FromSlash(tc.name)))
+				return
+			}
+			require.ErrorContains(t, err, "parent/templates/"+tc.name+" conflicts with the release")
+			require.NoDirExists(t, chart.TempDir)
+		})
+	}
+}
+
+func TestWriteFilesInPlace(t *testing.T) {
+	dir := t.TempDir()
+	write := func(content string, mode os.FileMode) os.FileInfo {
+		require.NoError(t, helm.WriteFiles(dir, []release.File{{Path: "nested/run", Content: []byte(content), Mode: mode}}))
+		path := filepath.Join(dir, "nested", "run")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, content, string(data))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		return info
+	}
+	first := write("a longer first version", 0644)
+	require.NoError(t, os.Chmod(filepath.Join(dir, "nested", "run"), 0640))
+	second := write("second", 0755)
+	require.True(t, os.SameFile(first, second))
+	third := write("third", 0644)
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0750), second.Mode().Perm())
+		require.Equal(t, os.FileMode(0640), third.Mode().Perm())
+	}
+}
+
+func TestWriteFilesRejectsUnsafeFiles(t *testing.T) {
+	for _, file := range []release.File{
+		{Path: "../outside", Mode: 0644},
+		{Path: "/outside", Mode: 0644},
+		{Path: "nested/../../outside", Mode: 0644},
+		{Path: "", Mode: 0644},
+		{Path: ".", Mode: 0644},
+		{Path: "link", Content: []byte("target"), Mode: os.ModeSymlink | 0777},
+	} {
+		dir := filepath.Join(t.TempDir(), "output")
+		require.Error(t, helm.WriteFiles(dir, []release.File{{Path: "compose.yaml", Mode: 0644}, file}), file.Path)
+		require.NoDirExists(t, dir)
+	}
+}
+
+func TestFileModeOfScripts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support Unix permission bits")
+	}
+	dir := t.TempDir()
+	require.NoError(t, helm.WriteFiles(dir, []release.File{{Path: "start.sh", Mode: 0755}, {Path: "compose.yaml", Mode: 0644}}))
+	for name, executable := range map[string]bool{"start.sh": true, "compose.yaml": false} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		require.NoError(t, err)
+		require.Equal(t, executable, info.Mode()&0100 != 0)
+	}
 }
