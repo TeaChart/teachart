@@ -507,7 +507,7 @@ Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据�
 对于带 `subPath` 的 `volumeClaimTemplates`，旧版 teachart 挂载的是整个卷，因此数据位于卷的根目录。teachart 不会自动移动这些数据：
 
 - `teachart upgrade` 会让这类已有安装继续挂载整个卷，并显示警告。使用 `--strict` 时升级失败。
-- 卸载后留下的卷如果有数据，但所需的子目录一个都没有，用 `teachart install` 或之后的 `teachart upgrade` 启动该工作负载时会失败。应用不会启动，`teachart logs` 会显示卷名和子目录。
+- 如果卷中有数据，但此安装正在使用或曾经使用的子目录一个都没有，`teachart install` 或 `teachart upgrade` 会失败。项目卸载后留下的卷可能出现这种情况，包括对应的服务在之后升级时才首次启动的情形。应用不会启动，`teachart logs` 会显示卷名和子目录。
 
 按以下步骤把数据移到子目录。示例中的项目名为 `demo`，声明名为 `data`，并设置了 `subPath: pgdata`。如果同一声明的多个子目录曾共用整个卷，需要自行把文件分到各自的子目录。
 
