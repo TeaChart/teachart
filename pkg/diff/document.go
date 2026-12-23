@@ -182,7 +182,7 @@ func (d *document) masked() (maskedText, error) {
 
 // maskBoth masks the two versions of a file. Each is also searched for the secrets of the other one.
 func maskBoth(before, after *document) (maskedText, maskedText, error) {
-	values := slices.Concat(before.distinctive, after.distinctive)
+	values := withShellQuoted(slices.Concat(before.distinctive, after.distinctive))
 	slices.Sort(values)
 	// The names of secrets must stay readable.
 	references := map[string]bool{}
