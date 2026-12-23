@@ -26,9 +26,9 @@ func newUpgradeCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 service selection.
 
 With --dry-run, print how the upgrade would change the generated files, without
-changing files or containers. Deployment flags such as --pull or --scale are
-still checked but have no effect, and the result covers all generated files even
-if services are named.
+changing files or containers. Only the syntax of deployment flags such as --pull
+or --scale is checked. They have no effect on the preview, which covers all
+generated files even if services are named.
 
 ` + previewHelp,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -135,7 +135,9 @@ func isDistinctive(value string) bool {
 func (d *document) collectDistinctive() {
 	var values []string
 	for _, s := range d.spans {
-		values = append(values, d.src[s.start:s.end])
+		if !s.guess {
+			values = append(values, d.src[s.start:s.end])
+		}
 	}
 	if d.tree != nil {
 		values = append(values, d.tree.values()...)

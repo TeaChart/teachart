@@ -179,7 +179,7 @@ func TestDiffHelp(t *testing.T) {
 		assert.Contains(t, out, "Unlike `helm upgrade --dry-run`, which prints the full output, only differences are printed")
 		assert.Contains(t, out, "`teachart template`")
 	}
-	assert.Contains(t, upgradeHelp, "Deployment flags such as --pull or --scale are still checked but have no effect")
+	assert.Contains(t, upgradeHelp, "Only the syntax of deployment flags such as --pull or --scale is checked. They have no effect on the preview")
 	assert.Regexp(t, `--dry-run [^-]*Deployment flags have no effect`, upgradeHelp)
 	assert.NotContains(t, diffHelp, "--pull")
 

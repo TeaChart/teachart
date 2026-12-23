@@ -3,6 +3,7 @@
 package diff
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,15 @@ func TestMaskYAML(t *testing.T) {
 		{"empty", "password: \"\"\ntoken:\n", "password: \"\"\ntoken:\n"},
 		{"registry", "auths: {host: {auth: eDp5}}\n", "auths: {host: {auth: '***'}}\n"},
 		{"SQL", "a: ALTER USER x WITH PASSWORD 'x1';\n", "a: ALTER USER x WITH PASSWORD '***';\n"},
+		{"SQL plugin", "a: CREATE USER 'x'@'%' IDENTIFIED WITH 'caching_sha2_password' BY 'x1';\n", "a: CREATE USER 'x'@'%' IDENTIFIED WITH 'caching_sha2_password' BY '***';\n"},
+		{
+			"URL user", "image: orders-api:1.2\na: https://orders-api@h\nb: amqp://orders-api@mq/v\nc: docker://nginx@sha256:1a\nNAME: orders-api\n",
+			"image: orders-api:1.2\na: https://***@h\nb: amqp://orders-api@mq/v\nc: docker://nginx@sha256:1a\nNAME: orders-api\n",
+		},
+		{
+			"credentials", "credentials:\n  username: orders-api\n  password: hunter-22\na: orders-api\nb: hunter-22\n",
+			"credentials:\n  username: '***'\n  password: '***'\na: orders-api\nb: '***'\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,6 +153,14 @@ func TestMaskText(t *testing.T) {
 		{"SQL password", "ALTER USER x WITH PASSWORD 'x1';\n", "ALTER USER x WITH PASSWORD '***';\n"},
 		{"SQL identified", "CREATE USER 'x'@'%' IDENTIFIED WITH p BY 'x1';\n", "CREATE USER 'x'@'%' IDENTIFIED WITH p BY '***';\n"},
 		{"closing quote", "echo \"Enter password \" && read \"x\"\n", "echo \"Enter password \" && read \"x\"\n"},
+		{"SQL plugin", "CREATE USER 'x'@'%' IDENTIFIED WITH 'caching_sha2_password' BY 'x1';\n", "CREATE USER 'x'@'%' IDENTIFIED WITH 'caching_sha2_password' BY '***';\n"},
+		{"SQL hash", "ALTER USER x IDENTIFIED WITH 'p' AS 'x1';\n", "ALTER USER x IDENTIFIED WITH 'p' AS '***';\n"},
+		{"list", "required = [\"password\", \"username\"]\nname = username\n", "required = [\"password\", \"username\"]\nname = username\n"},
+		{"bare list", "\"password\", \"username\"\n", "\"password\", \"username\"\n"},
+		{"list in a call", "require([\"password\", \"username\"])\n", "require([\"password\", \"username\"])\n"},
+		{"spaced call", "define( 'DB_PASSWORD', 'x1' );\n", "define( 'DB_PASSWORD', '***' );\n"},
+		{"flag in a list", "CMD [\"run\", \"--password\", \"x1\"]\n", "CMD [\"run\", \"--password\", \"***\"]\n"},
+		{"guess with a copy", "login u password orders-api\nimage = orders-api\n", "login u password ***\nimage = orders-api\n"},
 		{"URL token", "a=https://x1@host/x\nb=https://x2:x-oauth-basic@host\n", "a=https://***@host/x\nb=https://***:***@host\n"},
 		{"URL login", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n"},
 		{"netrc", "machine h login u password x1\nmachine h password x2 login u\n", "machine h login u password ***\nmachine h password *** login u\n"},
@@ -159,4 +177,9 @@ func TestMaskText(t *testing.T) {
 func TestUnparsable(t *testing.T) {
 	_, err := newDocument("a.yaml", "password: [hunter2\n", false, nil)
 	assert.ErrorIs(t, err, errUnparsable)
+}
+
+func TestMaskComposeSQL(t *testing.T) {
+	const content = "services:\n  db:\n    command: mysql -e \"CREATE USER 'x'@'%' IDENTIFIED WITH 'caching_sha2_password' BY 'x1'\"\n"
+	assert.Equal(t, strings.Replace(content, "x1", marker, 1), mask(t, "compose.yaml", content, true))
 }

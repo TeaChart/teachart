@@ -28,7 +28,9 @@ type scalar struct {
 	key       bool
 	reference bool
 	whole     bool
-	spans     []span
+	// guess belongs to whole and has the same meaning as in span.
+	guess bool
+	spans []span
 }
 
 // tree masks scalars in the original text, because encoding the nodes again would change its format.
@@ -39,7 +41,7 @@ type tree struct {
 	nodes   []*yaml.Node
 	scalars map[*yaml.Node]*scalar
 	walked  map[*yaml.Node]bool
-	hidden  map[*yaml.Node]bool
+	hidden  map[hideKey]bool
 	// services holds the definitions of each Compose service, and secretValues the values of their
 	// masked environment variables.
 	services     map[string][]*yaml.Node
@@ -73,7 +75,7 @@ func newTree(src string) (*tree, error) {
 		roots:        roots,
 		scalars:      map[*yaml.Node]*scalar{},
 		walked:       map[*yaml.Node]bool{},
-		hidden:       map[*yaml.Node]bool{},
+		hidden:       map[hideKey]bool{},
 		services:     map[string][]*yaml.Node{},
 		secretValues: map[string][]string{},
 	}
@@ -342,10 +344,19 @@ func (s *scalar) normalize(value string) {
 	s.spans = spans
 }
 
+// values returns the hidden values that are certain enough to be searched for elsewhere.
 func (t *tree) values() []string {
 	var values []string
 	for _, n := range t.nodes {
-		values = append(values, t.hiddenValues(n)...)
+		s := t.scalars[n]
+		if s.whole && !s.guess {
+			values = append(values, n.Value)
+		}
+		for _, part := range s.spans {
+			if !part.guess {
+				values = append(values, n.Value[part.start:part.end])
+			}
+		}
 	}
 	return values
 }

@@ -83,36 +83,45 @@ func namedValue(n *yaml.Node) (string, *yaml.Node) {
 	return name, value
 }
 
-func (t *tree) hide(n *yaml.Node) {
+type hideKey struct {
+	node  *yaml.Node
+	guess bool
+}
+
+// hide masks n. The guess flag has the same meaning as in span. It is also set for items such as the
+// user name in a mapping of credentials.
+func (t *tree) hide(n *yaml.Node, guess bool) {
 	n = resolve(n)
-	if n == nil || t.hidden[n] {
+	key := hideKey{n, guess}
+	if n == nil || t.hidden[key] {
 		return
 	}
-	t.hidden[n] = true
+	t.hidden[key] = true
 	switch n.Kind {
 	case yaml.ScalarNode:
 		if n.ShortTag() != "!!null" {
-			t.hideFrom(n, 0)
+			t.hideFrom(n, 0, guess)
 		}
 	case yaml.MappingNode:
 		for _, p := range pairs(n) {
-			t.hide(p.value)
+			t.hide(p.value, !sensitiveName(p.key))
 		}
 	case yaml.SequenceNode:
 		for _, item := range n.Content {
-			t.hide(item)
+			t.hide(item, guess)
 		}
 	}
 }
 
-func (t *tree) hideFrom(n *yaml.Node, offset int) {
+func (t *tree) hideFrom(n *yaml.Node, offset int, guess bool) {
 	s := t.scalars[n]
 	for _, part := range shift(hiddenParts(n.Value[offset:]), offset) {
 		if part.start == 0 && part.end == len(n.Value) {
+			s.guess = guess && (s.guess || !s.whole)
 			s.whole = true
 			return
 		}
-		part.item = s.item
+		part.item, part.guess = s.item, guess
 		if offset > 0 {
 			part.item = strings.TrimSuffix(s.item, "[]") + "/" + n.Value[:offset-1]
 		}
@@ -130,27 +139,30 @@ func (t *tree) walk(n *yaml.Node) {
 		t.walkItem(p)
 	}
 	if name, value := namedValue(n); sensitiveName(name) {
-		t.hide(value)
+		t.hide(value, false)
 	}
 	if kind := lookup(n, "kind"); kind != nil && kind.Value == "Secret" {
-		t.hide(lookup(n, "data"))
-		t.hide(lookup(n, "stringData"))
+		t.hide(lookup(n, "data"), true)
+		t.hide(lookup(n, "stringData"), true)
 	}
 	list := items(n)
 	for i, item := range list {
 		if i > 0 && isSensitiveFlag(resolve(list[i-1])) {
-			t.hide(item)
+			t.hide(item, false)
 		}
 		t.walk(item)
 	}
 }
 
 func (t *tree) walkItem(p pair) {
-	if sensitiveName(p.key) && !isSwitch(p) || isRegistryAuth(p) {
-		t.hide(p.value)
-		return
+	switch {
+	case sensitiveName(p.key) && !isSwitch(p):
+		t.hide(p.value, false)
+	case isRegistryAuth(p):
+		t.hide(p.value, true)
+	default:
+		t.walk(p.value)
 	}
-	t.walk(p.value)
 }
 
 // isSwitch recognizes booleans that generated Compose files and manifests use next to real values.
@@ -235,7 +247,7 @@ func (t *tree) walkSecret(definition *yaml.Node) {
 	for _, p := range pairs(definition) {
 		switch p.key {
 		case "content":
-			t.hide(p.value)
+			t.hide(p.value, false)
 		case "file", "name", "environment", "external":
 			t.reference(p.value)
 		default:
@@ -322,10 +334,10 @@ func containerVariables(extension *yaml.Node) []variable {
 
 func (t *tree) hideVariable(v variable) {
 	if v.offset == 0 {
-		t.hide(v.node)
+		t.hide(v.node, false)
 		return
 	}
-	t.hideFrom(v.node, v.offset)
+	t.hideFrom(v.node, v.offset, false)
 }
 
 func (t *tree) hideSecretEnv(service string, variables []variable, secretEnv []string) {

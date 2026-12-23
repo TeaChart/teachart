@@ -13,6 +13,8 @@ import (
 type span struct {
 	start, end int
 	item       string
+	// guess is set for matches that are too uncertain to mask the same text elsewhere.
+	guess bool
 }
 
 func shift(spans []span, offset int) []span {
@@ -49,12 +51,13 @@ func trimSpan(text string, s span) span {
 var (
 	urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://(?:\$\{[^}\s]*\}|[^\s/"'<>:])*:([^\s"'<>]*)@`)
 	urlPort     = regexp.MustCompile(`^[0-9]+/`)
-	urlUser     = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)://((?:\$\{[^}\s]*\}|[^\s/"'<>:@?#])+)(?::(?:x-oauth-basic)?)?@`)
-	loginScheme = regexp.MustCompile(`(?i)ssh|sftp|^git$`)
+	urlUser     = regexp.MustCompile(`(?i)\bhttps?://((?:\$\{[^}\s]*\}|[^\s/"'<>:@?#])+)(?::(?:x-oauth-basic)?)?@`)
 	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`)
 	assignKey   = regexp.MustCompile(`(\\?["'])?(\w[\w.\-\[\]]*)(\\?["'])?\]?[ \t]*(=>|:=|=|:)`)
 	quotedArg   = regexp.MustCompile(`(\w[\w.\-]*)(?:\\?["'])?\]?(?:[ \t]*,\s*|[ \t]+)(\\?["'\x60])`)
-	identified  = regexp.MustCompile(`(?i)\bidentified\b[^'"\n;]*?\bby[ \t]+`)
+	callPrefix  = regexp.MustCompile(`(?i)(?:\w|\bdefine[ \t]+)$`)
+	quotedFlag  = regexp.MustCompile(`["']--?$`)
+	identified  = regexp.MustCompile(`(?i)\bidentified(?:\s+(?:with|via)\s+(?:\\?'[^'\n]*'|\\?"[^"\n]*"|[^\s'"]+))?\s+(?:by|as|using)\s+`)
 	loginWord   = regexp.MustCompile(`(?i)\b(?:machine|login|account|default)[ \t]`)
 	loginSecret = regexp.MustCompile(`(?i)\bpassword[ \t]+`)
 	nameValue   = regexp.MustCompile(`(?i)\b(?:name|key)\\?["']?[ \t]*[:=][ \t]*\\?["']?([\w.\-]+)\\?["']?[ \t]*,?[\s#]*\\?["']?(value)\\?["']?[ \t]*([:=])`)
@@ -83,7 +86,7 @@ func findSecrets(text string, file bool) []span {
 	s.findURLs()
 	s.findURLUsers()
 	for _, m := range privateKey.FindAllStringIndex(text, -1) {
-		s.spans = append(s.spans, span{m[0], m[1], "private key"})
+		s.spans = append(s.spans, span{start: m[0], end: m[1], item: "private key"})
 	}
 	s.findAssignments()
 	s.findNameValues()
@@ -96,16 +99,16 @@ func findSecrets(text string, file bool) []span {
 	}
 	for _, m := range xmlElement.FindAllStringSubmatchIndex(text, -1) {
 		if name := text[m[2]:m[3]]; sensitiveName(name) {
-			s.add(m[4], m[5], name)
+			s.add(span{start: m[4], end: m[5], item: name})
 		}
 	}
-	return mergeSpans(s.spans)
+	return s.spans
 }
 
-func (s *textScan) add(start, end int, item string) {
-	trimmed := trimSpan(s.text, span{start: start, end: end})
+func (s *textScan) add(match span) {
+	trimmed := trimSpan(s.text, match)
 	for _, part := range shift(hiddenParts(s.text[trimmed.start:trimmed.end]), trimmed.start) {
-		part.item = item
+		part.item, part.guess = match.item, match.guess
 		s.spans = append(s.spans, part)
 	}
 }
@@ -121,16 +124,16 @@ func (s *textScan) findURLs() {
 			pos = start
 			continue
 		}
-		s.add(start, end, "url")
+		s.add(span{start: start, end: end, item: "url"})
 		pos = end
 	}
 }
 
-// findURLUsers handles tokens used as the user name. Login names of SSH and Git are not secret.
+// findURLUsers handles tokens used as the user name, which only HTTP services commonly accept.
 func (s *textScan) findURLUsers() {
 	for _, m := range urlUser.FindAllStringSubmatchIndex(s.text, -1) {
-		if user := s.text[m[4]:m[5]]; user != "git" && !loginScheme.MatchString(s.text[m[2]:m[3]]) {
-			s.add(m[4], m[5], "url user")
+		if s.text[m[2]:m[3]] != "git" {
+			s.add(span{m[2], m[3], "url user", true})
 		}
 	}
 }
@@ -186,7 +189,7 @@ func (s *textScan) findAssignments() {
 			enclosing: openQuote(prefix),
 			wholeLine: first || colon || m[8] > nameEnd,
 		})
-		s.add(from, to, group+"/"+name)
+		s.add(span{from, to, group + "/" + name, !sensitiveName(name)})
 	}
 }
 
@@ -202,44 +205,68 @@ func (s *textScan) findNameValues() {
 			continue
 		}
 		from, to := assignedValue(s.text, assignment{key: m[4], value: m[7], colon: s.text[m[6]] == ':', wholeLine: true})
-		s.add(from, to, name)
+		s.add(span{start: from, end: to, item: name})
 	}
 }
 
-// findQuotedArguments handles define('PASSWORD', 'x'), PASSWORD 'x' and similar.
+// findQuotedArguments handles define('PASSWORD', 'x'), PASSWORD 'x' and similar. In a list, a comma
+// separates a name from the next name, unless the name is a flag.
 func (s *textScan) findQuotedArguments() {
 	for _, m := range quotedArg.FindAllStringSubmatchIndex(s.text, -1) {
 		name, start, end := s.text[m[2]:m[3]], m[4], m[5]
 		if !sensitiveName(name) {
 			continue
 		}
+		before := s.text[:m[2]]
+		if strings.Contains(s.text[m[3]:start], ",") && !inCall(before) && !quotedFlag.MatchString(before[lineStart(before, len(before)):]) {
+			continue
+		}
 		closes := openQuote(s.text[lineStart(s.text, start):start]) == s.text[end-1]
 		if closes && (end == len(s.text) || strings.IndexByte(" \t\r\n,;)", s.text[end]) >= 0) {
 			continue
 		}
-		s.addWord(m[2], start, name)
+		s.addWord(m[2], start, span{item: name, guess: true})
 	}
+}
+
+// inCall reports whether the innermost open bracket at the end of text starts the arguments of a call.
+func inCall(text string) bool {
+	depth := 0
+	for i := len(text) - 1; i >= 0 && text[i] != ';'; i-- {
+		switch text[i] {
+		case ')', ']', '}':
+			depth++
+		case '(', '[', '{':
+			if depth == 0 {
+				return text[i] == '(' && callPrefix.MatchString(text[lineStart(text, i):i])
+			}
+			depth--
+		}
+	}
+	return false
 }
 
 // findLogins handles SQL accounts and .netrc entries.
 func (s *textScan) findLogins() {
 	for _, m := range identified.FindAllStringIndex(s.text, -1) {
-		s.addWord(m[0], m[1], "identified by")
+		s.addWord(m[0], m[1], span{item: "identified by", guess: true})
 	}
 	for _, m := range loginSecret.FindAllStringIndex(s.text, -1) {
 		if start := lineStart(s.text, m[0]); loginWord.MatchString(s.text[start:lineEnd(s.text, m[0])]) {
-			s.addWord(m[0], m[1], "password")
+			s.addWord(m[0], m[1], span{item: "password", guess: true})
 		}
 	}
 }
 
-// addWord adds the quoted string or shell word at value, which belongs to the name at key.
-func (s *textScan) addWord(key, value int, name string) {
-	if from, to, ok := quotedValue(s.text, value, openQuote(s.text[lineStart(s.text, key):key])); ok {
-		s.add(from, to, name)
-		return
+// addWord sets the range of match to the quoted string or shell word at value, which belongs to the
+// name at key, and adds it.
+func (s *textScan) addWord(key, value int, match span) {
+	from, to, ok := quotedValue(s.text, value, openQuote(s.text[lineStart(s.text, key):key]))
+	if !ok {
+		from, to = value, wordEnd(s.text, value, lineEnd(s.text, value))
 	}
-	s.add(value, wordEnd(s.text, value, lineEnd(s.text, value)), name)
+	match.start, match.end = from, to
+	s.add(match)
 }
 
 func (s *textScan) findFlags() {
@@ -252,7 +279,7 @@ func (s *textScan) findFlags() {
 		if value == m[1] || !sensitiveName(name) {
 			continue
 		}
-		s.addWord(m[0], value, name)
+		s.addWord(m[0], value, span{item: name})
 	}
 }
 
@@ -271,7 +298,7 @@ func (s *textScan) findDirectives() {
 		if from, to, ok := quotedValue(s.text, start, 0); ok {
 			start, end = from, to
 		}
-		s.add(start, end, name)
+		s.add(span{start, end, name, true})
 	}
 }
 
@@ -289,7 +316,7 @@ func (s *textScan) findFallbacks() {
 		if end < m[1] {
 			end = lineEnd(s.text, m[1])
 		}
-		s.add(m[1], end, name)
+		s.add(span{start: m[1], end: end, item: name})
 	}
 }
 
@@ -512,7 +539,7 @@ func occurrences(text, value, item string) []span {
 		start := pos + index
 		pos = start + len(value)
 		if len(value) >= 4 || standsAlone(text, start, pos) {
-			spans = append(spans, span{start, pos, item})
+			spans = append(spans, span{start: start, end: pos, item: item})
 		}
 	}
 	return spans
