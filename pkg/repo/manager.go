@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,14 +25,39 @@ var (
 	ErrRepoNotFound  = errors.New("repo does not exist")
 	ErrNotChart      = errors.New("invalid chart")
 	ErrInvalidName   = errors.New("invalid repo name")
-	ErrNoVersion     = errors.New("main branch or tag not found")
+	ErrNoVersion     = errors.New("default branch or tag not found")
 	ErrInvalidCommit = errors.New("invalid or ambiguous commit, use the full 40-character hash")
 )
 
 type Manager struct {
 	rootDir    string
+	legacyDir  string
 	remoteName string
 }
+
+// LegacyRepoExistsError is returned when a repo exists only in the legacy location.
+type LegacyRepoExistsError struct {
+	Path string
+}
+
+func (e *LegacyRepoExistsError) Error() string {
+	return "repo already exists in the legacy location " + e.Path
+}
+
+func (e *LegacyRepoExistsError) Unwrap() error { return ErrRepoExists }
+
+// LegacyAccessError is returned when the current user cannot modify a legacy repo.
+type LegacyAccessError struct {
+	Name string
+	Path string
+	Err  error
+}
+
+func (e *LegacyAccessError) Error() string {
+	return fmt.Sprintf("legacy repo %s is not writable: %v. use `repo add %s URL --force` to add the repo to your own directory", e.Path, e.Err, e.Name)
+}
+
+func (e *LegacyAccessError) Unwrap() error { return e.Err }
 
 type AddOptions struct {
 	Auth  transport.AuthMethod
@@ -42,6 +68,94 @@ func NewManager(rootDir, remoteName string) *Manager {
 	return &Manager{rootDir: rootDir, remoteName: remoteName}
 }
 
+// WithLegacy returns a manager that also uses the repos in dir that are missing in the root.
+// New repos are never added to dir.
+func (m *Manager) WithLegacy(dir string) *Manager {
+	c := *m
+	c.legacyDir = ""
+	if dir == "" || filepath.Clean(dir) == filepath.Clean(m.rootDir) {
+		return &c
+	}
+	if info, err := os.Stat(dir); err == nil {
+		root, err := os.Stat(m.rootDir)
+		if !info.IsDir() || (err == nil && os.SameFile(info, root)) {
+			return &c
+		}
+	}
+	c.legacyDir = dir
+	return &c
+}
+
+// LegacyErr reports why the legacy location cannot be read. A missing location is not an error.
+func (m *Manager) LegacyErr() error {
+	if m.legacyDir == "" {
+		return nil
+	}
+	_, err := os.ReadDir(m.legacyDir)
+	if err == nil {
+		// Entries can be listed but not opened without search permission.
+		_, err = os.Stat(m.legacyDir + string(filepath.Separator) + ".")
+	}
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("cannot read the legacy repo directory: %w", err)
+}
+
+// LegacyPath returns the path of a legacy repo, even if it is hidden by a repo in the root.
+func (m *Manager) LegacyPath(name string) (string, bool) {
+	if m.legacyDir == "" || ValidateName(name) != nil {
+		return "", false
+	}
+	path := filepath.Join(m.legacyDir, name)
+	return path, isDir(path)
+}
+
+// UnusedLegacy returns the paths of legacy repos hidden by the given repos in the root.
+func (m *Manager) UnusedLegacy(names []string) []string {
+	var paths []string
+	for _, name := range names {
+		path, ok := m.LegacyPath(name)
+		if ok && isDir(filepath.Join(m.rootDir, name)) && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// Path returns where the active repo is, or where it would be added if there is none.
+func (m *Manager) Path(name string) (string, error) {
+	path, _, err := m.locate(name)
+	return path, err
+}
+
+func (m *Manager) locate(name string) (path string, legacy bool, err error) {
+	if err := ValidateName(name); err != nil {
+		return "", false, err
+	}
+	path = filepath.Join(m.rootDir, name)
+	info, err := os.Stat(path)
+	if (err == nil && info.IsDir()) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		return path, false, nil
+	}
+	if legacyPath, ok := m.LegacyPath(name); ok {
+		return legacyPath, true, nil
+	}
+	return path, false, nil
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func (m *Manager) notFound(name string) error {
+	if err := m.LegacyErr(); err != nil {
+		return fmt.Errorf("%w: %s (%w)", ErrRepoNotFound, name, err)
+	}
+	return fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+}
+
 func ValidateName(name string) error {
 	if !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("%w: %q", ErrInvalidName, name)
@@ -49,33 +163,108 @@ func ValidateName(name string) error {
 	return nil
 }
 
-func (m *Manager) client(name string) (*Client, error) {
-	if err := ValidateName(name); err != nil {
-		return nil, err
-	}
-	return NewClient(filepath.Join(m.rootDir, name), NewClientOptions{RemoteName: m.remoteName}), nil
+func (m *Manager) client(path string) *Client {
+	return NewClient(path, NewClientOptions{RemoteName: m.remoteName})
 }
 
 func (m *Manager) open(name string) (*Client, error) {
-	c, err := m.client(name)
+	path, err := m.Path(name)
 	if err != nil {
 		return nil, err
 	}
+	c := m.client(path)
 	err = c.LoadGitRepo()
 	if errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+		return nil, m.notFound(name)
 	}
 	return c, err
 }
 
-func (m *Manager) Remove(name string) error {
-	c, err := m.client(name)
+// modify runs fn on the active repo and explains local permission problems of legacy repos.
+func (m *Manager) modify(name string, fn func(c *Client) error) error {
+	path, legacy, err := m.locate(name)
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(c.Path())
+	if legacy {
+		if err := checkWritable(path); isAccessError(err) {
+			return &LegacyAccessError{Name: name, Path: path, Err: err}
+		}
+	}
+	c, err := m.open(name)
+	if err != nil {
+		return err
+	}
+	err = fn(c)
+	if legacy && isLocalAccessError(path, err) {
+		return &LegacyAccessError{Name: name, Path: path, Err: err}
+	}
+	return err
+}
+
+func isAccessError(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
+// A file remote can also fail with a permission error, so the path has to be inside dir.
+func isLocalAccessError(dir string, err error) bool {
+	if !isAccessError(err) {
+		return false
+	}
+	var path string
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.As(err, &pathErr):
+		path = pathErr.Path
+	case errors.As(err, &linkErr):
+		path = linkErr.New
+	default:
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// checkWritable checks what an update or checkout may replace. Git objects are read-only by design.
+func checkWritable(path string) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	gitDir := filepath.Join(path, ".git")
+	objects := filepath.Join(gitDir, "objects") + string(filepath.Separator)
+	return filepath.WalkDir(path, func(file string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return dirWritable(file)
+		}
+		if !entry.Type().IsRegular() || !strings.HasPrefix(file, gitDir+string(filepath.Separator)) || strings.HasPrefix(file, objects) {
+			return nil
+		}
+		f, err := os.OpenFile(file, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
+}
+
+func (m *Manager) Remove(name string) error {
+	path, legacy, err := m.locate(name)
+	if err != nil {
+		return err
+	}
+	c := m.client(path)
+	if legacy {
+		// Backups next to a legacy repo may be the only copy left and are never cleaned up.
+		return c.Remove()
+	}
+	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
-		return fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+		return m.notFound(name)
 	}
 	if err != nil {
 		return err
@@ -95,8 +284,27 @@ func (m *Manager) Remove(name string) error {
 	return c.Remove()
 }
 
+// Names returns the names of the active repos. Legacy repos are left out if LegacyErr is not nil.
 func (m *Manager) Names() ([]string, error) {
-	entries, err := os.ReadDir(m.rootDir)
+	names, err := repoNames(m.rootDir)
+	if err != nil || m.legacyDir == "" || m.LegacyErr() != nil {
+		return names, err
+	}
+	legacy, err := repoNames(m.legacyDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range legacy {
+		if !isDir(filepath.Join(m.rootDir, name)) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func repoNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -266,11 +474,20 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 }
 
 func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (version string, err error) {
-	dest, err := m.client(name)
-	if err != nil {
+	if err := ValidateName(name); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(m.rootDir, 0755); err != nil {
+	dest := m.client(filepath.Join(m.rootDir, name))
+	if path, ok := m.LegacyPath(name); ok && !opts.Force {
+		exists, err := repoExists(dest.Path())
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", &LegacyRepoExistsError{Path: path}
+		}
+	}
+	if err := os.MkdirAll(m.rootDir, 0700); err != nil {
 		return "", err
 	}
 	exists, err := m.prepareAdd(dest)
@@ -349,24 +566,23 @@ func replaceRepo(tmp, dest string) error {
 }
 
 func (m *Manager) Update(ctx context.Context, name string, auth transport.AuthMethod) (string, error) {
-	c, err := m.open(name)
-	if err != nil {
-		return "", err
-	}
-	if err := c.Sync(ctx, auth); err != nil {
-		return "", err
-	}
-	tag, err := c.GetLatestTag()
-	if errors.Is(err, git.ErrTagNotFound) {
-		return "", nil
-	}
+	var tag string
+	err := m.modify(name, func(c *Client) error {
+		if err := c.Sync(ctx, auth); err != nil {
+			return err
+		}
+		var err error
+		tag, err = c.GetLatestTag()
+		if errors.Is(err, git.ErrTagNotFound) {
+			return nil
+		}
+		return err
+	})
 	return tag, err
 }
 
 func (m *Manager) Checkout(ctx context.Context, name string, auth transport.AuthMethod, opts CheckOutOptions) error {
-	c, err := m.open(name)
-	if err != nil {
-		return err
-	}
-	return c.Checkout(ctx, auth, opts)
+	return m.modify(name, func(c *Client) error {
+		return c.Checkout(ctx, auth, opts)
+	})
 }

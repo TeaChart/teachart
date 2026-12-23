@@ -14,7 +14,6 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/spf13/pflag"
-	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
@@ -77,7 +76,14 @@ func (c *resolvedChart) teaChartEngine(tea *teaValues.TeaChart, strict bool) (en
 
 func gitFetcher(ctx context.Context, global *options.GlobalOptions, source repo.DependencySource) helmchart.GitFetcher {
 	return func(remote, version string) (string, error) {
-		return source.Fetch(ctx, filepath.Join(global.GetInstallDir(), "deps"), remote, version)
+		cache, err := global.DependencyCacheDir()
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(cache, 0700); err != nil {
+			return "", err
+		}
+		return source.Fetch(ctx, cache, remote, version)
 	}
 }
 
@@ -115,8 +121,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	case kind == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
 	case kind == helmchart.SourceGit:
-		gitSource, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
-		path = filepath.Join(global.GetRepoRootDir(), ref)
+		path, gitSource, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
 	default:
 		path, err = helmchart.Locate(ctx, source)
 	}
@@ -141,12 +146,14 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	}, nil
 }
 
-func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (repo.DependencySource, error) {
-	repoPath := global.GetRepoRootDir()
-	manager := repo.NewManager(repoPath, app.DefaultRemoteName)
+func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (path string, source repo.DependencySource, err error) {
+	manager, err := newRepoManager(global)
+	if err != nil {
+		return "", source, err
+	}
 	authMethod, err := chart.GetAuthMethod()
 	if err != nil {
-		return repo.DependencySource{}, err
+		return "", source, err
 	}
 	if err := manager.Checkout(ctx, name, authMethod, repo.CheckOutOptions{
 		Version: chart.Version,
@@ -154,21 +161,24 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Debug:   global.Debug,
 	}); err != nil {
 		if errors.Is(err, repo.ErrRepoNotFound) {
-			return repo.DependencySource{}, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name)
+			return "", source, withLegacyErr(manager, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name))
 		}
-		return repo.DependencySource{}, errors.Wrap(err, failedMsg)
+		return "", source, errors.Wrap(err, failedMsg)
 	}
-	var source repo.DependencySource
+	path, err = manager.Path(name)
+	if err != nil {
+		return "", source, err
+	}
 	if authMethod != nil {
-		remote, err := repo.NewClient(filepath.Join(repoPath, name), repo.NewClientOptions{}).GetRemote()
+		remote, err := repo.NewClient(path, repo.NewClientOptions{}).GetRemote()
 		if err != nil {
-			return source, err
+			return "", source, err
 		}
 		if urls := remote.Config().URLs; len(urls) > 0 {
 			source = repo.DependencySource{Origin: urls[0], Auth: authMethod}
 		}
 	}
-	return source, nil
+	return path, source, nil
 }
 
 func wrongChartTypeError(forced helmchart.ChartType, err error) error {

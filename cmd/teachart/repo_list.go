@@ -31,7 +31,17 @@ func NewRepoListCmd(ctx context.Context, repoOpts *repoOptions) *cobra.Command {
 }
 
 func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions) error {
-	repos, err := opts.manager.List()
+	manager, err := newRepoManager(opts.GlobalOptions)
+	if err != nil {
+		return err
+	}
+	warnLegacyErr(cmd.ErrOrStderr(), manager)
+	names, err := manager.Names()
+	if err != nil {
+		return err
+	}
+	warnUnusedLegacy(cmd.ErrOrStderr(), manager, names)
+	repos, err := manager.List()
 	if err != nil {
 		return err
 	}

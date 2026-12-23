@@ -13,10 +13,10 @@ import (
 )
 
 func NewRepoUpdateCmd(ctx context.Context, opts *repoOptions) *cobra.Command {
-	chart := options.NewChartOptions(opts.GetRepoRootDir())
+	chart := options.NewChartOptions()
 	cmd := &cobra.Command{
 		Use:   "update [NAME...]",
-		Short: "Fetch main and all tags for selected or all chart repos.",
+		Short: "Fetch the default branch and all tags for selected or all chart repos.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRepoUpdate(ctx, cmd, opts, chart, args)
 		},
@@ -31,9 +31,13 @@ func runRepoUpdate(ctx context.Context, cmd *cobra.Command, opts *repoOptions, c
 			return err
 		}
 	}
+	manager, err := newRepoManager(opts.GlobalOptions)
+	if err != nil {
+		return err
+	}
+	warnLegacyErr(cmd.ErrOrStderr(), manager)
 	if len(names) == 0 {
-		var err error
-		names, err = opts.manager.Names()
+		names, err = manager.Names()
 		if err != nil {
 			return err
 		}
@@ -42,13 +46,14 @@ func runRepoUpdate(ctx context.Context, cmd *cobra.Command, opts *repoOptions, c
 			return err
 		}
 	}
+	warnUnusedLegacy(cmd.ErrOrStderr(), manager, names)
 	auth, err := chart.GetAuthMethod()
 	if err != nil {
 		return err
 	}
 	var failed []string
 	for _, name := range names {
-		tag, err := opts.manager.Update(ctx, name, auth)
+		tag, err := manager.Update(ctx, name, auth)
 		if err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "repo `%s` update failed: %v\n", name, err)
 			failed = append(failed, name)

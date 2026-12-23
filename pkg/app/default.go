@@ -4,8 +4,10 @@ package app
 
 const (
 	// teachart
-	DefaultRepoDir      string = "repos"
-	DefaultTemplatesDir string = "templates"
+	DefaultUserDir       string = "teachart"
+	DefaultRepoDir       string = "repos"
+	DefaultDependencyDir string = "deps"
+	DefaultTemplatesDir  string = "templates"
 
 	DefaultRemoteName string = "origin"
 

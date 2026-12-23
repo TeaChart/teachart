@@ -103,7 +103,7 @@ func (s *startOptions) GetWaitTimeOut() time.Duration {
 func newInstallOptions(globalOptions *options.GlobalOptions) *installOptions {
 	return &installOptions{
 		GlobalOptions: globalOptions,
-		ChartOptions:  options.NewChartOptions(globalOptions.GetRepoRootDir()),
+		ChartOptions:  options.NewChartOptions(),
 		createOptions: &createOptions{},
 		startOptions:  &startOptions{},
 		helm:          &helmOptions{},
