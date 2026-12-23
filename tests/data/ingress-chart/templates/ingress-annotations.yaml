@@ -1,0 +1,102 @@
+{{- if .Values.annotations.enabled }}
+{{- $certificate := genSelfSignedCert "https-backend" nil (list "https-backend") 365 }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rewrite
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /new/$2
+spec:
+  rules:
+    - host: {{ .Values.annotations.rewriteHost | quote }}
+      http:
+        paths:
+          - path: /old(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: https-backend
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+spec:
+  rules:
+    - host: {{ .Values.annotations.httpsBackendHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.backend" (dict "name" "https-backend" "port" (dict "number" 443)) | nindent 14 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: restricted
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
+spec:
+  rules:
+    - host: {{ .Values.http.webHost | quote }}
+      http:
+        paths:
+          - path: {{ .Values.annotations.restrictedPath | quote }}
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: https-backend
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $certificate.Cert | b64enc }}
+  tls.key: {{ $certificate.Key | b64enc }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: https-backend
+spec:
+  selector:
+    {{- include "ingress-chart.labels" (dict "root" . "name" "https-backend") | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: https-backend
+  labels:
+    {{- include "ingress-chart.labels" (dict "root" . "name" "https-backend") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ingress-chart.labels" (dict "root" . "name" "https-backend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ingress-chart.labels" (dict "root" . "name" "https-backend") | nindent 8 }}
+    spec:
+      containers:
+        - name: https-backend
+          image: {{ .Values.image | quote }}
+          args: ["-name", "https-backend", "-port", "8443", "-cert", "/tls/tls.crt", "-key", "/tls/tls.key"]
+          ports:
+            - containerPort: 8443
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: https-backend
+{{- end }}

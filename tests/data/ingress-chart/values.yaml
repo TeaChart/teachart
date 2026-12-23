@@ -1,0 +1,42 @@
+# Answers with the service name, the replica's hostname and the request it received.
+image: traefik/whoami:v1.11.0
+
+web:
+  replicas: 2
+
+http:
+  enabled: true
+  webHost: web.example.test
+  apiHost: api.example.test
+  wildcardHost: "*.wild.example.test"
+  # Prefix path on webHost that goes to api.
+  apiPath: /api
+
+# Sends requests that match no other rule to api.
+defaultBackend:
+  enabled: false
+
+tls:
+  enabled: false
+  # Uses the PEM certificate and key below.
+  certHost: secure.example.test
+  certificate: ""
+  key: ""
+  # Names a Secret that the chart does not contain.
+  missingHost: missing.example.test
+  # Another host that uses the certificate below, whatever names it contains.
+  mismatchHost: ""
+  # Adds a TLS rule without a host.
+  anyHost: false
+
+annotations:
+  enabled: false
+  rewriteHost: rewrite.example.test
+  httpsBackendHost: https-backend.example.test
+  # Path on http.webHost that only some addresses may access.
+  restrictedPath: /restricted
+
+invalidBackend:
+  enabled: false
+  # Path on http.webHost that goes to a Service that does not exist.
+  path: /invalid
