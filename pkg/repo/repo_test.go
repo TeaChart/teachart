@@ -43,7 +43,7 @@ func TestDependencyAuth(t *testing.T) {
 	}
 	source.Origin = ""
 	require.Nil(t, source.authFor("https://git.example.org/org/child"))
-	_, err := source.Fetch(t.Context(), t.TempDir(), "https://user:test-secret@git.example.org/child", "v1")
+	_, _, err := source.Fetch(t.Context(), t.TempDir(), "https://user:test-secret@git.example.org/child", "v1")
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "test-secret")
 }
