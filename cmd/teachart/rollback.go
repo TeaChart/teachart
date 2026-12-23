@@ -171,17 +171,24 @@ func mergeVolumeOwners(target, current map[string]string) map[string]string {
 	return merged
 }
 
-// mergeSubPathVolumes keeps the modes of the target's volumes, because its files mount them, and those
-// of the volumes that mergeVolumeOwners adds.
-func mergeSubPathVolumes(target, current *release.Release, owners map[string]string) []string {
-	merged := slices.Clone(target.SubPathVolumes)
-	for _, name := range current.SubPathVolumes {
-		if _, inTarget := target.VolumeOwners[name]; !inTarget && owners[name] != "" {
-			merged = append(merged, name)
-		}
+// mergeSubPathVolumes merges the subPaths of the volumes that both releases mount by subPath, and adds
+// the volumes that mergeVolumeOwners adds. Other volumes of the target stay whole, because its files
+// mount them that way.
+func mergeSubPathVolumes(target, current *release.Release, owners map[string]string) map[string][]string {
+	merged := maps.Clone(target.SubPathVolumes)
+	if merged == nil {
+		merged = map[string][]string{}
 	}
-	slices.Sort(merged)
-	return slices.Compact(merged)
+	for name, subPaths := range current.SubPathVolumes {
+		_, inTarget := target.VolumeOwners[name]
+		if owners[name] != current.VolumeOwners[name] || inTarget && len(merged[name]) == 0 {
+			continue
+		}
+		union := slices.Concat(merged[name], subPaths)
+		slices.Sort(union)
+		merged[name] = slices.Compact(union)
+	}
+	return merged
 }
 
 func reportOtherServices(ctx context.Context, cmd *cobra.Command, started *startedRevision, target int) {

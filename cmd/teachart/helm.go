@@ -32,7 +32,7 @@ type helmOptions struct {
 	// recordedSource is the source in the release record, empty unless upgrading.
 	recordedSource         string
 	previousVolumeOwners   map[string]string
-	previousSubPathVolumes []string
+	previousSubPathVolumes map[string][]string
 
 	chartType   string
 	namespace   string

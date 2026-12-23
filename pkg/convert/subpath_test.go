@@ -128,7 +128,7 @@ func TestConvertPersistentClaimSubPaths(t *testing.T) {
 			require.Len(t, p.Services["web-volume-permissions"].Volumes, 1)
 			assert.False(t, p.Services["web-volume-permissions"].Volumes[0].ReadOnly)
 			if volume == "data" {
-				assert.Equal(t, []string{"data"}, r.SubPathVolumes)
+				assert.Equal(t, map[string][]string{"data": {"a/b", "pg"}}, r.SubPathVolumes)
 			} else {
 				assert.Empty(t, r.SubPathVolumes)
 			}
@@ -207,30 +207,49 @@ done
 }
 
 func TestClaimSubPathGuard(t *testing.T) {
-	manifest := workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
-		"containers: [{name: db, image: postgres, volumeMounts: [{name: data, mountPath: /pg, subPath: pg}, {name: data, mountPath: /conf, subPath: a/conf}]}]")
-	script := func(r *Result, service string) string {
-		return r.Project.Services[service+"-volume-permissions"].Command[2]
+	manifest := func(subPath string) string {
+		return workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
+			"containers: [{name: db, image: postgres, volumeMounts: [{name: data, mountPath: /pg, subPath: "+subPath+"}, {name: data, mountPath: /conf, subPath: a/conf}]}]")
 	}
-	first := convertManifest(t, manifest)
-	assert.Equal(t, []string{"data", "data-db-1"}, first.SubPathVolumes)
-	for service, volume := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
-		content := script(first, service)
-		call := "\nguard '" + volume + "' /teachart-volumes/0 'a/conf' 'pg'\n"
-		require.Contains(t, content, call)
-		assert.Less(t, strings.Index(content, call), strings.Index(content, "mkdir "))
+	upgrade := func(owners map[string]string, subPaths map[string][]string, subPath string) *Result {
+		r, err := Convert([]Input{{Name: "release.yaml", Content: manifest(subPath)}}, Options{
+			ProjectName: "demo", PreviousVolumeOwners: owners, PreviousSubPathVolumes: subPaths,
+		})
+		require.NoError(t, err)
+		return r
+	}
+	requireGuard := func(r *Result, service, args string) {
+		t.Helper()
+		script := r.Project.Services[service+"-volume-permissions"].Command[2]
+		call := "\nguard " + args + "\n"
+		require.Contains(t, script, call)
+		assert.Less(t, strings.Index(script, call), strings.Index(script, "mkdir "))
 	}
 
-	second, err := Convert([]Input{{Name: "release.yaml", Content: manifest}}, Options{
-		ProjectName: "demo", PreviousVolumeOwners: first.VolumeOwners, PreviousSubPathVolumes: []string{"data", "gone"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"data", "gone"}, second.SubPathVolumes)
-	assert.NotContains(t, script(second, "db-0"), "guard")
-	assert.Equal(t, "pg", second.Project.Services["db-0"].Volumes[0].Volume.Subpath)
-	assert.NotContains(t, second.Project.Services, "db-1-volume-permissions")
-	assert.Empty(t, second.Project.Services["db-1"].Volumes[0].Volume.Subpath)
-	require.Len(t, second.Warnings, 1)
+	first := upgrade(nil, nil, "pg")
+	recorded := map[string][]string{"data": {"a/conf", "pg"}, "data-db-1": {"a/conf", "pg"}}
+	assert.Equal(t, recorded, first.SubPathVolumes)
+	requireGuard(first, "db-0", "'data' /teachart-volumes/0 'a/conf' 'pg'")
+	requireGuard(first, "db-1", "'data-db-1' /teachart-volumes/0 'a/conf' 'pg'")
 
-	assert.NotContains(t, script(convertManifest(t, claimedDeployment("db", "[{name: data, mountPath: /pg, subPath: pg}]")), "db"), "guard")
+	same := upgrade(first.VolumeOwners, first.SubPathVolumes, "pg")
+	assert.Equal(t, recorded, same.SubPathVolumes)
+	assert.Equal(t, first.Project.Services, same.Project.Services)
+
+	moved := upgrade(first.VolumeOwners, first.SubPathVolumes, "new")
+	assert.Equal(t, recorded, first.SubPathVolumes)
+	assert.Equal(t, []string{"a/conf", "new", "pg"}, moved.SubPathVolumes["data"])
+	requireGuard(moved, "db-0", "'data' /teachart-volumes/0 'a/conf' 'new' 'pg'")
+	assert.NotContains(t, moved.Project.Services["db-0-volume-permissions"].Command[2], "/teachart-volumes/0/pg")
+	again := upgrade(moved.VolumeOwners, moved.SubPathVolumes, "new")
+	assert.Equal(t, moved.Project.Services, again.Project.Services)
+
+	mixed := upgrade(first.VolumeOwners, map[string][]string{"data": {"pg"}, "gone": {"x"}}, "pg")
+	assert.Equal(t, map[string][]string{"data": {"a/conf", "pg"}, "gone": {"x"}}, mixed.SubPathVolumes)
+	assert.NotContains(t, mixed.Project.Services, "db-1-volume-permissions")
+	assert.Empty(t, mixed.Project.Services["db-1"].Volumes[0].Volume.Subpath)
+	require.Len(t, mixed.Warnings, 1)
+
+	standalone := convertManifest(t, claimedDeployment("db", "[{name: data, mountPath: /pg, subPath: pg}]"))
+	assert.NotContains(t, standalone.Project.Services["db-volume-permissions"].Command[2], "guard")
 }

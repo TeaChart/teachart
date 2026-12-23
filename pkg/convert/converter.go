@@ -5,6 +5,7 @@ package convert
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,7 +87,7 @@ type converter struct {
 	secretEnv         map[string]map[string]bool
 	networkProbes     map[string]bool
 	probeService      string
-	subPathVolumes    map[string]bool
+	subPathVolumes    map[string][]string
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
@@ -111,7 +112,7 @@ func newConverter(opts Options) *converter {
 		serviceIdentities: map[string]ServiceIdentity{},
 		secretEnv:         map[string]map[string]bool{},
 		networkProbes:     map[string]bool{},
-		subPathVolumes:    map[string]bool{},
+		subPathVolumes:    map[string][]string{},
 		skipped:           map[skipGroup][]string{},
 	}
 	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
@@ -119,8 +120,8 @@ func newConverter(opts Options) *converter {
 		c.reservedVolumes[name] = owner
 		c.volumeNames[owner] = name
 	}
-	for _, name := range opts.PreviousSubPathVolumes {
-		c.subPathVolumes[name] = true
+	for name, subPaths := range opts.PreviousSubPathVolumes {
+		c.subPathVolumes[name] = slices.Clone(subPaths)
 	}
 	return c
 }

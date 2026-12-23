@@ -67,7 +67,7 @@ func TestReleaseHelmMetadata(t *testing.T) {
 		"api":               {Workload: "team/Deployment/api", Container: "server"},
 	}
 	r.VolumeOwners = map[string]string{"data": "team/StatefulSet/db/0/data"}
-	r.SubPathVolumes = []string{"data"}
+	r.SubPathVolumes = map[string][]string{"data": {"a/b", "pg"}}
 	require.NoError(t, Write(dir, r))
 	got, err := Read(dir)
 	require.NoError(t, err)

@@ -42,7 +42,7 @@ type installOptions struct {
 	recordedSelection *release.Release
 	serviceIdentities map[string]release.ServiceIdentity
 	volumeOwners      map[string]string
-	subPathVolumes    []string
+	subPathVolumes    map[string][]string
 	resetValues       bool
 	dryRun            bool
 	showSecrets       bool

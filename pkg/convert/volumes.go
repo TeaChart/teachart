@@ -116,8 +116,8 @@ const subPathGuard = `guard() {
     if [ -e "$root/$dir" ]; then return; fi
   done
   if [ -z "$(ls -A "$root" | grep -vxF lost+found)" ]; then return; fi
-  echo "ERROR: volume $volume has data at its root, but none of the sub-directories that this chart mounts: $*" >&2
-  echo "An earlier teachart version may have mounted the whole volume. Nothing was changed. Move the data into the sub-directory as described in the teachart README, or delete the volume if you do not need the data, then install again." >&2
+  echo "ERROR: volume $volume has data at its root, but none of the sub-directories of this release exists: $*" >&2
+  echo "An earlier teachart version may have mounted the whole volume. Nothing was changed. Move the data into the sub-directory as described in the teachart README, or delete the volume if you do not need the data, then run teachart again." >&2
   exit 1
 }`
 
@@ -128,9 +128,10 @@ func (c *converter) subPathScript(w *workload, commands []string, mount func(str
 	for _, volume := range sortedKeys(w.claimSubPaths) {
 		root := mount(volume)
 		subPaths := slices.Compact(slices.Sorted(slices.Values(w.claimSubPaths[volume])))
-		if c.isNewTemplateVolume(w, volume) {
+		if slices.Contains(slices.Collect(maps.Values(w.claimVolumes)), volume) {
+			// A recorded release may not have started this workload, so its record alone proves nothing.
 			guard := "guard " + shellQuote(volume) + " " + root
-			for _, subPath := range subPaths {
+			for _, subPath := range c.subPathVolumes[volume] {
 				guard += " " + shellQuote(subPath)
 			}
 			guards = append(guards, guard)
@@ -248,11 +249,7 @@ func (w *workload) countVolumeMounts() map[volumeKey]int {
 // Mounting its subPaths would hide the data that it keeps at the root of the volume.
 func (c *converter) isWholeVolume(volume string) bool {
 	_, known := c.opts.PreviousVolumeOwners[volume]
-	return known && !slices.Contains(c.opts.PreviousSubPathVolumes, volume)
-}
-
-func (c *converter) isNewTemplateVolume(w *workload, volume string) bool {
-	return slices.Contains(slices.Collect(maps.Values(w.claimVolumes)), volume) && !slices.Contains(c.opts.PreviousSubPathVolumes, volume)
+	return known && len(c.opts.PreviousSubPathVolumes[volume]) == 0
 }
 
 // warnClaimSubPaths reports subPaths of volume claim templates that are not mounted, once per StatefulSet.
@@ -318,7 +315,9 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 			if !hasSubPath(mount) || c.isWholeVolume(name) {
 				c.mountClaim(svc, w, name, mount)
 			} else if c.mountClaimSubPath(svc, w, name, mount) {
-				c.subPathVolumes[name] = true
+				subPaths := append(c.subPathVolumes[name], cleanSubPath(mount.SubPath))
+				slices.Sort(subPaths)
+				c.subPathVolumes[name] = slices.Compact(subPaths)
 			}
 			continue
 		}
