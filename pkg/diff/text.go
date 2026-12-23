@@ -77,12 +77,18 @@ var (
 	blockHeader = regexp.MustCompile(`^[|>][+\-0-9]*[ \t]*(?:#[^\n]*)?\r?(?:\n|$)`)
 )
 
+type textSection struct {
+	start     int
+	name      string
+	sensitive bool
+}
+
 type textScan struct {
 	text string
 	// file is unset for a YAML scalar, where name:x is more likely an image or a volume than an item.
 	file     bool
 	layout   *layout
-	sections []span
+	sections []textSection
 	spans    []span
 }
 
@@ -93,7 +99,8 @@ func findSecrets(text string, file bool) []span {
 	}
 	s := &textScan{text: text, file: file, layout: newLayout(text)}
 	for _, m := range section.FindAllStringSubmatchIndex(text, -1) {
-		s.sections = append(s.sections, span{start: m[0], end: m[1], item: text[m[2]:m[3]]})
+		name := text[m[2]:m[3]]
+		s.sections = append(s.sections, textSection{m[0], shortItem(name), sensitiveName(name)})
 	}
 	s.findURLs()
 	s.findURLUsers()
@@ -154,12 +161,12 @@ func (s *textScan) findURLUsers() {
 	}
 }
 
-func (s *textScan) sectionAt(pos int) string {
+func (s *textScan) sectionAt(pos int) textSection {
 	next := sort.Search(len(s.sections), func(i int) bool { return s.sections[i].start > pos })
 	if next == 0 {
-		return ""
+		return textSection{}
 	}
-	return s.sections[next-1].item
+	return s.sections[next-1]
 }
 
 // assignment describes where the value of an item starts and how far an unquoted one extends.
@@ -185,7 +192,7 @@ func (s *textScan) findAssignments() {
 		first := s.startsLine(start)
 		group := s.sectionAt(start)
 		// Docker configurations keep encoded credentials in "auth".
-		if !sensitiveName(name) && (!first || !sensitiveName(group)) && (!quoted || name != "auth") {
+		if !sensitiveName(name) && (!first || !group.sensitive) && (!quoted || name != "auth") {
 			continue
 		}
 		colon := separator == ":"
@@ -204,7 +211,7 @@ func (s *textScan) findAssignments() {
 			enclosing: s.layout.quotes[start],
 			wholeLine: first || colon || m[8] > nameEnd,
 		})
-		s.add(span{from, to, group + "/" + name, !sensitiveName(name)})
+		s.add(span{from, to, group.name + "/" + name, !sensitiveName(name)})
 	}
 }
 

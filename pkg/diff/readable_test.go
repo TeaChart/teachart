@@ -4,6 +4,7 @@ package diff
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -79,4 +80,19 @@ func TestLongLines(t *testing.T) {
 	assert.NotContains(t, mask(t, "a.yaml", "a: '"+objects+"'\n", false), "hunter-")
 	// This takes a fraction of a second unless lines are scanned again for each match.
 	assert.Less(t, time.Since(start), time.Minute)
+}
+
+func TestMemoryGrowsLinearly(t *testing.T) {
+	secrets := strings.Repeat("password=x\n", 5000)
+	for name, content := range map[string]string{
+		"a.ini":  "[" + strings.Repeat("s", 100000) + "]\n" + secrets,
+		"a.js":   "[" + strings.Repeat(`{"password":"x"},`, 5000) + "1]",
+		"a.json": strings.Repeat(`{"a-long-key-that-makes-the-path-grow":`, 3000) + "1" + strings.Repeat("}", 3000),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		mask(t, name, content, false)
+		runtime.ReadMemStats(&after)
+		assert.Less(t, (after.TotalAlloc-before.TotalAlloc)>>20, uint64(100), name)
+	}
 }

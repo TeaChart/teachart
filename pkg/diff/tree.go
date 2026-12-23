@@ -89,6 +89,7 @@ func newTree(src string) (*tree, error) {
 
 // register names each scalar by its path. Sequence indexes are left out because they shift.
 func (t *tree) register(n *yaml.Node, path string, key bool) {
+	path = shortItem(path)
 	switch n.Kind {
 	case yaml.ScalarNode:
 		t.nodes = append(t.nodes, n)

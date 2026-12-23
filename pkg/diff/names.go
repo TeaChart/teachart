@@ -3,6 +3,8 @@
 package diff
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,6 +34,15 @@ func sensitiveName(name string) bool {
 	joined := strings.Join(words, "")
 	return slices.Contains(words, "pass") ||
 		slices.ContainsFunc(sensitiveParts, func(part string) bool { return strings.Contains(joined, part) })
+}
+
+// shortItem limits the size of an item name. Names are never printed, but each match in a section or a
+// nested value has a copy that is based on them.
+func shortItem(item string) string {
+	if len(item) <= 256 {
+		return item
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(item)))
 }
 
 // mayBeSecret tells values such as "hunter2" from trivial ones such as "info", "8080" or "true".
