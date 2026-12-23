@@ -1,0 +1,146 @@
+// Copyright © 2026 TeaChart Authors
+
+package diff
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testKey = "-----BEGIN RSA PRIVATE KEY-----\nabc\ndef\n-----END RSA PRIVATE KEY-----"
+
+func mask(t *testing.T, name, content string, isCompose bool) string {
+	t.Helper()
+	d, err := newDocument(name, content, isCompose, nil)
+	require.NoError(t, err)
+	if d.tree != nil {
+		d.tree.maskExpanded(d.tree.secretValues)
+	}
+	masked, _, err := maskBoth(d, &document{})
+	require.NoError(t, err)
+	return masked.render(masked.text, func(s secret) string { return s.quote + marker + s.quote })
+}
+
+func TestSensitiveName(t *testing.T) {
+	for _, name := range []string{
+		"password", "DB_PASSWORD", "dbPassword", "db-passwd", "app.secret", "API-KEY", "apiKey", "api_key",
+		"PrivateKey", "authToken", "credentials", "passphrase", "AWS_ACCESS_KEY", "DB_PWD", "SMTP_PASS",
+	} {
+		assert.True(t, sensitiveName(name), name)
+	}
+	for _, name := range []string{"", "PWD", "bypass", "proxy_pass", "key", "keyboard", "LOG_LEVEL", "compass"} {
+		assert.False(t, sensitiveName(name), name)
+	}
+}
+
+func TestMaskYAML(t *testing.T) {
+	tests := []struct{ name, content, want string }{
+		{"plain", "password: x1 # note\nuser: me\n", "password: '***' # note\nuser: me\n"},
+		{"quoted", "a: {apiKey: \"x\\\"1\", b: 'c'}\n", "a: {apiKey: \"***\", b: 'c'}\n"},
+		{"block", "password: |\n  x1\n\n  x2\nb: 1\n", "password: '***'\nb: 1\n"},
+		{"kept lines", "password: |+\n  x1\n\n\nb: 1\n", "password: '***'\nb: 1\n"},
+		{"block at the end", "password: >-\n  x1\n  x2", "password: '***'"},
+		{"folded quotes", "password: \"x1\n  x2\"\nb: 1\n", "password: \"***\"\nb: 1\n"},
+		{"CRLF", "password: |\r\n  x1\r\nb: 1\r\n", "password: '***'\r\nb: 1\r\n"},
+		{"nested", "secrets:\n  a: x1\n  b: [x2, x3]\n", "secrets:\n  a: '***'\n  b: ['***', '***']\n"},
+		{"alias", "x: &p x1\npassword: *p\n", "x: &p '***'\npassword: *p\n"},
+		{"documents", "a: 1\n---\ntoken: x1\n", "a: 1\n---\ntoken: '***'\n"},
+		{"pair", "- name: DB_PASSWORD\n  value: x1\n- name: a\n  value: b\n", "- name: DB_PASSWORD\n  value: '***'\n- name: a\n  value: b\n"},
+		{"arguments", "- run\n- --password\n- x1\n- --token=x2\n", "- run\n- --password\n- '***'\n- --token=***\n"},
+		{"comment", "a: 1 # password: x1\n# token=x2\nb: 2\n", "a: 1 # password: ***\n# token=***\nb: 2\n"},
+		{"block comment", "a: | # password: x1\n  text\n", "a: | # password: ***\n  text\n"},
+		{"placeholder", "password: ${P}\ntoken: ${T:-x1}\n", "password: ${P}\ntoken: ${T:-***}\n"},
+		{"default elsewhere", "a: run ${DB_PASSWORD:-x1} b\n", "a: run ${DB_PASSWORD:-***} b\n"},
+		{"URL", "a: postgres://u:x1@db/app\n", "a: postgres://u:***@db/app\n"},
+		{"embedded", "a: |\n  password: x1\n  b: 2\n", "a: |\n  password: ***\n  b: 2\n"},
+		{"private key", "a: |\n  -----BEGIN PRIVATE KEY-----\n  abc\n  -----END PRIVATE KEY-----\n  b\n", "a: |\n  ***\n  b\n"},
+		{"copy", "password: hunter-22\na: x hunter-22 y\n", "password: '***'\na: x *** y\n"},
+		{"Secret manifest", "kind: Secret\ndata:\n  a: eDE=\n", "kind: Secret\ndata:\n  a: '***'\n"},
+		{"Unicode", "ä: \"ö\\u00fc\"\npassword: ü1\n", "ä: \"ö\\u00fc\"\npassword: '***'\n"},
+		{"image", "image: org/token-service:1.2\n", "image: org/token-service:1.2\n"},
+		{"empty", "password: \"\"\ntoken:\n", "password: \"\"\ntoken:\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mask(t, "a.yaml", tt.content, false))
+		})
+	}
+}
+
+func TestMaskJSON(t *testing.T) {
+	assert.Equal(t, "{\n\t\"password\": \"***\",\n\t\"pem\": \"***\",\n\t\"a\": 1\n}\n",
+		mask(t, "a.json", "{\n\t\"password\": 1234,\n\t\"pem\": \"-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n\",\n\t\"a\": 1\n}\n", false))
+}
+
+func TestMaskCompose(t *testing.T) {
+	const content = `services:
+  token-service:
+    image: postgres:16
+    command: run --user postgres
+    environment:
+      - DB_PASSWORD=postgres
+      - EMPTY_TOKEN=
+      - MODE=a b
+    secrets:
+      - db_password
+secrets:
+  db_password:
+    file: ./conf/pw.txt
+  inline:
+    content: x1
+`
+	const want = `services:
+  token-service:
+    image: postgres:16
+    command: run --user ***
+    environment:
+      - DB_PASSWORD=***
+      - EMPTY_TOKEN=
+      - MODE=a b
+    secrets:
+      - db_password
+secrets:
+  db_password:
+    file: ./conf/pw.txt
+  inline:
+    content: '***'
+`
+	assert.Equal(t, want, mask(t, "compose.yaml", content, true))
+
+	merged := mask(t, "compose.yaml", "x-env: &env\n  DB_PASSWORD: x1\nservices:\n  a:\n    environment:\n      <<: *env\n      B: x1\n", true)
+	assert.NotContains(t, merged, "x1")
+}
+
+func TestMaskText(t *testing.T) {
+	tests := []struct{ name, content, want string }{
+		{"ini", "log_level=info\ndb_password=old-pass\n", "log_level=info\ndb_password=***\n"},
+		{"spaces", "password = my pass\nb = 1\n", "password = ***\nb = 1\n"},
+		{"quoted", "export API_KEY=\"x 1\"\nb='c'\n", "export API_KEY=\"***\"\nb='c'\n"},
+		{"multi-line quotes", "TOKEN=\"x1\nx2\"\nb=1\n", "TOKEN=\"***\"\nb=1\n"},
+		{"colon", "password:x1\n", "password:***\n"},
+		{"section", "[credentials]\nuser = x1\n[log]\nlevel = info\n", "[credentials]\nuser = ***\n[log]\nlevel = info\n"},
+		{"array", "tokens = [\n  \"x1\",\n]\nb = 1\n", "tokens = ***\nb = 1\n"},
+		{"flags", "run --password=x1 --token 'x 2' --level info\n", "run --password=*** --token '***' --level info\n"},
+		{"quoted flag", "sh -c \"run --password=x1\" && next\n", "sh -c \"run --password=***\" && next\n"},
+		{"header", "curl -H \"Authorization: Bearer x1\" host\n", "curl -H \"Authorization: ***\" host\n"},
+		{"escaped JSON", `x '{\"password\":\"x1\",\"b\":\"c\"}'`, `x '{\"password\":\"***\",\"b\":\"c\"}'`},
+		{"directive", "requirepass x1\nport 6379\n", "requirepass ***\nport 6379\n"},
+		{"nested", "password:\n  - x1\n  - x2\nb: 1\n", "password:\n  ***\nb: 1\n"},
+		{"private key", "a\n" + testKey + "\nb\n", "a\n***\nb\n"},
+		{"URLs", "a=http://h:80/x,amqp://u:x1@h\n", "a=http://h:80/x,amqp://u:***@h\n"},
+		{"XML", "<dbPassword>x1</dbPassword>\n", "<dbPassword>***</dbPassword>\n"},
+		{"no secret", "proxy_pass http://a:80;\n# keys\n", "proxy_pass http://a:80;\n# keys\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mask(t, "app.conf", tt.content, false))
+		})
+	}
+}
+
+func TestUnparsable(t *testing.T) {
+	_, err := newDocument("a.yaml", "password: [hunter2\n", false, nil)
+	assert.ErrorIs(t, err, errUnparsable)
+}
