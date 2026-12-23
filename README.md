@@ -487,6 +487,7 @@ A one-shot service named `teachart-probe` (with a numeric suffix if the name is 
 into a small named volume. Services with such a probe mount it read-only at `/.teachart-probe` and wait for the copy to finish. Projects without these probes do not get the service.
 
 - The check connects to the container's own IP address, as Kubernetes does with the pod IP, or to the probe's `host` if set. `127.0.0.1` is not used.
+- In Compose, each container of a pod has its own IP address. A probe without `host` is therefore skipped with a warning if only another container of the pod declares its port.
 - For `httpGet`, status codes 200 to 399 are healthy. Redirects are not followed, and the response body does not have to end. HTTPS certificates are not verified.
 - For `tcpSocket`, an accepted connection is healthy.
 - Every replica checks itself. Proxy and `LD_*` variables of the container do not affect the check.
@@ -516,7 +517,7 @@ Earlier versions of teachart mounted the whole volume for `volumeClaimTemplates`
 
 To move the data into the sub-directory, follow these steps. The example uses project `demo`, claim `data` and `subPath: pgdata`. If several sub-paths of one claim shared the volume, sort the files into their sub-directories yourself.
 
-1. Stop the project and find the full volume name, which starts with the project name (`demo_data`, shown as `data` in the logs). Keep a copy of the install record, which contains your values, because uninstalling deletes it.
+1. Stop the project and find the volume name. Keep a copy of the install record, which contains your values, because uninstalling deletes it.
    Skip the `cp` command if the installation failed, because there is no record yet.
 
    ``` bash
@@ -531,14 +532,17 @@ To move the data into the sub-directory, follow these steps. The example uses pr
    docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
    ```
 
-3. Move the data. The command stops without changes if the sub-directory already exists. It gives the new directory the owner and mode of the volume root and lists the result.
+3. Move the data. Set `DIR` to the `subPath`, which can be nested, such as `a/b`. The command stops without changes if the sub-directory already exists. It gives the new directory the owner and mode of the volume root and lists the result.
 
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
-     mkdir "$DIR"
-     chown "$(stat -c %u:%g .)" "$DIR"
-     chmod "$(stat -c %a .)" "$DIR"
-     find . -mindepth 1 -maxdepth 1 ! -name "$DIR" ! -name lost+found -exec mv {} "$DIR"/ \;
+     if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
+     mkdir .moving
+     chown "$(stat -c %u:%g .)" .moving
+     chmod "$(stat -c %a .)" .moving
+     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
+     mkdir -p "$(dirname "$DIR")"
+     mv .moving "$DIR"
      ls -la . "$DIR"'
    ```
 
@@ -747,7 +751,7 @@ for each affected image from the sample tables.
 | Fixed host ports | Only StatefulSet ordinal 0 publishes the Service port. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
 | DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
 | Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
-| `grpc` liveness probe | Skip. `httpGet` and `tcpSocket` are converted, but skipped if the container has no port with the given name |
+| `grpc` liveness probe | Skip. `httpGet` and `tcpSocket` are converted, but skipped if the container has no port with the given name, or if the probe has no `host` and only another container of the pod declares the port |
 | Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm |
 | Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
 | `runAsGroup` without `runAsUser` | Skip the group |

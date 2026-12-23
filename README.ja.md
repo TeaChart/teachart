@@ -484,6 +484,7 @@ Compose が同じサービスを複数のレプリカに拡張する場合、各
 これらのプローブを持つサービスは、このボリュームを `/.teachart-probe` に読み取り専用でマウントし、コピーの完了を待って起動します。該当するプローブがないプロジェクトには、このサービスを追加しません。
 
 - 接続先はコンテナ自身の IP アドレスです。Kubernetes が Pod IP に接続するのと同じです。プローブに `host` があればその値を使います。`127.0.0.1` は使いません。
+- Compose では Pod の各コンテナが個別の IP アドレスを持ちます。そのため、`host` のないプローブのポートを Pod 内の別のコンテナだけが宣言している場合は、警告を表示してスキップします。
 - `httpGet` ではステータスコード 200～399 を正常とみなします。リダイレクトには従わず、レスポンスボディが終わらなくても失敗にはなりません。HTTPS 証明書は検証しません。
 - `tcpSocket` では接続できれば正常とみなします。
 - 各レプリカは自分自身を検査します。コンテナのプロキシ変数や `LD_*` 変数は検査に影響しません。
@@ -513,7 +514,7 @@ Compose 2.25.0 はエラーを出さずにサブディレクトリの指定を�
 
 データをサブディレクトリに移すには、次の手順に従います。例ではプロジェクト名を `demo`、クレーム名を `data`、`subPath` を `pgdata` としています。同じクレームの複数の `subPath` がボリューム全体を共有していた場合は、ファイルを各サブディレクトリに手作業で振り分けてください。
 
-1. プロジェクトを停止し、完全なボリューム名を調べます。ボリューム名はプロジェクト名で始まり、たとえばログの `data` は `demo_data` に当たります。設定値を含むインストール記録はアンインストール時に削除されるため、コピーしておきます。
+1. プロジェクトを停止し、ボリューム名を調べます。設定値を含むインストール記録はアンインストール時に削除されるため、コピーしておきます。
    インストールに失敗した場合は、まだ記録がないので `cp` コマンドは不要です。
 
    ``` bash
@@ -528,14 +529,17 @@ Compose 2.25.0 はエラーを出さずにサブディレクトリの指定を�
    docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
    ```
 
-3. データを移動します。サブディレクトリがすでに存在する場合は、何も変更せずに停止します。新しいディレクトリにはボリュームのルートと同じ所有者とモードを設定し、最後に結果を一覧表示します。
+3. データを移動します。`DIR` には `subPath` の値を指定します。`a/b` のような入れ子のパスも使えます。サブディレクトリがすでに存在する場合は、何も変更せずに停止します。新しいディレクトリにはボリュームのルートと同じ所有者とモードを設定し、最後に結果を一覧表示します。
 
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
-     mkdir "$DIR"
-     chown "$(stat -c %u:%g .)" "$DIR"
-     chmod "$(stat -c %a .)" "$DIR"
-     find . -mindepth 1 -maxdepth 1 ! -name "$DIR" ! -name lost+found -exec mv {} "$DIR"/ \;
+     if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
+     mkdir .moving
+     chown "$(stat -c %u:%g .)" .moving
+     chmod "$(stat -c %a .)" .moving
+     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
+     mkdir -p "$(dirname "$DIR")"
+     mv .moving "$DIR"
      ls -la . "$DIR"'
    ```
 
@@ -742,7 +746,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 固定ホストポート | StatefulSet では序数 0 のレプリカだけが Service のポートを公開。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
 | DaemonSet、大規模な StatefulSet | 通知。DaemonSet は 1 レプリカ、StatefulSet は全レプリカを起動（10 を超えると CPU とメモリの使用量について通知） |
 | ワークロード名の重複 | 通知し、種類を小文字にして末尾に追加。それでも重複すればエラー |
-| `grpc` の生存確認プローブ | スキップ。`httpGet` と `tcpSocket` は変換するが、指定した名前のポートがコンテナになければスキップ |
+| `grpc` の生存確認プローブ | スキップ。`httpGet` と `tcpSocket` は変換するが、指定した名前のポートがコンテナにない場合や、`host` がなくポートを Pod 内の別のコンテナだけが宣言している場合はスキップ |
 | 準備確認・起動プローブ | Compose では警告なしで無視。ただし `startupProbe` は `httpGet` と `tcpSocket` の生存確認プローブの `start_period` を延ばす。`httpGet`、`tcpSocket`、`grpc` のプローブは Helm への逆変換用に `x-kubernetes` に保存 |
 | `spec.nodeName` などその他の downward API フィールドや `resourceFieldRef` | Compose では変数をスキップ。Helm に戻すために元の参照を `x-kubernetes.container.env` に保存 |
 | `runAsUser` のない `runAsGroup` | グループをスキップ |

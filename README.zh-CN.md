@@ -482,6 +482,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 带有这类探针的服务以只读方式将该卷挂载到 `/.teachart-probe`，并等待复制完成后再启动。没有这类探针的项目不会添加此服务。
 
 - 检查连接的是容器自己的 IP 地址，与 Kubernetes 访问 Pod IP 一致；探针设置了 `host` 时使用该值。不使用 `127.0.0.1`。
+- 在 Compose 中，Pod 的每个容器都有自己的 IP 地址。因此，如果探针没有设置 `host`，且端口只由 Pod 中的其他容器声明，则跳过该探针并显示警告。
 - `httpGet` 的状态码在 200 到 399 之间即为健康。不跟随重定向，响应体没有结束也不影响结果，也不校验 HTTPS 证书。
 - `tcpSocket` 能建立连接即为健康。
 - 每个副本各自检查自己。容器中的代理变量和 `LD_*` 变量不影响检查。
@@ -511,7 +512,7 @@ Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据�
 
 按以下步骤把数据移到子目录。示例中的项目名为 `demo`，声明名为 `data`，并设置了 `subPath: pgdata`。如果同一声明的多个子目录曾共用整个卷，需要自行把文件分到各自的子目录。
 
-1. 停止项目并查出完整的卷名。卷名以项目名开头，例如日志中的 `data` 对应 `demo_data`。安装记录中有你的配置值，卸载时会被删除，请先复制一份。
+1. 停止项目并查出卷名。安装记录中有你的配置值，卸载时会被删除，请先复制一份。
    如果安装失败，此时还没有安装记录，请跳过 `cp` 命令。
 
    ``` bash
@@ -526,14 +527,17 @@ Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据�
    docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
    ```
 
-3. 移动数据。如果子目录已经存在，命令会直接停止，不做任何修改。新目录沿用卷根目录的所有者和权限，最后会列出结果。
+3. 移动数据。将 `DIR` 设为 `subPath` 的值，可以是 `a/b` 这样的多级路径。如果子目录已经存在，命令会直接停止，不做任何修改。新目录沿用卷根目录的所有者和权限，最后会列出结果。
 
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
-     mkdir "$DIR"
-     chown "$(stat -c %u:%g .)" "$DIR"
-     chmod "$(stat -c %a .)" "$DIR"
-     find . -mindepth 1 -maxdepth 1 ! -name "$DIR" ! -name lost+found -exec mv {} "$DIR"/ \;
+     if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
+     mkdir .moving
+     chown "$(stat -c %u:%g .)" .moving
+     chmod "$(stat -c %a .)" .moving
+     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
+     mkdir -p "$(dirname "$DIR")"
+     mv .moving "$DIR"
      ls -la . "$DIR"'
    ```
 
@@ -737,7 +741,7 @@ make test-e2e-kind
 | 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |
 | DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
 | 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
-| `grpc` 存活探针 | 跳过。`httpGet` 和 `tcpSocket` 会转换，但容器中找不到指定名称的端口时跳过 |
+| `grpc` 存活探针 | 跳过。`httpGet` 和 `tcpSocket` 会转换，但容器中找不到指定名称的端口，或探针没有设置 `host` 且端口只由 Pod 中的其他容器声明时跳过 |
 | 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用 |
 | `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
