@@ -76,7 +76,7 @@ make build
 
 #### Git リポジトリの追加と更新
 
-TeaChart は実行ファイルと同じディレクトリにある `repos` 内で Git リポジトリを `go-git` で管理します。`REPO_NAME` には有効なディレクトリ名を指定します。`--force`（`-f`）で既存のリポジトリを上書きできます。
+TeaChart は Git リポジトリを `go-git` で管理します。`REPO_NAME` には有効なディレクトリ名を指定します。`--force`（`-f`）で[新しい場所](#リポジトリの保存場所)にある既存のリポジトリを上書きできます。
 
 ``` bash
 teachart repo add REPO_NAME https://github.com/xxx/xxx
@@ -84,7 +84,7 @@ teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
 非公開リポジトリに HTTPS で接続する場合、`repo add` と `repo update` に `--username`（`-u`）と `--password` を指定します。SSH の場合は `--private-key` で秘密鍵ファイルを指定し、必要に応じて `--password` でパスフレーズを渡します。
-`repo update` は指定したリポジトリの `main` ブランチとすべてのタグを取得します。名前を省略すると全リポジトリを更新します。
+`repo update` は指定したリポジトリのデフォルトブランチとすべてのタグを取得します。名前を省略すると全リポジトリを更新します。
 
 ``` bash
 teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
@@ -93,6 +93,29 @@ teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed255
 teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
 teachart repo update
 ```
+
+`--version` も `--commit` も指定しない場合は最新のタグを使い、タグがなければリモートが宣言するデフォルトブランチを使います。リモートが有効なデフォルトブランチを宣言していない場合は、`main` があればそれを使います。
+リモートのデフォルトブランチが変わった場合も、`repo update` で追従します。旧バージョンの TeaChart で追加したリポジトリでは、次に `repo update` を実行するまで `main` をデフォルトブランチとして使います。
+
+#### リポジトリの保存場所
+
+リポジトリと [Git の依存関係](#teachart-の依存関係)のキャッシュは、現在のユーザーのディレクトリに保存されます。保存場所を変更するオプションはありません。
+
+| システム | リポジトリ | Git の依存関係のキャッシュ |
+| --- | --- | --- |
+| Linux | `$XDG_DATA_HOME/teachart/repos`、デフォルトは `~/.local/share/teachart/repos` | `$XDG_CACHE_HOME/teachart/deps`、デフォルトは `~/.cache/teachart/deps` |
+| macOS | `~/Library/Application Support/teachart/repos` | `~/Library/Caches/teachart/deps` |
+| Windows | `%LOCALAPPDATA%\teachart\repos` | `%LOCALAPPDATA%\teachart\deps` |
+
+Linux では、これらの XDG 変数に相対パスを指定しても無視されます。`sudo` で追加したリポジトリは root のものになり、一般ユーザーからは見えません。
+
+旧バージョンでは、実行ファイルと同じディレクトリにある `repos` にリポジトリを保存していました。これらのリポジトリは元の場所で引き続き使え、移動されません。同じ名前のリポジトリは、次のように扱います。
+
+- 古い場所に同じ名前のリポジトリがある場合、`--force` を付けない `repo add` は失敗します。`--force` を付けると新しい場所に追加し、古いリポジトリは残します。以後は新しいリポジトリを使います。
+- 新旧両方の場所に同じ名前のリポジトリがある場合、`repo list` と `repo update` は新しいリポジトリだけを表示、更新し、使われていない古いリポジトリのパスを含む警告を標準エラー出力に表示します。
+- `repo remove` は使用中のリポジトリを削除します。新しいリポジトリを削除すると、古いリポジトリが再び有効になり、`repo remove` がその旨を表示します。
+
+古い場所に書き込めない場合は、`teachart repo add NAME URL --force` で自分のディレクトリにリポジトリを追加してください。
 
 #### チャートの確認とインストール
 
@@ -236,7 +259,7 @@ teachart rollback 2 --wait
 | `teachart repo add NAME URL` | チャートリポジトリを追加します。 |
 | `teachart repo list` | すべてのチャートリポジトリを一覧表示します。 |
 | `teachart repo remove NAME` | チャートリポジトリを削除します。 |
-| `teachart repo update [NAME...]` | 指定したリポジトリまたは全リポジトリの main とすべてのタグを取得します。 |
+| `teachart repo update [NAME...]` | 指定したリポジトリまたは全リポジトリのデフォルトブランチとすべてのタグを取得します。 |
 | `teachart show` | チャートのデフォルト値とメタデータを確認します。 |
 | `teachart show chart REPO_NAME` | Chart.yaml を出力します。 |
 | `teachart show values REPO_NAME` | デフォルトの values.yaml を出力します。 |
@@ -662,7 +685,7 @@ dependencies:
 ```
 
 `file://` のパスは依存関係を宣言したチャートのディレクトリを基準にします。Helm リポジトリ（`http://`、`https://`）と `oci://` ではセマンティックバージョンの制約を使えます。
-`git+https://`、`git+ssh://`、`git+file://` の場合はチャートをリポジトリのルートに置きます。`version` には正確なタグ名を指定します。省略するか `latest` を指定すると最新のタグを使います。Git の依存関係では `Chart.lock` を無視します。
+`git+https://`、`git+ssh://`、`git+file://` の場合はチャートをリポジトリのルートに置きます。`version` には正確なタグ名を指定し、存在しないタグはエラーになります。省略するか `latest` を指定すると最新のタグを使い、タグがなければデフォルトブランチの最新コミットを使います。Git の依存関係では `Chart.lock` を無視します。
 
 この例では `cache.enabled` を `false` にすると、キャッシュサービスを除いて親チャートをレンダリングできます。
 

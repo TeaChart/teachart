@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
 func writeDependency(t *testing.T, parent, repository, tag string) {
@@ -87,12 +88,65 @@ dependencies:
 	for _, tag := range []string{"v1", "v2", "release", "v4"} {
 		f.git("tag", "-d", tag)
 	}
-	for _, tag := range []string{"v9", "v1", "latest"} {
+	for _, tag := range []string{"v9", "v1", "main"} {
 		out, err = render(tag)
 		require.ErrorContains(t, err, `cannot resolve dependency "sub" of chart "parent"`)
 		require.ErrorContains(t, err, tag)
 		require.NotContains(t, out, "sub-v4:")
 	}
+}
+
+func TestGitDependencyDefaultBranch(t *testing.T) {
+	f := newRepoFixture(t, "master")
+	parent := newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
+	t.Chdir(t.TempDir())
+	addCommit := func(service string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "templates"), 0755))
+		data := fmt.Sprintf("services:\n  %s:\n    image: busybox\n", service)
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "templates/sub.yaml"), []byte(data), 0644))
+		f.git("add", "templates")
+		f.commit("name: sub\nversion: 0.1.0\n")
+	}
+	render := func(version string) (string, error) {
+		writeDependency(t, parent, "git+"+f.url, version)
+		out, _, err := runTeachart(t, "template", "--dir", parent)
+		return out, err
+	}
+	requireLatest := func(service string) {
+		t.Helper()
+		for _, version := range []string{"", "latest"} {
+			out, err := render(version)
+			require.NoError(t, err)
+			require.Contains(t, out, service+":")
+		}
+	}
+	_, err := render("")
+	require.ErrorIs(t, err, repo.ErrNoVersion)
+	addCommit("first")
+	requireLatest("first")
+	addCommit("second")
+	requireLatest("second")
+	for _, version := range []string{"v9", "master"} {
+		_, err := render(version)
+		require.ErrorContains(t, err, `fetch tag "`+version+`": tag not found`)
+	}
+	f.git("tag", "v1")
+	addCommit("third")
+	requireLatest("second")
+	f.git("tag", "-d", "v1")
+	requireLatest("third")
+	f.git("branch", "-m", "master", "release")
+	addCommit("fourth")
+	requireLatest("fourth")
+	f.git("branch", "-m", "release", "moving")
+	f.git("branch", "-m", "moving", "release/1.0")
+	addCommit("fifth")
+	requireLatest("fifth")
+	f.git("symbolic-ref", "HEAD", "refs/heads/absent")
+	_, err = render("latest")
+	require.ErrorIs(t, err, repo.ErrNoVersion)
+	require.ErrorContains(t, err, `"latest"`)
 }
 
 func TestDependencyFailure(t *testing.T) {

@@ -177,13 +177,15 @@ func TestLintGiteaChart(t *testing.T) {
 	})
 	assert.NoError(t, repoCmd.Execute())
 
-	manager := repo.NewManager(globalOpts.GetRepoRootDir(), app.DefaultRemoteName)
+	root, err := globalOpts.RepoRootDir()
+	require.NoError(t, err)
+	manager := repo.NewManager(root, app.DefaultRemoteName)
 	require.NoError(t, manager.Checkout(ctx, repoName, nil, repo.CheckOutOptions{Version: "latest"}))
 
 	var out bytes.Buffer
 	lintCmd := NewLintCmd(ctx, globalOpts)
 	lintCmd.SetOut(&out)
-	lintCmd.SetArgs([]string{filepath.Join(globalOpts.GetRepoRootDir(), repoName)})
+	lintCmd.SetArgs([]string{filepath.Join(root, repoName)})
 	assert.NoError(t, lintCmd.Execute())
 	assert.Contains(t, out.String(), "0 chart(s) failed")
 }

@@ -3,8 +3,6 @@
 package options
 
 import (
-	"path/filepath"
-
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/yp05327/teachart/pkg/repo"
 )
@@ -26,25 +24,13 @@ type ChartOptions struct {
 	PrivateKey string
 	// Dir is local dir to teachart, use for dev
 	Dir string
-
-	// rootDir is the folder saving all repos in local
-	rootDir string
 }
 
 // NewChartOptions returns a new ChartOptions
-func NewChartOptions(rootDir string) *ChartOptions {
-	return &ChartOptions{
-		rootDir: rootDir,
-	}
+func NewChartOptions() *ChartOptions {
+	return &ChartOptions{}
 }
 
 func (c *ChartOptions) GetAuthMethod() (transport.AuthMethod, error) {
 	return repo.AuthOptions{Username: c.UserName, Password: c.Password, PrivateKeyPath: c.PrivateKey}.AuthMethod()
-}
-
-func (c *ChartOptions) GetChartDir() string {
-	if c.Dir != "" {
-		return c.Dir
-	}
-	return filepath.Join(c.rootDir, c.Name)
 }

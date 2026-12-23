@@ -40,7 +40,7 @@ type configOptions struct {
 func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
 	opts := lintOptions{
 		GlobalOptions: globalOptions,
-		ChartOptions:  options.NewChartOptions(globalOptions.GetRepoRootDir()),
+		ChartOptions:  options.NewChartOptions(),
 		configOptions: &configOptions{},
 		helm:          &helmOptions{},
 		values:        values.Options{},

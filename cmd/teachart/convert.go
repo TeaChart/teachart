@@ -32,7 +32,7 @@ type convertOptions struct {
 func NewConvertCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
 	opts := &convertOptions{
 		GlobalOptions: globalOptions,
-		ChartOptions:  options.NewChartOptions(globalOptions.GetRepoRootDir()),
+		ChartOptions:  options.NewChartOptions(),
 		helm:          &helmOptions{},
 		values:        values.Options{},
 	}

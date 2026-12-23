@@ -76,7 +76,7 @@ Put the resulting executable on your `PATH` and run `teachart version --short` t
 
 #### Add and update Git repositories
 
-TeaChart manages Git repositories with `go-git` under `repos` next to the executable. Choose a valid directory name for `REPO_NAME`. Use `--force` (`-f`) to overwrite an existing repository.
+TeaChart manages Git repositories with `go-git`. Choose a valid directory name for `REPO_NAME`. Use `--force` (`-f`) to overwrite a repository in the [new location](#where-repositories-are-stored).
 
 ``` bash
 teachart repo add REPO_NAME https://github.com/xxx/xxx
@@ -84,7 +84,7 @@ teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
 For private repositories, `repo add` and `repo update` accept `--username` (`-u`) and `--password` for HTTPS. For SSH, pass the key file with `--private-key` and its passphrase with `--password` if needed.
-`repo update` fetches `main` and all tags for the named repositories. Omit the names to update all repositories.
+`repo update` fetches the default branch and all tags for the named repositories. Omit the names to update all repositories.
 
 ``` bash
 teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
@@ -93,6 +93,29 @@ teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed255
 teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
 teachart repo update
 ```
+
+Without `--version` or `--commit`, TeaChart uses the latest tag, or the default branch declared by the remote if there are no tags. If the remote declares no usable default branch, TeaChart uses `main` when it exists.
+`repo update` also follows a change of the remote's default branch. Repositories added by older versions of TeaChart use `main` as the default branch until the next `repo update`.
+
+#### Where repositories are stored
+
+Repositories and the cache for [Git dependencies](#teachart-dependencies) are stored in the current user's directories. The location cannot be changed with a flag.
+
+| System | Repositories | Git dependency cache |
+| --- | --- | --- |
+| Linux | `$XDG_DATA_HOME/teachart/repos`, by default `~/.local/share/teachart/repos` | `$XDG_CACHE_HOME/teachart/deps`, by default `~/.cache/teachart/deps` |
+| macOS | `~/Library/Application Support/teachart/repos` | `~/Library/Caches/teachart/deps` |
+| Windows | `%LOCALAPPDATA%\teachart\repos` | `%LOCALAPPDATA%\teachart\deps` |
+
+On Linux, relative paths in these XDG variables are ignored. A repository added with `sudo` belongs to root, and ordinary users do not see it.
+
+Older versions stored repositories in `repos` next to the executable. Those repositories keep working there and are not moved. These rules apply to repositories with the same name.
+
+- `repo add` fails without `--force` if the old location has a repository with that name. With `--force`, it adds the repository to the new location and keeps the old one. TeaChart then uses the new one.
+- If both locations have a repository with that name, `repo list` and `repo update` list and update only the new one, and print a warning with the path of the unused old one to standard error.
+- `repo remove` removes the repository in use. After the new one is removed, the old one becomes active again and `repo remove` prints a notice.
+
+If you cannot write to the old location, run `teachart repo add NAME URL --force` to add the repository to your own directory.
 
 #### Inspect and install a chart
 
@@ -236,7 +259,7 @@ Run `teachart <command> -h` for all flags.
 | `teachart repo add NAME URL` | Add a chart repo. |
 | `teachart repo list` | List all chart repos. |
 | `teachart repo remove NAME` | Remove a chart repo. |
-| `teachart repo update [NAME...]` | Fetch main and all tags for selected or all repositories |
+| `teachart repo update [NAME...]` | Fetch the default branch and all tags for selected or all repositories |
 | `teachart show` | Inspect chart defaults and metadata |
 | `teachart show chart REPO_NAME` | Print Chart.yaml |
 | `teachart show values REPO_NAME` | Print the default values.yaml |
@@ -667,7 +690,7 @@ dependencies:
 ```
 
 `file://` paths are relative to the declaring chart. Helm repositories (`http://`, `https://`) and `oci://` use semver constraints.
-For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag. Omit it or use `latest` for the latest tag. Git dependencies ignore `Chart.lock`.
+For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag, and a tag that does not exist is an error. Omit it or use `latest` for the latest tag, or the newest commit of the default branch if there are no tags. Git dependencies ignore `Chart.lock`.
 
 In this example, set `cache.enabled` to `false` to render the parent chart without the cache service.
 

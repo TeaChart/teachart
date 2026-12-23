@@ -23,7 +23,39 @@ type repoFixture struct {
 	global *options.GlobalOptions
 	dir    string
 	url    string
+	root   string
+	legacy string
 	day    int
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "teachart-test-*")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	setenv := func(key, value string) {
+		if err := os.Setenv(key, value); err != nil {
+			panic(err)
+		}
+	}
+	// The Docker client looks for its contexts in the real home directory.
+	if home, err := os.UserHomeDir(); err == nil && os.Getenv("DOCKER_CONFIG") == "" {
+		setenv("DOCKER_CONFIG", filepath.Join(home, ".docker"))
+	}
+	setUserDirs(setenv, dir)
+	return m.Run()
+}
+
+func setUserDirs(setenv func(key, value string), dir string) {
+	setenv("HOME", dir)
+	setenv("LOCALAPPDATA", dir)
+	setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 }
 
 func newRepoFixture(t *testing.T, branch string) *repoFixture {
@@ -31,10 +63,16 @@ func newRepoFixture(t *testing.T, branch string) *repoFixture {
 	dir := t.TempDir()
 	path := "/" + strings.TrimPrefix(filepath.ToSlash(dir), "/")
 	f := &repoFixture{t: t, dir: dir, url: (&url.URL{Scheme: "file", Path: path}).String()}
-	root, err := os.MkdirTemp(options.NewGlobalOptions("").GetInstallDir(), "repo-test-*")
+	setUserDirs(t.Setenv, t.TempDir())
+	exe, err := os.Executable()
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
-	f.global = options.NewGlobalOptions(filepath.Join(filepath.Base(root), "repos"))
+	install, err := os.MkdirTemp(filepath.Dir(exe), "repo-test-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(install)) })
+	f.global = options.NewGlobalOptions(filepath.Join(filepath.Base(install), "repos"))
+	f.legacy = f.global.LegacyRepoRootDir()
+	f.root, err = f.global.RepoRootDir()
+	require.NoError(t, err)
 	f.git("init", "-b", branch)
 	f.git("config", "uploadpack.allowReachableSHA1InWant", "true")
 	return f
@@ -84,13 +122,13 @@ func (f *repoFixture) success(args ...string) string {
 
 func (f *repoFixture) checkout(name, version, commit string) error {
 	chart := &options.ChartOptions{Version: version, Commit: commit}
-	_, err := checkoutGitChart(f.t.Context(), f.global, chart, name, "checkout failed")
+	_, _, err := checkoutGitChart(f.t.Context(), f.global, chart, name, "checkout failed")
 	return err
 }
 
 func (f *repoFixture) chart(name string) string {
 	f.t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.global.GetRepoRootDir(), name, "Chart.yaml"))
+	data, err := os.ReadFile(filepath.Join(f.root, name, "Chart.yaml"))
 	require.NoError(f.t, err)
 	return string(data)
 }
@@ -112,7 +150,7 @@ func TestRepoRelativePath(t *testing.T) {
 
 func TestRepoCommands(t *testing.T) {
 	f := newRepoFixture(t, "main")
-	root := f.global.GetRepoRootDir()
+	root := f.root
 	require.Contains(t, f.success("--help"), "repo add|remove|list|update")
 	for _, subcommand := range []string{"add", "update"} {
 		help := f.success(subcommand, "--help")
@@ -181,7 +219,7 @@ func TestRepoUpdateValidationAndBrokenRepo(t *testing.T) {
 	require.NoError(t, f.checkout("working", "latest", ""))
 	require.Equal(t, "name: before", f.chart("working"))
 
-	broken := filepath.Join(f.global.GetRepoRootDir(), "broken")
+	broken := filepath.Join(f.root, "broken")
 	require.NoError(t, os.Mkdir(broken, 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("invalid"), 0644))
 	out, err = f.run("update")
@@ -205,7 +243,7 @@ func TestRepoUpdateMissingRemoteURL(t *testing.T) {
 	f.commit("name: before")
 	f.success("add", "broken", f.url)
 	f.success("add", "working", f.url)
-	config := filepath.Join(f.global.GetRepoRootDir(), "broken", ".git", "config")
+	config := filepath.Join(f.root, "broken", ".git", "config")
 	f.git("config", "--file", config, "--unset-all", "remote.origin.url")
 	f.commit("name: after")
 	f.git("tag", "v2")
@@ -219,7 +257,7 @@ func TestRepoUpdateMissingRemoteURL(t *testing.T) {
 
 func TestRepoRemoveClearsBackups(t *testing.T) {
 	f := newRepoFixture(t, "main")
-	root := f.global.GetRepoRootDir()
+	root := f.root
 	f.commit("name: original")
 	f.success("add", "demo", f.url)
 	backup := filepath.Join(root, ".old-.tmp-demo-123")
@@ -243,7 +281,7 @@ func TestRepoRemoveClearsBackups(t *testing.T) {
 
 func TestRepoRecoverBackup(t *testing.T) {
 	f := newRepoFixture(t, "main")
-	root := f.global.GetRepoRootDir()
+	root := f.root
 	dest := filepath.Join(root, "demo")
 	f.commit("name: original")
 	f.success("add", "demo", f.url)
@@ -314,14 +352,14 @@ func TestRepoRejectsLowercaseChartFilename(t *testing.T) {
 	_, err := f.run("add", "demo", f.url)
 	require.ErrorIs(t, err, repo.ErrNotChart)
 	require.ErrorContains(t, err, "Chart.yaml")
-	require.NoDirExists(t, filepath.Join(f.global.GetRepoRootDir(), "demo"))
+	require.NoDirExists(t, filepath.Join(f.root, "demo"))
 }
 
 func TestRepoRollback(t *testing.T) {
 	f := newRepoFixture(t, "master")
 	f.commit("")
 	_, err := f.run("add", "bad", f.url)
-	require.ErrorIs(t, err, repo.ErrNoVersion)
+	require.ErrorIs(t, err, repo.ErrNotChart)
 	f.git("tag", "v1")
 	f.commit("name: valid")
 	_, err = f.run("add", "bad", f.url)
@@ -343,7 +381,7 @@ func TestRepoRollback(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "name: valid", f.chart("saved"))
 	require.Equal(t, []string{"NAME", "URL", "VERSION", "saved", f.url, "v2"}, strings.Fields(f.success("list")))
-	entries, err := os.ReadDir(f.global.GetRepoRootDir())
+	entries, err := os.ReadDir(f.root)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 }
@@ -359,7 +397,7 @@ func TestRepoExplicitTagRequiresExactMatch(t *testing.T) {
 	f.git("branch", "refs/tags/v9")
 	require.ErrorContains(t, f.checkout("demo", "V1", ""), `tag "V1" collides with existing local tag "v1"`)
 	require.ErrorContains(t, f.checkout("demo", "v9", ""), `fetch tag "v9": tag not found`)
-	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	local := filepath.Join(f.root, "demo")
 	_, statErr := os.Stat(filepath.Join(local, ".git", "refs", "tags", "V1"))
 	out, err := f.run("update", "demo")
 	if statErr == nil {
@@ -392,7 +430,7 @@ func testRepoCommitFallback(t *testing.T, tipOnly bool) {
 	tip := f.commit("name: tip")
 	f.git("tag", "v1")
 	f.success("add", "demo", f.url)
-	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	local := filepath.Join(f.root, "demo")
 	require.ErrorIs(t, f.checkout("demo", "", middle[:7]), repo.ErrInvalidCommit)
 	require.NoError(t, f.checkout("demo", "", middle))
 	require.Empty(t, f.git("-C", local, "for-each-ref", "refs/teachart/lookup"))
@@ -415,7 +453,7 @@ func TestRepoCommitInOtherBranch(t *testing.T) {
 	f.git("config", "--unset", "uploadpack.allowReachableSHA1InWant")
 	f.commit("name: base")
 	f.success("add", "demo", f.url)
-	local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+	local := filepath.Join(f.root, "demo")
 	refs := f.git("-C", local, "for-each-ref")
 	f.git("checkout", "-b", "feature/demo")
 	id := f.commit("name: historical")
@@ -438,7 +476,7 @@ func TestRepoCommitInTagHistory(t *testing.T) {
 			f.git("checkout", branch)
 			f.git("branch", "-D", "release")
 			f.success("add", "demo", f.url)
-			local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+			local := filepath.Join(f.root, "demo")
 			refs := f.git("-C", local, "for-each-ref")
 			require.ErrorIs(t, f.checkout("demo", "", id[:7]), repo.ErrInvalidCommit)
 			require.NoError(t, f.checkout("demo", "", id))
@@ -456,7 +494,7 @@ func TestRepoCommitMissingTree(t *testing.T) {
 			initial := f.commit("name: initial")
 			f.success("add", "demo", f.url)
 			id := f.commit("name: recovered")
-			local := filepath.Join(f.global.GetRepoRootDir(), "demo")
+			local := filepath.Join(f.root, "demo")
 			object := filepath.Join(".git", "objects", id[:2], id[2:])
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(local, object)), 0755))
 			data, err := os.ReadFile(filepath.Join(f.dir, object))

@@ -62,7 +62,7 @@ func (s DependencySource) Fetch(ctx context.Context, cache, remote, version stri
 	if version == "" {
 		version = "latest"
 	}
-	if err := client.Checkout(ctx, s.authFor(remote), CheckOutOptions{Version: version, RemoteTagOnly: true}); err != nil {
+	if err := client.Checkout(ctx, s.authFor(remote), CheckOutOptions{Version: version, QueryRemote: true}); err != nil {
 		// go-git appends the server's response body to these errors.
 		for _, cause := range []error{transport.ErrAuthenticationRequired, transport.ErrAuthorizationFailed, transport.ErrRepositoryNotFound} {
 			if errors.Is(err, cause) {
@@ -70,7 +70,7 @@ func (s DependencySource) Fetch(ctx context.Context, cache, remote, version stri
 				break
 			}
 		}
-		return "", fmt.Errorf("checkout Git tag %q: %w", version, err)
+		return "", fmt.Errorf("checkout Git version %q: %w", version, err)
 	}
 	return dir, nil
 }

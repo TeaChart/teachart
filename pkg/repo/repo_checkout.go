@@ -16,10 +16,11 @@ import (
 )
 
 type CheckOutOptions struct {
-	Version       string
-	Commit        string
-	Debug         bool
-	RemoteTagOnly bool
+	Version string
+	Commit  string
+	Debug   bool
+	// QueryRemote resolves the version on the remote even when it is available locally.
+	QueryRemote bool
 }
 
 func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) error {
@@ -47,8 +48,8 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 			return err
 		}
 		hash = ref.Hash()
-		if name == c.remoteMain() {
-			branch = plumbing.NewBranchReferenceName("main")
+		if short, ok := strings.CutPrefix(name.String(), c.remoteRef("").String()); ok {
+			branch = plumbing.NewBranchReferenceName(short)
 		} else {
 			commit, err := c.tagCommit(hash)
 			if err != nil {
@@ -87,26 +88,13 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
 		return err
 	}
-	var branch *plumbing.Reference
-	restoreRefs := func() {
-		if branch != nil {
-			_ = store.SetReference(branch)
-		} else if target != "" {
-			_ = store.RemoveReference(target)
-		}
-		_ = store.SetReference(head)
-	}
+	undoBranch := func() {}
 	checkout := &git.CheckoutOptions{Branch: target, Force: true}
 	if target == "" {
 		checkout.Hash = hash
 	} else {
-		branch, err = store.Reference(target)
-		if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
-			return err
-		}
-		if err := store.SetReference(plumbing.NewHashReference(target, hash)); err != nil {
-			// A failed ref write may already have truncated the previous ref.
-			restoreRefs()
+		undoBranch, err = c.replaceRef(plumbing.NewHashReference(target, hash))
+		if err != nil {
 			return err
 		}
 	}
@@ -114,7 +102,8 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 		if previous != nil {
 			_ = worktree.Checkout(&git.CheckoutOptions{Hash: previous.Hash(), Force: true})
 		}
-		restoreRefs()
+		undoBranch()
+		_ = store.SetReference(head)
 		return err
 	}
 	return nil
@@ -122,8 +111,8 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 
 func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) (plumbing.ReferenceName, error) {
 	if opts.Version == "" || opts.Version == "latest" {
-		if opts.RemoteTagOnly {
-			return c.remoteLatestTag(ctx, auth)
+		if opts.QueryRemote {
+			return c.remoteDefaultVersion(ctx, auth)
 		}
 		ref, err := c.defaultVersion()
 		if errors.Is(err, plumbing.ErrReferenceNotFound) {
@@ -155,7 +144,7 @@ func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, 
 		}
 		return nil
 	})
-	if err != nil || (found && !opts.RemoteTagOnly) {
+	if err != nil || (found && !opts.QueryRemote) {
 		return ref, err
 	}
 	if collision != "" {
@@ -172,9 +161,12 @@ func (c *Client) defaultVersion() (plumbing.ReferenceName, error) {
 	if !errors.Is(err, git.ErrTagNotFound) {
 		return plumbing.NewTagReferenceName(tag), err
 	}
-	main := c.remoteMain()
-	_, err = c.gitRepo.Reference(main, true)
-	return main, err
+	branch, err := c.recordedBranch()
+	if err != nil {
+		return "", err
+	}
+	_, err = c.gitRepo.Reference(branch, true)
+	return branch, err
 }
 
 var commitPattern = regexp.MustCompile(`^[a-fA-F0-9]{1,40}$`)

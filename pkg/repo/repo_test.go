@@ -147,7 +147,7 @@ func TestRepoCheckoutRollback(t *testing.T) {
 					require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(plumbing.Master, old)))
 				}
 			}
-			require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(c.remoteMain(), next)))
+			require.NoError(t, c.gitRepo.Storer.SetReference(plumbing.NewHashReference(c.remoteRef("main"), next)))
 			before, err := c.gitRepo.Reference(plumbing.HEAD, false)
 			require.NoError(t, err)
 			failure := errors.New("index write failed")

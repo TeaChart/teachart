@@ -76,7 +76,7 @@ make build
 
 #### 添加和更新 Git 仓库
 
-TeaChart 使用 `go-git` 管理 Git 仓库，仓库保存在可执行文件所在目录下的 `repos` 中。`REPO_NAME` 必须是有效的目录名。使用 `--force`（`-f`）可覆盖已有仓库。
+TeaChart 使用 `go-git` 管理 Git 仓库。`REPO_NAME` 必须是有效的目录名。使用 `--force`（`-f`）可覆盖[新位置](#仓库的存放位置)中的已有仓库。
 
 ``` bash
 teachart repo add REPO_NAME https://github.com/xxx/xxx
@@ -84,7 +84,7 @@ teachart repo add REPO_NAME https://github.com/xxx/xxx -f
 ```
 
 对于私有仓库，`repo add` 和 `repo update` 支持用 `--username`（`-u`）和 `--password` 进行 HTTPS 认证。使用 SSH 时，用 `--private-key` 指定私钥文件，必要时用 `--password` 传入私钥口令。
-`repo update` 拉取指定仓库的 `main` 分支和所有标签。省略仓库名则更新全部仓库。
+`repo update` 拉取指定仓库的默认分支和所有标签。省略仓库名则更新全部仓库。
 
 ``` bash
 teachart repo add demo https://example.org/team/demo.git --username USER --password TOKEN
@@ -93,6 +93,29 @@ teachart repo add web git@example.org:team/web.git --private-key ~/.ssh/id_ed255
 teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
 teachart repo update
 ```
+
+未指定 `--version` 或 `--commit` 时，TeaChart 使用最新标签，没有标签则使用远端声明的默认分支。如果远端没有声明可用的默认分支，则在 `main` 存在时使用 `main`。
+远端更换默认分支后，`repo update` 也会随之切换。旧版 TeaChart 添加的仓库在下次执行 `repo update` 之前，以 `main` 作为默认分支。
+
+#### 仓库的存放位置
+
+仓库和 [Git 依赖](#teachart-依赖)的缓存都保存在当前用户的目录中，没有用于更改位置的选项。
+
+| 系统 | 仓库 | Git 依赖缓存 |
+| --- | --- | --- |
+| Linux | `$XDG_DATA_HOME/teachart/repos`，默认为 `~/.local/share/teachart/repos` | `$XDG_CACHE_HOME/teachart/deps`，默认为 `~/.cache/teachart/deps` |
+| macOS | `~/Library/Application Support/teachart/repos` | `~/Library/Caches/teachart/deps` |
+| Windows | `%LOCALAPPDATA%\teachart\repos` | `%LOCALAPPDATA%\teachart\deps` |
+
+在 Linux 上，如果这些 XDG 变量的值是相对路径，则会被忽略。用 `sudo` 添加的仓库属于 root，普通用户看不到。
+
+旧版本将仓库保存在可执行文件所在目录下的 `repos` 中。这些仓库可在原位置继续使用，不会被移动。同名仓库按以下规则处理。
+
+- 如果旧位置已有同名仓库，不加 `--force` 时 `repo add` 会失败。加上 `--force` 则将仓库添加到新位置并保留旧仓库，之后 TeaChart 使用新仓库。
+- 如果新旧位置都有同名仓库，`repo list` 和 `repo update` 只列出和更新新仓库，并在标准错误中显示警告，给出未使用的旧仓库的路径。
+- `repo remove` 移除当前使用的仓库。新仓库移除后，旧仓库会重新生效，`repo remove` 会显示提示。
+
+如果对旧位置没有写权限，请运行 `teachart repo add NAME URL --force`，将仓库添加到自己的目录。
 
 #### 查看和安装 chart
 
@@ -236,7 +259,7 @@ teachart rollback 2 --wait
 | `teachart repo add NAME URL` | 添加 chart 仓库 |
 | `teachart repo list` | 列出所有 chart 仓库 |
 | `teachart repo remove NAME` | 移除 chart 仓库 |
-| `teachart repo update [NAME...]` | 拉取指定或全部仓库的 main 分支和所有标签 |
+| `teachart repo update [NAME...]` | 拉取指定或全部仓库的默认分支和所有标签 |
 | `teachart show` | 查看 chart 默认值和元数据 |
 | `teachart show chart REPO_NAME` | 输出 Chart.yaml |
 | `teachart show values REPO_NAME` | 输出默认的 values.yaml |
@@ -657,7 +680,7 @@ dependencies:
 ```
 
 `file://` 路径相对于声明依赖的 chart 目录。Helm 仓库（`http://`、`https://`）和 `oci://` 使用语义化版本约束。
-使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，省略或填写 `latest` 则使用最新标签。Git 依赖忽略 `Chart.lock`。
+使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，标签不存在则报错。省略或填写 `latest` 则使用最新标签，没有标签时使用默认分支的最新提交。Git 依赖忽略 `Chart.lock`。
 
 在本例中，将 `cache.enabled` 设为 `false` 即可在渲染父 chart 时排除缓存服务。
 
