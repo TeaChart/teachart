@@ -366,9 +366,12 @@ teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
 teachart install REPO_NAME
 ```
 
-- 如果参数指向本地已有的路径，TeaChart 始终优先使用该路径。
+- 在命令中指定 chart 时（`install`、`template`、`convert`、`lint`、`show`），
+  如果参数指向本地已有的路径，TeaChart 始终优先使用该路径。
   要使用同名 Git 仓库，请直接写仓库名，省略 `./`，
   并确保当前目录下没有同名目录。
+- `upgrade` 和 `diff` 使用安装时记录的来源，
+  不受同名文件或目录（例如 chart 创建的数据目录）影响。
 - `--repo` 和 `oci://` 地址不能同时使用。
 - Helm 仓库和 OCI 注册表都可使用 `--username` 和 `--password`。
   对于 OCI，也会使用 `helm registry login` 或 `docker login` 保存的凭据。
