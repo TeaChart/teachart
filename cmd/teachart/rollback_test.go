@@ -712,12 +712,44 @@ func TestRollbackServices(t *testing.T) {
 		assert.Equal(t, owners, p.record().VolumeOwners)
 
 		_, stderr := p.mustRun(newRollbackCmd)
-		assert.Contains(t, stderr, "remapped recorded service selection from db to db-0, db-1")
+		assert.Equal(t, 1, strings.Count(stderr, "remapped recorded service selection from db to db-0, db-1"))
 		assert.Equal(t, []string{"db-0", "db-1"}, p.client.selected)
 		r := p.record()
 		assert.Equal(t, []string{"db"}, r.Services)
 		assert.Equal(t, p.entry(2).Release.ServiceIdentities, r.ServiceIdentities)
 		assert.Contains(t, p.entry(4).ServiceNames, "cache-1-server")
+
+		p.client.upErr = errUp
+		_, stderr, err := p.run(newUpgradeCmd, "db-0")
+		require.ErrorIs(t, err, errUp)
+		assert.ErrorContains(t, err, "run `teachart rollback` to return to revision 4")
+		assert.NotContains(t, stderr, "remapped")
+	})
+
+	t.Run("missing service", func(t *testing.T) {
+		p := newTestProject(t)
+		p.mustRun(newInstallCmd, "--dir", "testdata/upgrade-replicas", "db")
+		p.mustRun(newUpgradeCmd, "--set", "database=other", "web-api")
+		require.Equal(t, []string{"db"}, p.record().Services)
+
+		err := p.failUp(newUpgradeCmd, "web-api")
+		assert.ErrorContains(t, err, "no such service: db, run `teachart history`")
+		assert.ErrorContains(t, err, "`teachart rollback REVISION`")
+		assert.NotContains(t, err.Error(), "run `teachart rollback`")
+		out, _ := p.root("status")
+		assert.Contains(t, out, "Latest operation: revision 3 failed\n")
+		err = p.requireUnchanged(newRollbackCmd)
+		assert.ErrorContains(t, err, "cannot roll back: revision 2 lacks a service of the recorded selection: no such service: db")
+
+		first := p.entry(1)
+		require.NoError(t, os.Remove(p.entryPath(1)))
+		err = p.failUp(newUpgradeCmd, "web-api")
+		assert.ErrorContains(t, err, "run `teachart upgrade SERVICE...` with services of the recorded revision 2")
+		assert.NotContains(t, err.Error(), "teachart rollback")
+
+		require.NoError(t, release.WriteHistory(p.path(), first))
+		p.mustRun(newRollbackCmd, "1")
+		assert.Equal(t, []string{"db"}, p.client.selected)
 	})
 }
 
@@ -888,8 +920,8 @@ func TestRollbackProjectMismatch(t *testing.T) {
 			p.global.ProjectName = "other"
 			assert.ErrorContains(t, p.requireUnchanged(newRollbackCmd), "pass -p demo")
 			err := p.failUp(newUpgradeCmd, "--set", "message=v3")
-			assert.ErrorContains(t, err, "\ncannot roll back: revision 2 belongs to project \"demo\"")
-			assert.ErrorContains(t, err, "run `teachart upgrade` to redeploy the recorded revision 2")
+			assert.ErrorContains(t, err, "\ncannot roll back: wrong project name: revision 2 belongs to project \"demo\", not \"other\", pass -p demo to roll back")
+			assert.NotContains(t, err.Error(), "teachart upgrade")
 			assert.NotContains(t, err.Error(), "teachart rollback")
 			out, _ := p.root("status")
 			assert.Contains(t, out, "Latest operation: revision 3 failed\n")
@@ -927,6 +959,30 @@ func TestRollbackProjectMismatch(t *testing.T) {
 			assert.Equal(t, p.path(), p.entry(5).TempDir)
 		})
 	}
+
+	t.Run("renamed directory without a project name", func(t *testing.T) {
+		p := newTestProject(t)
+		parent := p.global.ProjectDir
+		p.global.ProjectName = ""
+		p.global.ProjectDir = filepath.Join(parent, "first")
+		p.installed(teaTestChart(t), "v1")
+		p.upgrade("v2")
+		renamed := filepath.Join(parent, "second")
+		require.NoError(t, os.Rename(p.global.ProjectDir, renamed))
+		p.global.ProjectDir = renamed
+
+		err := p.requireUnchanged(newRollbackCmd)
+		assert.ErrorContains(t, err, "old absolute path")
+		assert.NotContains(t, err.Error(), "pass -p")
+		err = p.failUp(newUpgradeCmd, "--set", "message=v3")
+		assert.ErrorContains(t, err, "old absolute path, run `teachart -p first upgrade` to redeploy the recorded revision 2")
+		assert.NotContains(t, err.Error(), "pass -p")
+		assert.NotContains(t, err.Error(), "teachart rollback")
+
+		require.NoError(t, os.RemoveAll(release.HistoryPath(p.path())))
+		err = p.failUp(newUpgradeCmd, "--set", "message=v3")
+		assert.ErrorContains(t, err, "there is no revision to roll back to, run `teachart -p first upgrade`")
+	})
 
 	t.Run("another revision qualifies", func(t *testing.T) {
 		p := newTestProject(t)

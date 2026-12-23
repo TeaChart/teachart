@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/yp05327/teachart/pkg/release"
 )
+
+var errNoSuchService = errors.New("no such service")
 
 func selectedIdentities(names []string, previous *release.Release, current map[string]release.ServiceIdentity) map[string]release.ServiceIdentity {
 	if len(names) == 0 {
@@ -34,10 +37,9 @@ func sameService(old, current release.ServiceIdentity) bool {
 		(old.Ordinal == nil || current.Ordinal == nil || *old.Ordinal == *current.Ordinal)
 }
 
-func reconcileServices(w io.Writer, r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
-	recorded := r.Services
+func matchServices(r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
 	var selected []string
-	for _, name := range recorded {
+	for _, name := range r.Services {
 		before := len(selected)
 		if old, known := r.ServiceIdentities[name]; known {
 			for _, candidate := range names {
@@ -49,12 +51,19 @@ func reconcileServices(w io.Writer, r *release.Release, names []string, identiti
 			selected = append(selected, name)
 		}
 		if len(selected) == before {
-			return nil, fmt.Errorf("no such service: %s", name)
+			return nil, fmt.Errorf("%w: %s", errNoSuchService, name)
 		}
 	}
-	selected = uniqueServices(selected)
-	if !slices.Equal(recorded, selected) {
-		_, _ = fmt.Fprintf(w, "NOTICE: remapped recorded service selection from %s to %s\n", strings.Join(recorded, ", "), strings.Join(selected, ", "))
+	return uniqueServices(selected), nil
+}
+
+func reconcileServices(w io.Writer, r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
+	selected, err := matchServices(r, names, identities)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(r.Services, selected) {
+		_, _ = fmt.Fprintf(w, "NOTICE: remapped recorded service selection from %s to %s\n", strings.Join(r.Services, ", "), strings.Join(selected, ", "))
 	}
 	return selected, nil
 }

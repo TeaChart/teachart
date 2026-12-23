@@ -19,6 +19,8 @@ import (
 	"github.com/yp05327/teachart/pkg/release"
 )
 
+var errWrongProject = errors.New("wrong project name")
+
 func NewRollbackCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
 	return newRollbackCmd(ctx, newInstallOptions(globalOptions))
 }
@@ -126,13 +128,19 @@ func rollbackTarget(history *release.History, current *release.Release, revision
 	return target, err
 }
 
+// checkRollback checks the project name last, so that errWrongProject means that -p is all it takes.
 func checkRollback(projectName, tempDir string, target *release.HistoryEntry) error {
 	r := &target.Release
-	if projectName != r.Project {
-		return fmt.Errorf("revision %d belongs to project %q, not %q: pass -p %s to roll back", r.Revision, r.Project, projectName, r.Project)
-	}
 	if !isHelmRelease(r) && !sameDir(tempDir, target.TempDir) {
 		return fmt.Errorf("revision %d was deployed in %s, not %s, and its generated files may contain the old absolute path", r.Revision, target.TempDir, tempDir)
+	}
+	if isHelmRelease(r) {
+		if _, err := matchServices(r, target.ServiceNames, target.ServiceIdentities); err != nil {
+			return fmt.Errorf("revision %d lacks a service of the recorded selection: %w", r.Revision, err)
+		}
+	}
+	if projectName != r.Project {
+		return fmt.Errorf("%w: revision %d belongs to project %q, not %q, pass -p %s to roll back", errWrongProject, r.Revision, r.Project, projectName, r.Project)
 	}
 	return nil
 }

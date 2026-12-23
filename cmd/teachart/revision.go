@@ -139,18 +139,27 @@ func withRollbackHint(err error, projectName, tempDir string, current *release.R
 	if reason == nil {
 		reason = checkRollback(projectName, tempDir, target)
 	}
+	upgrade := "teachart upgrade"
+	if projectName != current.Project {
+		upgrade = fmt.Sprintf("teachart -p %s upgrade", current.Project)
+	}
 	switch {
 	case reason == nil:
 		return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)
 	case errors.Is(reason, release.ErrNoRollbackTarget):
-		return fmt.Errorf("%w\nthere is no revision to roll back to, run `teachart upgrade` to redeploy the recorded revision %d", err, current.Revision)
+		return fmt.Errorf("%w\nthere is no revision to roll back to, run `%s` to redeploy the recorded revision %d", err, upgrade, current.Revision)
 	case history != nil && slices.ContainsFunc(history.Entries, func(e *release.HistoryEntry) bool {
 		_, targetErr := history.Target(e.Release.Revision, current)
 		return targetErr == nil && checkRollback(projectName, tempDir, e) == nil
 	}):
 		return fmt.Errorf("%w\ncannot select a revision to roll back to: %v, run `teachart history` to list the revisions and `teachart rollback REVISION` to return to one", err, reason)
+	case errors.Is(reason, errWrongProject):
+		return fmt.Errorf("%w\ncannot roll back: %v", err, reason)
+	case errors.Is(reason, errNoSuchService):
+		// Without names, upgrade would look for the same missing service.
+		return fmt.Errorf("%w\ncannot roll back: %v, run `%s SERVICE...` with services of the recorded revision %d to redeploy them", err, reason, upgrade, current.Revision)
 	default:
-		return fmt.Errorf("%w\ncannot roll back: %v, run `teachart upgrade` to redeploy the recorded revision %d", err, reason, current.Revision)
+		return fmt.Errorf("%w\ncannot roll back: %v, run `%s` to redeploy the recorded revision %d", err, reason, upgrade, current.Revision)
 	}
 }
 
