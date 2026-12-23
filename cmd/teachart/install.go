@@ -125,6 +125,9 @@ func newInstallCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 		Use:   "install REPO_NAME [SERVICE...]",
 		Short: "Install a chart",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.helm.checkIngress(cmd.Flags()); err != nil {
+				return err
+			}
 			chartArgs, services := splitInstallArgs(opts.Dir, args)
 			opts.services = services
 			return deploy(ctx, cmd, opts, chartArgs, nil)
@@ -238,6 +241,8 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 
 	if previous != nil {
 		noticeMissingHistory(cmd.ErrOrStderr(), history, previous)
+	} else if opts.services, err = withoutIngressService(opts.services, project.ingressService); err != nil {
+		return err
 	}
 	entry := &release.HistoryEntry{
 		Operation:         operation,
@@ -247,6 +252,7 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 		Files:             project.files,
 		ServiceNames:      project.serviceNames,
 		ServiceIdentities: project.serviceIdentities,
+		IngressService:    project.ingressService,
 	}
 	if _, err := startRevision(ctx, cmd, opts, history, current, entry); err != nil {
 		return err
@@ -357,6 +363,7 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 			KubeVersion: opts.helm.kubeVersion,
 			PublishAll:  opts.helm.publishAll,
 			Strict:      opts.helm.strict,
+			Ingress:     opts.helm.ingress,
 		},
 		Services: opts.services,
 		Values:   userValues,
@@ -364,6 +371,12 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 	if previous != nil {
 		r.InstalledAt = previous.InstalledAt
 		r.Services = previous.Services
+		r.Helm.IngressHTTPPort = previous.Helm.IngressHTTPPort
+		r.Helm.IngressHTTPSPort = previous.Helm.IngressHTTPSPort
+	}
+	if opts.helm.ingress {
+		r.Helm.IngressHTTPPort = opts.helm.ingressHTTPPort
+		r.Helm.IngressHTTPSPort = opts.helm.ingressHTTPSPort
 	}
 	if chart.DetectedType == string(helmchart.TypeHelm) {
 		r.VolumeOwners = opts.volumeOwners
@@ -380,6 +393,7 @@ type renderedProject struct {
 	composeFiles      []string
 	serviceNames      []string
 	serviceIdentities map[string]release.ServiceIdentity
+	ingressService    string
 	secretEnv         map[string][]string
 	notes             string
 }
@@ -457,6 +471,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions)
 		composeFiles:      []string{convert.ComposeFileName},
 		serviceNames:      names,
 		serviceIdentities: identities,
+		ingressService:    result.IngressService,
 		secretEnv:         result.SecretEnv,
 		notes:             rendered.Notes,
 	}, nil

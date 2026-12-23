@@ -112,6 +112,18 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 	if !flags.Changed("strict") {
 		opts.helm.strict = r.Helm.Strict
 	}
+	if !flags.Changed("ingress") {
+		opts.helm.ingress = r.Helm.Ingress
+	}
+	if !flags.Changed("ingress-http-port") && r.Helm.IngressHTTPPort != 0 {
+		opts.helm.ingressHTTPPort = r.Helm.IngressHTTPPort
+	}
+	if !flags.Changed("ingress-https-port") && r.Helm.IngressHTTPSPort != 0 {
+		opts.helm.ingressHTTPSPort = r.Helm.IngressHTTPSPort
+	}
+	if err := opts.helm.checkIngress(flags); err != nil {
+		return err
+	}
 	opts.services = r.Services
 	if r.Chart.DetectedType == string(helmchart.TypeHelm) {
 		opts.helm.previousVolumeOwners = r.VolumeOwners

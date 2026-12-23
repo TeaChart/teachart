@@ -77,6 +77,9 @@ type HistoryEntry struct {
 	// selected services in Release.
 	ServiceNames      []string                   `json:"serviceNames,omitempty"`
 	ServiceIdentities map[string]ServiceIdentity `json:"serviceIdentities,omitempty"`
+	// IngressService is the generated proxy, which is deployed with every selection but never part of
+	// Release.Services.
+	IngressService string `json:"ingressService,omitempty"`
 }
 
 func HistoryPath(tempDir string) string {

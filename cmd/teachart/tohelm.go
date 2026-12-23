@@ -137,7 +137,7 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 			return fmt.Errorf("%s is not a Compose file: missing services", input)
 		}
 	}
-	for _, flag := range []string{"publish-all", "kube-version"} {
+	for _, flag := range []string{"publish-all", "kube-version", "ingress", "ingress-http-port", "ingress-https-port"} {
 		if cmd.Flags().Changed(flag) {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: --%s has no effect for Compose to Helm conversion\n", flag)
 		}

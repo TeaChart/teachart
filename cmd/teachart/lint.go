@@ -51,6 +51,9 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		Short: "Lint charts.",
 		Long:  "Lint charts. If neither PATHS nor --dir is given, lint the current directory.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.helm.checkIngress(cmd.Flags()); err != nil {
+				return err
+			}
 			opts.chartDirs = args
 			if opts.Dir != "" {
 				opts.chartDirs = append(opts.chartDirs, opts.Dir)
