@@ -540,7 +540,7 @@ Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据�
        case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
        if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
      done
-     mv ".teachart-moving/${DIR%%/*}" .
+     mv ".teachart-moving/$(ls -A .teachart-moving)" .
      rmdir .teachart-moving
      ls -la . "$DIR"'
    ```

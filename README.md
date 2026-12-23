@@ -545,7 +545,7 @@ To move the data into the sub-directory, follow these steps. The example uses pr
        case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
        if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
      done
-     mv ".teachart-moving/${DIR%%/*}" .
+     mv ".teachart-moving/$(ls -A .teachart-moving)" .
      rmdir .teachart-moving
      ls -la . "$DIR"'
    ```
