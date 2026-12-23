@@ -268,9 +268,10 @@ func TestProbeIsolation(t *testing.T) {
 	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
 		ctr.Env = append(ctr.Env, corev1.EnvVar{Name: name, Value: proxy})
 	}
-	// The musl loader fails if it picks up these glibc libraries. The static server ignores them.
+	// The musl loader fails if it picks up these glibc libraries, but silently ignores missing ones,
+	// which allows listing the paths of both architectures. The static server ignores them all.
 	ctr.Env = append(ctr.Env,
-		corev1.EnvVar{Name: "LD_PRELOAD", Value: "libm.so.6"},
+		corev1.EnvVar{Name: "LD_PRELOAD", Value: "/lib/x86_64-linux-gnu/libm.so.6:/lib/aarch64-linux-gnu/libm.so.6"},
 		corev1.EnvVar{Name: "LD_LIBRARY_PATH", Value: "/lib/x86_64-linux-gnu:/lib/aarch64-linux-gnu"})
 	ctr.SecurityContext = &corev1.SecurityContext{
 		ReadOnlyRootFilesystem: new(true),
