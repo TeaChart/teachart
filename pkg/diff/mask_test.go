@@ -61,6 +61,8 @@ func TestMaskYAML(t *testing.T) {
 		{"Unicode", "ä: \"ö\\u00fc\"\npassword: ü1\n", "ä: \"ö\\u00fc\"\npassword: '***'\n"},
 		{"image", "image: org/token-service:1.2\n", "image: org/token-service:1.2\n"},
 		{"empty", "password: \"\"\ntoken:\n", "password: \"\"\ntoken:\n"},
+		{"registry", "auths: {host: {auth: eDp5}}\n", "auths: {host: {auth: '***'}}\n"},
+		{"SQL", "a: ALTER USER x WITH PASSWORD 'x1';\n", "a: ALTER USER x WITH PASSWORD '***';\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,6 +133,20 @@ func TestMaskText(t *testing.T) {
 		{"private key", "a\n" + testKey + "\nb\n", "a\n***\nb\n"},
 		{"URLs", "a=http://h:80/x,amqp://u:x1@h\n", "a=http://h:80/x,amqp://u:***@h\n"},
 		{"XML", "<dbPassword>x1</dbPassword>\n", "<dbPassword>***</dbPassword>\n"},
+		{"XML attributes", "<add key=\"DbPassword\" value=\"x1\"/>\n", "<add key=\"DbPassword\" value=\"***\"/>\n"},
+		{"PHP index", "$cfg['db']['password'] = 'x1';\n", "$cfg['db']['password'] = '***';\n"},
+		{"Python index", "config[\"SECRET_KEY\"]=\"x1\"\n", "config[\"SECRET_KEY\"]=\"***\"\n"},
+		{"PHP constant", "define('DB_PASSWORD', 'x1');\ndefine('DB_HOST', 'db');\n", "define('DB_PASSWORD', '***');\ndefine('DB_HOST', 'db');\n"},
+		{"nginx header", "proxy_set_header Authorization \"Bearer x1\";\n", "proxy_set_header Authorization \"***\";\n"},
+		{"nginx unquoted header", "proxy_set_header X-Auth-Token x1;\n", "proxy_set_header X-Auth-Token ***;\n"},
+		{"plain header", "Authorization: Bearer x1\n", "Authorization: ***\n"},
+		{"SQL password", "ALTER USER x WITH PASSWORD 'x1';\n", "ALTER USER x WITH PASSWORD '***';\n"},
+		{"SQL identified", "CREATE USER 'x'@'%' IDENTIFIED WITH p BY 'x1';\n", "CREATE USER 'x'@'%' IDENTIFIED WITH p BY '***';\n"},
+		{"closing quote", "echo \"Enter password \" && read \"x\"\n", "echo \"Enter password \" && read \"x\"\n"},
+		{"URL token", "a=https://x1@host/x\nb=https://x2:x-oauth-basic@host\n", "a=https://***@host/x\nb=https://***:***@host\n"},
+		{"URL login", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n"},
+		{"netrc", "machine h login u password x1\nmachine h password x2 login u\n", "machine h login u password ***\nmachine h password *** login u\n"},
+		{"registry", "{\"auths\": {\"host\": {\"auth\": \"eDp5\"}}}\n", "{\"auths\": {\"host\": {\"auth\": \"***\"}}}\n"},
 		{"no secret", "proxy_pass http://a:80;\n# keys\n", "proxy_pass http://a:80;\n# keys\n"},
 	}
 	for _, tt := range tests {

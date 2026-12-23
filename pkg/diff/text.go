@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// span is a byte range that belongs to the configuration item named item.
 type span struct {
 	start, end int
 	item       string
@@ -50,12 +49,18 @@ func trimSpan(text string, s span) span {
 var (
 	urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://(?:\$\{[^}\s]*\}|[^\s/"'<>:])*:([^\s"'<>]*)@`)
 	urlPort     = regexp.MustCompile(`^[0-9]+/`)
+	urlUser     = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*)://((?:\$\{[^}\s]*\}|[^\s/"'<>:@?#])+)(?::(?:x-oauth-basic)?)?@`)
+	loginScheme = regexp.MustCompile(`(?i)ssh|sftp|^git$`)
 	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`)
-	assignKey   = regexp.MustCompile(`(\\?["'])?(\w[\w.\-\[\]]*)(\\?["'])?[ \t]*(=>|:=|=|:)`)
+	assignKey   = regexp.MustCompile(`(\\?["'])?(\w[\w.\-\[\]]*)(\\?["'])?\]?[ \t]*(=>|:=|=|:)`)
+	quotedArg   = regexp.MustCompile(`(\w[\w.\-]*)(?:\\?["'])?\]?(?:[ \t]*,\s*|[ \t]+)(\\?["'\x60])`)
+	identified  = regexp.MustCompile(`(?i)\bidentified\b[^'"\n;]*?\bby[ \t]+`)
+	loginWord   = regexp.MustCompile(`(?i)\b(?:machine|login|account|default)[ \t]`)
+	loginSecret = regexp.MustCompile(`(?i)\bpassword[ \t]+`)
 	nameValue   = regexp.MustCompile(`(?i)\b(?:name|key)\\?["']?[ \t]*[:=][ \t]*\\?["']?([\w.\-]+)\\?["']?[ \t]*,?[\s#]*\\?["']?(value)\\?["']?[ \t]*([:=])`)
 	flagName    = regexp.MustCompile(`--?[A-Za-z][\w.\-]*`)
 	fallback    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):?[-+=]`)
-	directive   = regexp.MustCompile(`(?m)^[ \t#;]*([A-Za-z_][\w.\-]*)[ \t]+([^\s=:].*)$`)
+	directive   = regexp.MustCompile(`(?m)^[ \t#;]*(?:(?i:\w+_header|\w+_param|set|setenv|env|(?:request)?header[ \t]+set)[ \t]+)?\$?([A-Za-z_][\w.\-]*)[ \t]+([^\s=:].*)$`)
 	xmlElement  = regexp.MustCompile(`<([A-Za-z][\w.:\-]*)(?:\s[^<>]*)?>([^<]+)</`)
 	section     = regexp.MustCompile(`(?m)^[ \t]*\[+([^\[\]\n=$]+)\]+[ \t]*(?:[#;].*)?\r?$`)
 	linePrefix  = regexp.MustCompile(`(?i)^[\s#;/*$!{,]*(?:- +)*(?:(?:export|set|setenv|env|arg|declare|local|readonly|const|var|let)\s+)*$`)
@@ -70,18 +75,20 @@ type textScan struct {
 	spans    []span
 }
 
-// findSecrets locates the secrets in free text, such as a script, a comment or a configuration file.
 func findSecrets(text string, file bool) []span {
 	s := &textScan{text: text, file: file}
 	for _, m := range section.FindAllStringSubmatchIndex(text, -1) {
 		s.sections = append(s.sections, span{start: m[0], end: m[1], item: text[m[2]:m[3]]})
 	}
 	s.findURLs()
+	s.findURLUsers()
 	for _, m := range privateKey.FindAllStringIndex(text, -1) {
 		s.spans = append(s.spans, span{m[0], m[1], "private key"})
 	}
 	s.findAssignments()
 	s.findNameValues()
+	s.findQuotedArguments()
+	s.findLogins()
 	s.findFlags()
 	s.findFallbacks()
 	if file || strings.Contains(text, "\n") {
@@ -119,6 +126,15 @@ func (s *textScan) findURLs() {
 	}
 }
 
+// findURLUsers handles tokens used as the user name. Login names of SSH and Git are not secret.
+func (s *textScan) findURLUsers() {
+	for _, m := range urlUser.FindAllStringSubmatchIndex(s.text, -1) {
+		if user := s.text[m[4]:m[5]]; user != "git" && !loginScheme.MatchString(s.text[m[2]:m[3]]) {
+			s.add(m[4], m[5], "url user")
+		}
+	}
+}
+
 func (s *textScan) sectionAt(pos int) string {
 	name := ""
 	for _, candidate := range s.sections {
@@ -151,7 +167,8 @@ func (s *textScan) findAssignments() {
 		prefix := s.text[lineStart(s.text, start):start]
 		first := linePrefix.MatchString(prefix)
 		group := s.sectionAt(start)
-		if !sensitiveName(name) && (!first || !sensitiveName(group)) {
+		// Docker configurations keep encoded credentials in "auth".
+		if !sensitiveName(name) && (!first || !sensitiveName(group)) && (!quoted || name != "auth") {
 			continue
 		}
 		colon := separator == ":"
@@ -189,6 +206,42 @@ func (s *textScan) findNameValues() {
 	}
 }
 
+// findQuotedArguments handles define('PASSWORD', 'x'), PASSWORD 'x' and similar.
+func (s *textScan) findQuotedArguments() {
+	for _, m := range quotedArg.FindAllStringSubmatchIndex(s.text, -1) {
+		name, start, end := s.text[m[2]:m[3]], m[4], m[5]
+		if !sensitiveName(name) {
+			continue
+		}
+		closes := openQuote(s.text[lineStart(s.text, start):start]) == s.text[end-1]
+		if closes && (end == len(s.text) || strings.IndexByte(" \t\r\n,;)", s.text[end]) >= 0) {
+			continue
+		}
+		s.addWord(m[2], start, name)
+	}
+}
+
+// findLogins handles SQL accounts and .netrc entries.
+func (s *textScan) findLogins() {
+	for _, m := range identified.FindAllStringIndex(s.text, -1) {
+		s.addWord(m[0], m[1], "identified by")
+	}
+	for _, m := range loginSecret.FindAllStringIndex(s.text, -1) {
+		if start := lineStart(s.text, m[0]); loginWord.MatchString(s.text[start:lineEnd(s.text, m[0])]) {
+			s.addWord(m[0], m[1], "password")
+		}
+	}
+}
+
+// addWord adds the quoted string or shell word at value, which belongs to the name at key.
+func (s *textScan) addWord(key, value int, name string) {
+	if from, to, ok := quotedValue(s.text, value, openQuote(s.text[lineStart(s.text, key):key])); ok {
+		s.add(from, to, name)
+		return
+	}
+	s.add(value, wordEnd(s.text, value, lineEnd(s.text, value)), name)
+}
+
 func (s *textScan) findFlags() {
 	for _, m := range flagName.FindAllStringIndex(s.text, -1) {
 		if m[0] > 0 && strings.IndexByte(" \t\r\n\"'(=", s.text[m[0]-1]) < 0 {
@@ -199,11 +252,7 @@ func (s *textScan) findFlags() {
 		if value == m[1] || !sensitiveName(name) {
 			continue
 		}
-		if from, to, ok := quotedValue(s.text, value, openQuote(s.text[lineStart(s.text, m[0]):m[0]])); ok {
-			s.add(from, to, name)
-			continue
-		}
-		s.add(value, wordEnd(s.text, value, lineEnd(s.text, value)), name)
+		s.addWord(m[0], value, name)
 	}
 }
 
@@ -230,7 +279,6 @@ func lineStart(text string, pos int) int {
 	return strings.LastIndexByte(text[:pos], '\n') + 1
 }
 
-// findFallbacks handles defaults of variables with a sensitive name, such as ${DB_PASSWORD:-x}.
 func (s *textScan) findFallbacks() {
 	for _, m := range fallback.FindAllStringSubmatchIndex(s.text, -1) {
 		name := s.text[m[2]:m[3]]
@@ -427,7 +475,6 @@ func closingBracket(text string, pos int) int {
 	return -1
 }
 
-// wordEnd returns the end of the shell word at pos.
 func wordEnd(text string, pos, end int) int {
 	for i := pos; i < end; i++ {
 		switch c := text[i]; c {

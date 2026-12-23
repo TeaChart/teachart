@@ -64,7 +64,6 @@ func applyEdits(src string, edits []edit) maskedText {
 	return maskedText{b.String(), secrets}
 }
 
-// document is a text file whose secrets are being located.
 type document struct {
 	src  string
 	json bool
@@ -72,6 +71,8 @@ type document struct {
 	// regions are the parts to search as free text: the comments of a YAML file, or a whole other file.
 	regions []span
 	spans   []span
+	// distinctive are the secrets to search for in the whole file.
+	distinctive []string
 }
 
 func isYAML(name string) bool {
@@ -93,6 +94,7 @@ func newDocument(name, src string, compose bool, secretEnv map[string][]string) 
 	for _, region := range d.regions {
 		d.spans = append(d.spans, shift(findSecrets(src[region.start:region.end], true), region.start)...)
 	}
+	d.collectDistinctive()
 	return d, nil
 }
 
@@ -130,7 +132,7 @@ func isDistinctive(value string) bool {
 	return len(value) >= 8 && strings.ContainsFunc(value, func(r rune) bool { return !unicode.IsLetter(r) })
 }
 
-func (d *document) distinctiveValues() []string {
+func (d *document) collectDistinctive() {
 	var values []string
 	for _, s := range d.spans {
 		values = append(values, d.src[s.start:s.end])
@@ -141,7 +143,7 @@ func (d *document) distinctiveValues() []string {
 	for i, value := range values {
 		values[i] = strings.TrimSpace(value)
 	}
-	return slices.DeleteFunc(values, func(value string) bool { return !isDistinctive(value) })
+	d.distinctive = slices.DeleteFunc(values, func(value string) bool { return !isDistinctive(value) })
 }
 
 // isReference reports whether value names a secret elsewhere in the file and must stay readable.
@@ -188,7 +190,7 @@ func (d *document) masked() (maskedText, error) {
 
 // maskBoth masks the two versions of a file. Each is also searched for the secrets of the other one.
 func maskBoth(before, after *document) (maskedText, maskedText, error) {
-	values := slices.Concat(before.distinctiveValues(), after.distinctiveValues())
+	values := slices.Concat(before.distinctive, after.distinctive)
 	slices.Sort(values)
 	for _, value := range slices.Compact(values) {
 		if before.isReference(value) || after.isReference(value) {

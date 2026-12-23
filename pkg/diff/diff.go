@@ -19,7 +19,6 @@ import (
 	"github.com/yp05327/teachart/pkg/release"
 )
 
-// Side is one of the two compared sets of generated files.
 type Side struct {
 	Files []release.File
 	// ComposeFiles are paths from Files.
@@ -75,11 +74,10 @@ type side struct {
 }
 
 type comparison struct {
-	opts          Options
-	before, after *side
-	compose       map[string]bool
-	secrets       map[string]bool
-	// unknownSecrets is set if the secret files cannot be determined.
+	opts           Options
+	before, after  *side
+	compose        map[string]bool
+	secrets        map[string]bool
 	unknownSecrets bool
 }
 
@@ -97,13 +95,16 @@ func newComparison(before, after Side, opts Options) *comparison {
 			c.scanCompose(s, name, values)
 		}
 	}
+	c.maskExpanded(values)
 	for _, s := range []*side{c.before, c.after} {
 		for _, d := range s.documents {
-			d.tree.maskExpanded(values)
+			d.collectDistinctive()
 		}
 	}
 	if before.Helm {
 		c.addHelmSecrets(c.before)
+		// This follows collectDistinctive so that possibly harmless values are only masked in their service.
+		c.maskExpanded(c.hideRemovedVariables())
 	}
 	if after.Helm {
 		c.addHelmSecrets(c.after)
@@ -142,6 +143,51 @@ func (c *comparison) scanCompose(s *side, name string, values map[string][]strin
 	for _, file := range d.tree.secretFiles() {
 		c.addSecretFile(file)
 	}
+}
+
+func (c *comparison) maskExpanded(values map[string][]string) {
+	for _, s := range []*side{c.before, c.after} {
+		for _, d := range s.documents {
+			d.tree.maskExpanded(values)
+		}
+	}
+}
+
+// hideRemovedVariables masks old variables that the new version does not have, because it cannot tell
+// whether they came from a Secret. It returns the values per service that may have copies elsewhere.
+func (c *comparison) hideRemovedVariables() map[string][]string {
+	type key struct{ service, name string }
+	present := map[key]bool{}
+	readable, removed := map[string][]string{}, map[string][]string{}
+	for _, d := range c.after.documents {
+		d.tree.eachVariable(func(service string, v variable, isCopy bool) {
+			if !isCopy {
+				present[key{service, v.name}] = true
+			}
+			if !v.isSecret(c.opts.SecretEnv[service]) {
+				readable[service] = append(readable[service], v.value())
+			}
+		})
+	}
+	for _, d := range c.before.documents {
+		d.tree.eachVariable(func(service string, v variable, _ bool) {
+			switch {
+			case v.isSecret(c.opts.SecretEnv[service]):
+			case present[key{service, v.name}]:
+				readable[service] = append(readable[service], v.value())
+			default:
+				d.tree.hideVariable(v)
+				removed[service] = append(removed[service], v.value())
+			}
+		})
+	}
+	for service, values := range removed {
+		shown := escapeVariants(readable[service])
+		removed[service] = slices.DeleteFunc(values, func(value string) bool {
+			return !mayBeSecret(value) || slices.Contains(shown, value)
+		})
+	}
+	return removed
 }
 
 func (c *comparison) addHelmSecrets(s *side) {
@@ -186,7 +232,6 @@ func (c *comparison) addSecretFile(file string) {
 	}
 }
 
-// followLinks marks the files that secret links point to.
 func (c *comparison) followLinks() {
 	pending := slices.Collect(maps.Keys(c.secrets))
 	for len(pending) > 0 {
@@ -230,7 +275,7 @@ func describe(file release.File) string {
 	return "special file"
 }
 
-// entry describes how a file changed. It is empty if the file did not change.
+// entry is empty if the file did not change.
 func (c *comparison) entry(name string) string {
 	before, existed := c.before.files[name]
 	after, exists := c.after.files[name]
@@ -274,7 +319,7 @@ func formatMode(mode os.FileMode) string {
 	return fmt.Sprintf("%04o", mode.Perm())
 }
 
-// contentDiff compares the content of regular files. A side without one counts as empty.
+// contentDiff treats a side without a regular file as empty.
 func (c *comparison) contentDiff(name, status string, hasBefore, hasAfter bool) string {
 	var oldContent, newContent []byte
 	oldHeader, newHeader := "/dev/null", "/dev/null"

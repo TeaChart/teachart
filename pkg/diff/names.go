@@ -23,7 +23,6 @@ func isSeparator(r rune) bool {
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
-// sensitiveName reports whether a configuration item with this name probably holds a secret.
 func sensitiveName(name string) bool {
 	if name == "PWD" || name == "OLDPWD" || nginxDirective.MatchString(name) {
 		return false
@@ -32,6 +31,11 @@ func sensitiveName(name string) bool {
 	joined := strings.Join(words, "")
 	return slices.Contains(words, "pass") ||
 		slices.ContainsFunc(sensitiveParts, func(part string) bool { return strings.Contains(joined, part) })
+}
+
+// mayBeSecret tells values such as "hunter2" from trivial ones such as "info", "8080" or "true".
+func mayBeSecret(value string) bool {
+	return isDistinctive(value) || len(value) >= 6 && strings.ContainsFunc(value, unicode.IsLetter) && strings.ContainsFunc(value, unicode.IsDigit)
 }
 
 var placeholderHead = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*(:?[-+?])?`)

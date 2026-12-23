@@ -83,7 +83,6 @@ func namedValue(n *yaml.Node) (string, *yaml.Node) {
 	return name, value
 }
 
-// hide masks all scalars in n.
 func (t *tree) hide(n *yaml.Node) {
 	n = resolve(n)
 	if n == nil || t.hidden[n] {
@@ -106,7 +105,6 @@ func (t *tree) hide(n *yaml.Node) {
 	}
 }
 
-// hideFrom masks a scalar from an offset in its value.
 func (t *tree) hideFrom(n *yaml.Node, offset int) {
 	s := t.scalars[n]
 	for _, part := range shift(hiddenParts(n.Value[offset:]), offset) {
@@ -122,7 +120,6 @@ func (t *tree) hideFrom(n *yaml.Node, offset int) {
 	}
 }
 
-// walk masks the values of all items in n whose names are sensitive.
 func (t *tree) walk(n *yaml.Node) {
 	n = resolve(n)
 	if n == nil || t.walked[n] {
@@ -149,7 +146,7 @@ func (t *tree) walk(n *yaml.Node) {
 }
 
 func (t *tree) walkItem(p pair) {
-	if sensitiveName(p.key) && !isSwitch(p) {
+	if sensitiveName(p.key) && !isSwitch(p) || isRegistryAuth(p) {
 		t.hide(p.value)
 		return
 	}
@@ -163,6 +160,11 @@ func isSwitch(p pair) bool {
 
 func isSensitiveFlag(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && flagName.FindString(n.Value) == n.Value && n.Value != "" && sensitiveName(n.Value)
+}
+
+// isRegistryAuth recognizes the encoded user name and password in a Docker configuration.
+func isRegistryAuth(p pair) bool {
+	return p.key == "auth" && resolve(p.value).ShortTag() == "!!str"
 }
 
 // reference walks n, whose scalars name or locate secrets without containing them.
@@ -246,7 +248,7 @@ func (t *tree) walkService(service pair, secretEnv []string) {
 	for _, p := range pairs(service.value) {
 		switch p.key {
 		case "environment":
-			t.walkEnvironment(service.key, p.value, secretEnv)
+			t.hideSecretEnv(service.key, environmentVariables(p.value), secretEnv)
 		case "secrets", "credential_spec":
 			t.reference(p.value)
 		case "build":
@@ -254,10 +256,10 @@ func (t *tree) walkService(service pair, secretEnv []string) {
 		case "networks", "depends_on", "volumes", "configs", "models":
 			t.walkNamed(p.value)
 		case kubeKey:
-			container := lookup(p.value, "container")
-			for _, key := range []string{"env", "envFrom"} {
-				t.walkContainerEnv(service.key, lookup(container, key), secretEnv)
+			for _, item := range containerEnv(p.value) {
+				t.reference(lookup(item, "name"))
 			}
+			t.hideSecretEnv(service.key, containerVariables(p.value), secretEnv)
 			t.walk(p.value)
 		default:
 			t.walkItem(p)
@@ -275,30 +277,76 @@ func (t *tree) walkBuild(build *yaml.Node) {
 	}
 }
 
-func (t *tree) walkEnvironment(service string, environment *yaml.Node, secretEnv []string) {
-	isSecret := func(name string) bool { return sensitiveName(name) || slices.Contains(secretEnv, name) }
+// variable is an environment variable whose value starts at offset in the scalar node.
+type variable struct {
+	name   string
+	node   *yaml.Node
+	offset int
+}
+
+func (v variable) value() string {
+	return v.node.Value[v.offset:]
+}
+
+func (v variable) isSecret(secretEnv []string) bool {
+	return sensitiveName(v.name) || slices.Contains(secretEnv, v.name)
+}
+
+func environmentVariables(environment *yaml.Node) []variable {
+	var variables []variable
 	for _, p := range pairs(environment) {
-		if isSecret(p.key) {
-			t.hide(p.value)
-			t.collectValues(service, p.value)
-		}
+		variables = append(variables, variable{name: p.key, node: resolve(p.value)})
 	}
 	for _, item := range items(environment) {
 		item = resolve(item)
-		if name, _, found := strings.Cut(item.Value, "="); found && isSecret(name) {
-			t.hideFrom(item, len(name)+1)
-			t.collectValues(service, item)
+		name, _, _ := strings.Cut(item.Value, "=")
+		variables = append(variables, variable{name, item, min(len(name)+1, len(item.Value))})
+	}
+	return variables
+}
+
+func containerEnv(extension *yaml.Node) []*yaml.Node {
+	container := lookup(extension, "container")
+	return slices.Concat(items(lookup(container, "env")), items(lookup(container, "envFrom")))
+}
+
+func containerVariables(extension *yaml.Node) []variable {
+	var variables []variable
+	for _, item := range containerEnv(extension) {
+		if name, value := namedValue(item); value != nil {
+			variables = append(variables, variable{name: name, node: resolve(value)})
+		}
+	}
+	return variables
+}
+
+func (t *tree) hideVariable(v variable) {
+	if v.offset == 0 {
+		t.hide(v.node)
+		return
+	}
+	t.hideFrom(v.node, v.offset)
+}
+
+func (t *tree) hideSecretEnv(service string, variables []variable, secretEnv []string) {
+	for _, v := range variables {
+		if v.isSecret(secretEnv) {
+			t.hideVariable(v)
+			t.collectValues(service, v.node)
 		}
 	}
 }
 
-func (t *tree) walkContainerEnv(service string, env *yaml.Node, secretEnv []string) {
-	for _, item := range items(env) {
-		name, value := namedValue(item)
-		t.reference(lookup(item, "name"))
-		if value != nil && (sensitiveName(name) || slices.Contains(secretEnv, name)) {
-			t.hide(value)
-			t.collectValues(service, value)
+// eachVariable visits the environment of all services. The variables kept for Kubernetes are copies.
+func (t *tree) eachVariable(visit func(service string, v variable, isCopy bool)) {
+	for service, definitions := range t.services {
+		for _, definition := range definitions {
+			for _, v := range environmentVariables(lookup(definition, "environment")) {
+				visit(service, v, false)
+			}
+			for _, v := range containerVariables(lookup(definition, kubeKey)) {
+				visit(service, v, true)
+			}
 		}
 	}
 }
@@ -356,7 +404,6 @@ var (
 	pathDefault   = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}]*)\}`)
 )
 
-// secretFiles returns the paths in the top-level secrets of a Compose file.
 func (t *tree) secretFiles() []string {
 	var files []string
 	for _, root := range t.roots {
