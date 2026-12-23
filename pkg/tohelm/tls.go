@@ -25,9 +25,15 @@ type tlsSecret struct {
 	preserved bool
 }
 
+type knownTLSSecret struct {
+	tlsSecret
+	service  string
+	manifest bool
+}
+
 // readTLSSecrets reads the Secrets that Ingresses use. Edited files of the proxy change those in the manifests.
 func (b *builder) readTLSSecrets() error {
-	manifests, known := map[string]object{}, map[string]bool{}
+	manifests, known := map[string]object{}, map[string]knownTLSSecret{}
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
 			name, _ := meta["name"].(string)
@@ -40,10 +46,6 @@ func (b *builder) readTLSSecrets() error {
 			return err
 		}
 		for _, saved := range ext.TLSSecrets {
-			if known[saved.Name] {
-				continue
-			}
-			known[saved.Name] = true
 			manifest := manifests[saved.Name]
 			if manifest != nil && !saved.Manifest {
 				return fmt.Errorf("services.%s: TLS Secret %s and the Secret of the same name in x-kubernetes.manifests are different resources, for example from different namespaces; a chart cannot contain both", key, saved.Name)
@@ -64,6 +66,14 @@ func (b *builder) readTLSSecrets() error {
 					}
 				}
 			}
+			if first, ok := known[saved.Name]; ok {
+				// Compose files merged by hand can have several proxies with the same Secret.
+				if first.service != key && first.manifest == saved.Manifest && first.kind == secret.kind && maps.EqualFunc(first.data, secret.data, bytes.Equal) {
+					continue
+				}
+				return fmt.Errorf("services.%s: tlsSecrets has another Secret named %s, for example from a different namespace; a chart cannot contain both", key, saved.Name)
+			}
+			known[saved.Name] = knownTLSSecret{tlsSecret: secret, service: key, manifest: saved.Manifest}
 			switch {
 			case manifest != nil:
 				updateManifest(manifest, slices.Collect(maps.Keys(saved.Data)), secret.data)

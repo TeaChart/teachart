@@ -1,0 +1,198 @@
+// Copyright © 2026 TeaChart Authors
+
+package tohelm
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yp05327/teachart/pkg/convert"
+	batch "k8s.io/api/batch/v1"
+	core "k8s.io/api/core/v1"
+)
+
+func namespacedDoc(namespace, version, kind, name, body string) string {
+	if namespace != "" {
+		namespace = ", namespace: " + namespace
+	}
+	return fmt.Sprintf("---\napiVersion: %s\nkind: %s\nmetadata: {name: %s%s}\n%s\n", version, kind, name, namespace, body)
+}
+
+func namespacedPod(volume string) string {
+	return "containers: [{name: main, image: busybox, volumeMounts: [{name: v, mountPath: /v}]}], volumes: [{name: v, " + volume + "}]"
+}
+
+func namespacedCronJob(namespace, name, volume string) string {
+	return namespacedDoc(namespace, "batch/v1", "CronJob", name, `spec: {schedule: "@daily", jobTemplate: {spec: {template: {spec: {restartPolicy: Never, `+namespacedPod(volume)+`}}}}}`)
+}
+
+func namespacedDeployment(namespace, name, volume string) string {
+	return namespacedDoc(namespace, "apps/v1", "Deployment", name, "spec: {template: {metadata: {labels: {app: "+name+"}}, spec: {"+namespacedPod(volume)+"}}}")
+}
+
+func namespacedClaim(namespace, name string) string {
+	return namespacedDoc(namespace, "v1", "PersistentVolumeClaim", name, "spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}")
+}
+
+func namespacedStatefulSet(namespace string) string {
+	return namespacedDoc(namespace, "apps/v1", "StatefulSet", "db", `spec:
+  replicas: 2
+  serviceName: db
+  template: {metadata: {labels: {app: db}}, spec: {containers: [{name: db, image: busybox, volumeMounts: [{name: data, mountPath: /data}]}]}}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}}]`)
+}
+
+// convertBack also converts with the documents in reverse order, which decides on names in Compose.
+func convertBack(t *testing.T, options convert.Options, docs []string, check func(t *testing.T, r *Result, err error)) {
+	t.Helper()
+	options.NoSymlinks = true
+	for _, order := range []string{"in order", "reversed"} {
+		t.Run(order, func(t *testing.T) {
+			r, err := Convert(produceOptions(t, strings.Join(docs, ""), options), "")
+			check(t, r, err)
+		})
+		docs = slices.Clone(docs)
+		slices.Reverse(docs)
+	}
+}
+
+func TestCronJobsOfDifferentNamespaces(t *testing.T) {
+	const claim, settings, token = "persistentVolumeClaim: {claimName: data}", "configMap: {name: settings}", "secret: {secretName: token}"
+	const setClaim = "persistentVolumeClaim: {claimName: data-db-1}"
+	configMap := func(namespace, value string) string {
+		return namespacedDoc(namespace, "v1", "ConfigMap", "settings", "data: {mode: "+value+"}")
+	}
+	secret := func(namespace, value string) string {
+		return namespacedDoc(namespace, "v1", "Secret", "token", "stringData: {token: "+value+"}")
+	}
+	for name, tc := range map[string]struct {
+		docs []string
+		want string
+	}{
+		"ConfigMap of two CronJobs": {[]string{configMap("", "a"), configMap("other", "b"), namespacedCronJob("", "one", settings), namespacedCronJob("other", "two", settings)},
+			"duplicate generated resource /ConfigMap/settings"},
+		"Secret of two CronJobs": {[]string{secret("", "a"), secret("other", "b"), namespacedCronJob("", "one", token), namespacedCronJob("other", "two", token)},
+			"duplicate generated resource /Secret/token"},
+		"same CronJob name": {[]string{namespacedCronJob("", "one", "emptyDir: {}"), namespacedCronJob("other", "one", "emptyDir: {}")},
+			"duplicate generated resource batch/CronJob/one"},
+		"PVC of two CronJobs": {[]string{namespacedClaim("", "data"), namespacedClaim("other", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of two CronJobs, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of two CronJobs, none in the chart": {[]string{namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of a CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of a StatefulSet": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), namespacedCronJob("other", "two", setClaim)},
+			"and StatefulSet db both map to PVC data-db-1"},
+		"PVC of a StatefulSet, not in the chart": {[]string{namespacedStatefulSet("other"), namespacedCronJob("", "two", setClaim)},
+			"and StatefulSet db both map to PVC data-db-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convertBack(t, convert.Options{}, tc.docs, func(t *testing.T, _ *Result, err error) {
+				require.ErrorContains(t, err, tc.want)
+			})
+		})
+	}
+
+	t.Run("PVCs of a CronJob and a workload", func(t *testing.T) {
+		docs := []string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedClaim("other", "data"), namespacedCronJob("other", "two", claim)}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+			// The first claim gets the volume name data. The workload can use another PVC, the CronJob cannot.
+			if strings.HasSuffix(t.Name(), "in_order") {
+				require.ErrorContains(t, err, "PVC data")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, render(t, r), "PersistentVolumeClaim/data")
+			require.Contains(t, render(t, r), "PersistentVolumeClaim/data-1")
+		})
+	})
+	t.Run("ConfigMap and Secret of a CronJob and a workload", func(t *testing.T) {
+		docs := []string{configMap("", "a"), secret("", "a"), namespacedDeployment("", "web", settings), namespacedDeployment("", "api", token),
+			configMap("other", "b"), secret("other", "b"), namespacedCronJob("other", "one", settings), namespacedCronJob("other", "two", token)}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+			require.NoError(t, err)
+			rendered := render(t, r)
+			require.Equal(t, "b", decode[core.ConfigMap](t, rendered, "ConfigMap/settings").Data["mode"])
+			require.Equal(t, "b", decode[core.Secret](t, rendered, "Secret/token").StringData["token"])
+		})
+	})
+	t.Run("different names", func(t *testing.T) {
+		docs := []string{namespacedClaim("", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", "persistentVolumeClaim: {claimName: more}"), namespacedStatefulSet("")}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+			require.NoError(t, err)
+			rendered := render(t, r)
+			for _, name := range []string{"one", "two"} {
+				require.NotEmpty(t, decode[batch.CronJob](t, rendered, "CronJob/"+name).Spec.Schedule)
+			}
+		})
+	})
+}
+
+func namespacedIngress(namespace, version, name, secret string) string {
+	return namespacedDoc(namespace, "v1", "Service", name, "spec: {selector: {app: "+name+"}, ports: [{port: 80}]}") +
+		namespacedDeployment(namespace, name, "emptyDir: {}") +
+		namespacedDoc(namespace, "networking.k8s.io/"+version, "Ingress", name, "spec: {tls: [{hosts: ["+name+".test], secretName: "+secret+"}], rules: [{host: "+name+".test, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: "+name+", port: {number: 80}}}}]}}]}")
+}
+
+func TestIngressSecretsOfDifferentNamespaces(t *testing.T) {
+	encode := base64.StdEncoding.EncodeToString
+	certificate, private := testCertificate(t)
+	other, otherKey := testCertificate(t)
+	secret := func(namespace string, crt, key []byte) string {
+		return namespacedDoc(namespace, "v1", "Secret", "cert", "type: kubernetes.io/tls\ndata: {tls.crt: "+encode(crt)+", tls.key: "+encode(key)+"}")
+	}
+	secrets := []string{secret("", certificate, private), secret("other", other, otherKey)}
+	two := append(slices.Clone(secrets), namespacedIngress("", "v1", "web", "cert"), namespacedIngress("other", "v1", "api", "cert"))
+	for name, docs := range map[string][]string{
+		"Ingresses only":        two,
+		"same content":          {secrets[0], secret("other", certificate, private), two[2], two[3]},
+		"CronJob in default":    append(slices.Clone(two), namespacedCronJob("", "one", "secret: {secretName: cert}")),
+		"CronJob in other":      append(slices.Clone(two), namespacedCronJob("other", "one", "secret: {secretName: cert}")),
+		"one Ingress, CronJob":  {secrets[0], secrets[1], two[2], namespacedCronJob("other", "one", "secret: {secretName: cert}")},
+		"CronJob in each":       append(slices.Clone(two), namespacedCronJob("", "one", "secret: {secretName: cert}"), namespacedCronJob("other", "two", "secret: {secretName: cert}")),
+		"v1beta1, CronJob only": {secrets[0], secrets[1], namespacedIngress("", "v1beta1", "web", "cert"), namespacedCronJob("other", "one", "secret: {secretName: cert}")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convertBack(t, convert.Options{Ingress: true}, docs, func(t *testing.T, _ *Result, err error) {
+				require.ErrorContains(t, err, "cert")
+				require.ErrorContains(t, err, "different namespace")
+			})
+		})
+	}
+	t.Run("without the proxy", func(t *testing.T) {
+		convertBack(t, convert.Options{}, append(slices.Clone(two), namespacedCronJob("other", "one", "secret: {secretName: cert}")), func(t *testing.T, _ *Result, err error) {
+			require.ErrorContains(t, err, "duplicate generated resource /Secret/cert")
+		})
+		convertBack(t, convert.Options{}, two, func(t *testing.T, _ *Result, err error) { require.NoError(t, err) })
+	})
+}
+
+func TestRepeatedProxySecret(t *testing.T) {
+	certificate, private := testCertificate(t)
+	p := produceOptions(t, namespacedDoc("", "v1", "Secret", "cert", "type: kubernetes.io/tls\ndata: {tls.crt: "+base64.StdEncoding.EncodeToString(certificate)+", tls.key: "+base64.StdEncoding.EncodeToString(private)+"}")+
+		namespacedIngress("", "v1", "web", "cert"), convert.Options{Ingress: true, NoSymlinks: true})
+	second := p.Services["teachart-ingress"]
+	second.Name = "second-ingress"
+	p.Services["second-ingress"] = second
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Equal(t, certificate, decode[core.Secret](t, render(t, r), "Secret/cert").Data["tls.crt"])
+
+	renewed, _ := testCertificate(t)
+	copied := p.WorkingDir + "/renewed.crt"
+	require.NoError(t, os.WriteFile(copied, renewed, 0o600))
+	source := p.Secrets[second.Secrets[0].Source]
+	source.File = copied
+	p.Secrets["renewed"] = source
+	second.Extensions = map[string]any{"x-kubernetes": map[string]any{"composeOnly": true, "tlsSecrets": []any{map[string]any{"name": "cert", "data": map[string]any{"tls.crt": "renewed"}}}}}
+	p.Services["second-ingress"] = second
+	_, err = Convert(p, "")
+	require.ErrorContains(t, err, "services.teachart-ingress: tlsSecrets has another Secret named cert")
+}

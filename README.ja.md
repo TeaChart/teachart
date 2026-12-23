@@ -809,7 +809,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
-| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob が別の名前で PVC を参照する場合、teachart が設定する |
+| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob がその PVC を使う場合、teachart が設定する |
 
 プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` や `tlsSecrets` などの新しいフィールドを認識できず、エラーになります。
 
@@ -915,7 +915,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
-| 異なる名前空間の Secret | Ingress の TLS Secret と、CronJob が使う Secret など保存済みの別の Secret の名前がその名前空間で重複する場合も、変換はエラーで終了 |
+| 異なる名前空間の ConfigMap、Secret、PVC | CronJob が使うこれらのリソースや Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap、Secret、PVC と重複する場合も、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |

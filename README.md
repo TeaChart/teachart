@@ -812,7 +812,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
-| Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob uses the PVC under a different name |
+| Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob uses the PVC |
 
 Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` and `tlsSecrets` as unknown and fail.
 
@@ -920,7 +920,7 @@ for each affected image from the sample tables.
 | Feature | Result |
 |---|---|
 | Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
-| Secrets from different namespaces | Conversion also fails if an Ingress TLS Secret and another saved Secret, such as that of a CronJob, would have the same name there |
+| ConfigMaps, Secrets and PVCs from different namespaces | Conversion also fails if those of CronJobs or Ingress TLS Secrets would have the same name there as another saved ConfigMap, Secret or PVC |
 | Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all`, `--kube-version` and the `--ingress` flags with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
 | Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes, mounts with `volume.subpath` or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |

@@ -83,7 +83,8 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 		return name, nil
 	}
 	name := cmp.Or(v.ClaimName, dns(key))
-	if other, ok := b.claims[name]; ok && other != source {
+	other, ok := b.claims[name]
+	if named := b.claimNames[name]; ok && other != source || named != "" && "volume:"+named != source {
 		return "", fmt.Errorf("multiple volumes map to PVC %s", name)
 	}
 	volumeName := p.allocate(name)
@@ -122,6 +123,41 @@ spec:
 }
 
 const maxFile = 1 << 20
+
+// checkClaimNames maps the claims that manifests refer to by name to their volumes, which may be mounted
+// only by services outside the chart.
+func (b *builder) checkClaimNames() error {
+	b.claimNames = map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(b.volumes)) {
+		name := b.volumes[key].ClaimName
+		if name == "" {
+			continue
+		}
+		if other := b.claimNames[name]; other != "" {
+			return fmt.Errorf("volumes %s and %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", other, key, name)
+		}
+		b.claimNames[name] = key
+	}
+	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
+		ext, err := xkube.DecodeService(key, b.project.Services[key].Extensions)
+		if err != nil {
+			return err
+		}
+		s := ext.StatefulSet
+		if s == nil {
+			continue
+		}
+		for _, template := range s.VolumeClaimTemplates {
+			for ordinal := range max(s.Replicas, s.Ordinal+1) {
+				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+				if volume := b.claimNames[name]; volume != "" {
+					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
+				}
+			}
+		}
+	}
+	return nil
+}
 
 func readFile(name string) ([]byte, error) {
 	f, err := os.Open(name)

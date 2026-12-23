@@ -83,7 +83,8 @@ type converter struct {
 	ingresses  []networkingv1.Ingress
 	// ingressSecrets are keyed by namespace/name and include hooks.
 	ingressSecrets map[string]ingressSecret
-	references     map[string]object
+	// references are keyed by claimOwner, or by configMapKey and secretKey, both alone and after a namespace.
+	references map[string]object
 
 	services          map[string]*types.ServiceConfig
 	volumes           types.Volumes
@@ -234,6 +235,7 @@ func (c *converter) collect(obj object) error {
 		}
 		c.configMaps[cm.Name] = cm
 		c.references[configMapKey(cm.Name)] = obj
+		c.references[c.objectNamespace(obj)+"/"+configMapKey(cm.Name)] = obj
 	case "Secret":
 		var secret corev1.Secret
 		if err := obj.decode(&secret); err != nil {

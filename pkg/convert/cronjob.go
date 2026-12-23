@@ -16,7 +16,7 @@ import (
 	"github.com/robfig/cron/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
+	networkingv1 "k8s.io/api/networking/v1"
 )
 
 const (
@@ -349,7 +349,7 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 // keepReferences preserves what the CronJobs refer to, except claims that the conversion back to
 // Helm generates from the mounted volumes of other workloads.
 func (c *converter) keepReferences(mounted map[string]bool) {
-	kept := map[string]bool{}
+	kept, secrets := map[string]bool{}, map[string]bool{}
 	keep := func(key string) {
 		obj, ok := c.references[key]
 		if !ok {
@@ -359,7 +359,11 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 		if !kept[obj.kind+"/"+id] {
 			kept[obj.kind+"/"+id] = true
 			c.manifests = append(c.manifests, obj)
-			if secret, ok := c.ingressSecrets[id]; ok && obj.kind == "Secret" {
+			if obj.kind != "Secret" {
+				return
+			}
+			secrets[obj.meta.Name] = true
+			if secret, ok := c.ingressSecrets[id]; ok {
 				secret.saved = true
 				c.ingressSecrets[id] = secret
 			}
@@ -382,19 +386,34 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 				continue
 			}
 			owner := claimOwner(w.namespace, claim)
-			if name := c.volumeNames[owner]; name != "" && mounted[name] {
+			name := c.volumeNames[owner]
+			if _, exists := c.volumes[name]; exists {
 				c.recordClaimName(name, claim)
-			} else {
+			}
+			if name == "" || !mounted[name] {
 				keep(owner)
+			}
+		}
+	}
+	// An Ingress without the proxy must not end up with the Secret of a CronJob from another namespace.
+	for _, obj := range slices.Clone(c.manifests) {
+		if obj.kind != "Ingress" || c.opts.Ingress && obj.raw["apiVersion"] == networkingv1.SchemeGroupVersion.String() {
+			continue
+		}
+		var ingress networkingv1.Ingress
+		if obj.decode(&ingress) != nil {
+			continue
+		}
+		for _, entry := range ingress.Spec.TLS {
+			if secrets[entry.SecretName] {
+				keep(c.objectNamespace(obj) + "/" + secretKey(entry.SecretName))
 			}
 		}
 	}
 }
 
+// recordClaimName lets the conversion back to Helm find claims that would share a name.
 func (c *converter) recordClaimName(volume, claim string) {
-	if volume == claim && len(validation.IsDNS1035Label(claim)) == 0 {
-		return
-	}
 	config := c.volumes[volume]
 	ext, _ := config.Extensions[kubeKey].(map[string]any)
 	if ext == nil {

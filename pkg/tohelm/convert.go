@@ -48,6 +48,7 @@ type builder struct {
 	volumes     map[string]xkube.Volume
 	services    map[string]object
 	claims      map[string]string
+	claimNames  map[string]string
 	resources   map[string]string
 	tlsSecrets  []tlsSecret
 	preserved   map[string]bool
@@ -98,7 +99,7 @@ func (b *builder) registerResource(version, kind, name, file string) {
 	}
 	key := apiGroup(version) + "/" + kind + "/" + name
 	if previous, exists := b.resources[key]; exists {
-		b.err = fmt.Errorf("duplicate generated resource %s in %s and %s", key, previous, file)
+		b.err = fmt.Errorf("duplicate generated resource %s in %s and %s; resources from different namespaces cannot have the same name in one chart", key, previous, file)
 		return
 	}
 	b.resources[key] = file
@@ -163,6 +164,9 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		}
 	}
 	if err := b.plan(); err != nil {
+		return nil, err
+	}
+	if err := b.checkClaimNames(); err != nil {
 		return nil, err
 	}
 	if err := b.readTLSSecrets(); err != nil {
