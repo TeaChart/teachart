@@ -481,7 +481,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 一次性服务 `teachart-probe`（重名时追加数字后缀）会从 `curlimages/curl:8.17.0` 中把 `curl`、`busybox` 及其依赖库复制到一个很小的命名卷。
 带有这类探针的服务以只读方式将该卷挂载到 `/.teachart-probe`，并等待复制完成后再启动。没有这类探针的项目不会添加此服务。
 
-- 检查连接的是容器自己的 IP 地址，与 Kubernetes 访问 Pod IP 一致；探针设置了 `host` 时使用该值。不使用 `127.0.0.1`。
+- 检查默认连接容器自己的 IP 地址，而不是 `127.0.0.1`，与 Kubernetes 访问 Pod IP 一致。如果探针设置了 `host`，则使用该地址，回环地址也不例外。
 - 在 Compose 中，Pod 的每个容器都有自己的 IP 地址。因此，如果探针没有设置 `host`，且端口只由 Pod 中的其他容器声明，则跳过该探针并显示警告。
 - `httpGet` 的状态码在 200 到 399 之间即为健康。不跟随重定向，响应体没有结束也不影响结果，也不校验 HTTPS 证书。
 - `tcpSocket` 能建立连接即为健康。
@@ -532,14 +532,20 @@ Compose 2.25.0 会忽略子目录且不报错，直接挂载整个卷，数据�
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
      if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
-     mkdir .moving
-     chown "$(stat -c %u:%g .)" .moving
-     chmod "$(stat -c %a .)" .moving
-     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
-     mkdir -p "$(dirname "$DIR")"
-     mv .moving "$DIR"
+     new=.teachart-moving/$DIR
+     mkdir -p "$new"
+     chown "$(stat -c %u:%g .)" "$new"
+     chmod "$(stat -c %a .)" "$new"
+     for item in ./* ./.[!.]* ./..?*; do
+       case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
+       if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
+     done
+     mv ".teachart-moving/${DIR%%/*}" .
+     rmdir .teachart-moving
      ls -la . "$DIR"'
    ```
+
+   如果移动失败，命令会停止，已移动的数据保留在卷中的 `.teachart-moving` 目录。解决报错的原因后，再次运行同一命令即可继续。命令成功之前，不要执行第 4 步。
 
 4. 卸载时**不要**加 `--volumes`，否则数据会被删除。然后用相同的 chart 版本和配置值重新安装。
 

@@ -483,7 +483,7 @@ Compose が同じサービスを複数のレプリカに拡張する場合、各
 一度だけ実行するサービス `teachart-probe`（名前が重複する場合は末尾に番号を付加）が、`curlimages/curl:8.17.0` から `curl`、`busybox` とそのライブラリを小さな名前付きボリュームにコピーします。
 これらのプローブを持つサービスは、このボリュームを `/.teachart-probe` に読み取り専用でマウントし、コピーの完了を待って起動します。該当するプローブがないプロジェクトには、このサービスを追加しません。
 
-- 接続先はコンテナ自身の IP アドレスです。Kubernetes が Pod IP に接続するのと同じです。プローブに `host` があればその値を使います。`127.0.0.1` は使いません。
+- 既定の接続先は `127.0.0.1` ではなく、コンテナ自身の IP アドレスです。Kubernetes が Pod IP に接続するのと同じです。プローブに `host` があれば、ループバックアドレスであってもその値を使います。
 - Compose では Pod の各コンテナが個別の IP アドレスを持ちます。そのため、`host` のないプローブのポートを Pod 内の別のコンテナだけが宣言している場合は、警告を表示してスキップします。
 - `httpGet` ではステータスコード 200～399 を正常とみなします。リダイレクトには従わず、レスポンスボディが終わらなくても失敗にはなりません。HTTPS 証明書は検証しません。
 - `tcpSocket` では接続できれば正常とみなします。
@@ -534,14 +534,20 @@ Compose 2.25.0 はエラーを出さずにサブディレクトリの指定を�
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
      if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
-     mkdir .moving
-     chown "$(stat -c %u:%g .)" .moving
-     chmod "$(stat -c %a .)" .moving
-     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
-     mkdir -p "$(dirname "$DIR")"
-     mv .moving "$DIR"
+     new=.teachart-moving/$DIR
+     mkdir -p "$new"
+     chown "$(stat -c %u:%g .)" "$new"
+     chmod "$(stat -c %a .)" "$new"
+     for item in ./* ./.[!.]* ./..?*; do
+       case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
+       if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
+     done
+     mv ".teachart-moving/${DIR%%/*}" .
+     rmdir .teachart-moving
      ls -la . "$DIR"'
    ```
+
+   移動に失敗するとコマンドは停止し、移動済みのデータはボリューム内の `.teachart-moving` に残ります。表示された原因を解消してから同じコマンドを再実行すると、続きから処理します。成功するまで手順 4 に進まないでください。
 
 4. `--volumes` を**付けずに**アンインストールします。付けるとデータが削除されます。その後、同じバージョンのチャートと同じ設定値で再インストールします。
 

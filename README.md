@@ -486,7 +486,7 @@ anonymous volumes cannot be adjusted. Replicas split into separate services can 
 A one-shot service named `teachart-probe` (with a numeric suffix if the name is taken) copies `curl`, `busybox` and their libraries from `curlimages/curl:8.17.0`
 into a small named volume. Services with such a probe mount it read-only at `/.teachart-probe` and wait for the copy to finish. Projects without these probes do not get the service.
 
-- The check connects to the container's own IP address, as Kubernetes does with the pod IP, or to the probe's `host` if set. `127.0.0.1` is not used.
+- By default, the check connects to the container's own IP address, as Kubernetes does with the pod IP, and not to `127.0.0.1`. If the probe sets `host`, that address is used, even if it is a loopback address.
 - In Compose, each container of a pod has its own IP address. A probe without `host` is therefore skipped with a warning if only another container of the pod declares its port.
 - For `httpGet`, status codes 200 to 399 are healthy. Redirects are not followed, and the response body does not have to end. HTTPS certificates are not verified.
 - For `tcpSocket`, an accepted connection is healthy.
@@ -537,14 +537,20 @@ To move the data into the sub-directory, follow these steps. The example uses pr
    ``` bash
    docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
      if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
-     mkdir .moving
-     chown "$(stat -c %u:%g .)" .moving
-     chmod "$(stat -c %a .)" .moving
-     find . -mindepth 1 -maxdepth 1 ! -name .moving ! -name lost+found -exec mv {} .moving/ \;
-     mkdir -p "$(dirname "$DIR")"
-     mv .moving "$DIR"
+     new=.teachart-moving/$DIR
+     mkdir -p "$new"
+     chown "$(stat -c %u:%g .)" "$new"
+     chmod "$(stat -c %a .)" "$new"
+     for item in ./* ./.[!.]* ./..?*; do
+       case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
+       if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
+     done
+     mv ".teachart-moving/${DIR%%/*}" .
+     rmdir .teachart-moving
      ls -la . "$DIR"'
    ```
+
+   If a move fails, the command stops and the data moved so far stays in `.teachart-moving` on the volume. Fix the reported cause and run the same command again to continue. Do not go on to step 4 before it succeeds.
 
 4. Uninstall **without** `--volumes`, which would delete the data, and install again with the same chart version and values.
 
