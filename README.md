@@ -213,21 +213,24 @@ Comparing revision 3 (demo 1.0.0) with demo 1.1.0
 
 --- compose.yaml (revision 3)
 +++ compose.yaml (upgrade)
-@@ -4,5 +4,5 @@
+@@ -2,6 +2,6 @@
+ services:
+   web:
      environment:
 -      DB_PASSWORD: '*** (old)'
 -      LOG_LEVEL: info
 +      DB_PASSWORD: '*** (new)'
 +      LOG_LEVEL: debug
+     image: nginx
 
 files/secret-web/token.txt: changed (content hidden)
 ```
 
 The preview compares all generated files of the installed revision, as saved in the history, with a new render. It does not write to the project directory or need Docker. The exit code is `0` whether or not there are differences.
 
-`diff` accepts the `upgrade` flags that affect rendering, but no service names or container flags. With `upgrade --dry-run`, these are checked but do not affect the preview: `upgrade SERVICE... --dry-run` still shows all files.
+`diff` accepts the `upgrade` flags that affect rendering, but no service names or container flags. `upgrade --dry-run` accepts both, but they do not affect the preview: `upgrade SERVICE... --dry-run` still shows all files. Only the syntax of container flags is checked, not whether the services you name, including in `--scale`, exist.
 
-Secrets are masked by default. Use `--show-secrets` to show them (on `upgrade`, only together with `--dry-run`). Masking relies on names and origins and **cannot find every secret**, so check the output before sharing it.
+Secrets are masked by default. Use `--show-secrets` to show them (on `upgrade`, only together with `--dry-run`). For Helm charts, the old values of environment variables that the new version removes are masked too, because their origin is no longer known. Masking relies on names and origins and **cannot find every secret**, so check the output before sharing it.
 
 Also note:
 

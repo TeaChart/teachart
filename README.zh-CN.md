@@ -213,21 +213,24 @@ Comparing revision 3 (demo 1.0.0) with demo 1.1.0
 
 --- compose.yaml (revision 3)
 +++ compose.yaml (upgrade)
-@@ -4,5 +4,5 @@
+@@ -2,6 +2,6 @@
+ services:
+   web:
      environment:
 -      DB_PASSWORD: '*** (old)'
 -      LOG_LEVEL: info
 +      DB_PASSWORD: '*** (new)'
 +      LOG_LEVEL: debug
+     image: nginx
 
 files/secret-web/token.txt: changed (content hidden)
 ```
 
 预览将历史中保存的当前版本的全部生成文件与新的渲染结果进行比较，不写入项目目录，也不需要 Docker。无论有没有差异，退出码都是 `0`。
 
-`diff` 支持 `upgrade` 中影响渲染的选项，但不支持服务名和容器选项。使用 `upgrade --dry-run` 时，会检查服务名和容器选项，但它们不影响预览：`upgrade SERVICE... --dry-run` 仍显示全部文件的差异。
+`diff` 支持 `upgrade` 中影响渲染的选项，但不支持服务名和容器选项。`upgrade --dry-run` 可以传入这两者，但它们不影响预览：`upgrade SERVICE... --dry-run` 仍显示全部文件的差异。预览只检查容器选项的写法，不检查指定的服务（包括 `--scale` 中的服务）是否存在。
 
-密码等敏感信息默认会被遮盖，使用 `--show-secrets` 可显示原文（在 `upgrade` 中必须与 `--dry-run` 一起使用）。遮盖靠名称和来源判断，**不能保证找出所有敏感信息**，分享输出前请先检查。
+密码等敏感信息默认会被遮盖，使用 `--show-secrets` 可显示原文（在 `upgrade` 中必须与 `--dry-run` 一起使用）。对于 Helm chart，新版本中已移除的环境变量的旧值也会被遮盖，因为已无法得知其来源。遮盖靠名称和来源判断，**不能保证找出所有敏感信息**，分享输出前请先检查。
 
 另请注意：
 
