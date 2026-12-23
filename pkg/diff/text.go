@@ -248,15 +248,19 @@ func (s *textScan) findQuotedArguments() {
 		if closing >= 0 {
 			rest = s.text[closing+end-start:]
 		}
-		if startsWithSeparator(rest) || strings.Contains(s.text[m[3]:start], ",") && s.isNameList(m[2], start, rest) {
+		if strings.Contains(s.text[m[3]:start], ",") && (startsWithSeparator(rest) || s.isNameList(m[2], start, rest)) {
 			continue
 		}
 		closes := s.layout.quotes[start] == s.text[end-1]
 		if closes && (end == len(s.text) || strings.IndexByte(" \t\r\n,;:)}]", s.text[end]) >= 0) {
 			continue
 		}
-		if closing < 0 {
-			closing = s.wordLimit(start)
+		if closing < 0 || !endsString(rest, s.layout.quotes[start]) && rest[0] != ':' {
+			limit := s.wordLimit(start)
+			if closes {
+				limit = s.layout.lineEnd(start)
+			}
+			end, closing = start, s.layout.wordEnd(start, limit)
 		}
 		s.add(span{end, max(end, closing), name, true})
 	}
@@ -307,10 +311,10 @@ func (s *textScan) isNameList(name, value int, rest string) bool {
 	return strings.Contains(s.text[max(open.pos, name-64):name], ",") || hasNextElement(rest)
 }
 
-// startsWithSeparator reports whether the quoted string before text is a key.
+// startsWithSeparator reports whether the quoted string before text is a key. In SQL, :: is a cast.
 func startsWithSeparator(text string) bool {
 	text = strings.TrimLeft(text, " \t\r\n")
-	return strings.HasPrefix(text, ":") || strings.HasPrefix(text, "=>")
+	return strings.HasPrefix(text, ":") && !strings.HasPrefix(text, "::") || strings.HasPrefix(text, "=>")
 }
 
 func hasNextElement(rest string) bool {
@@ -324,10 +328,11 @@ func (s *textScan) findLogins() {
 	for _, m := range identified.FindAllStringIndex(s.text, -1) {
 		s.addWord(m[1], span{item: "identified by", guess: true})
 	}
-	line, isLogin := -1, false
+	end, isLogin := -1, false
 	for _, m := range loginSecret.FindAllStringIndex(s.text, -1) {
-		if current := s.layout.line(m[0]); current != line {
-			line, isLogin = current, loginWord.MatchString(s.text[s.layout.starts[current]:s.layout.ends[current]])
+		if m[0] > end {
+			end = s.layout.lineEnd(m[0])
+			isLogin = loginWord.MatchString(s.text[s.layout.lineStart(m[0]):end])
 		}
 		if isLogin {
 			s.addWord(m[1], span{item: "password", guess: true})
@@ -380,7 +385,7 @@ func (s *textScan) findDirectives() {
 		}
 		start := m[4]
 		end := start + len(strings.TrimRight(s.text[start:m[5]], "; \t\r"))
-		if s.layout.wordEnd(start, end) != end {
+		if s.layout.wordEnd(start, end) < end {
 			continue
 		}
 		value := s.text[start:end]
@@ -516,13 +521,17 @@ func (s *textScan) quotedValue(pos int, enclosing byte) (int, int, bool) {
 		if end < 0 {
 			return 0, 0, false
 		}
-		after := end + len(quote)
-		if after < len(text) && text[after] != enclosing && strings.IndexByte(" \t\r\n,;)}]\\&|<>/", text[after]) < 0 {
+		if !endsString(text[end+len(quote):], enclosing) {
 			return 0, 0, false
 		}
 		return start, end, true
 	}
 	return 0, 0, false
+}
+
+// endsString reports whether the text after a closing quote is not attached to the quoted string.
+func endsString(rest string, enclosing byte) bool {
+	return rest == "" || rest[0] == enclosing || strings.IndexByte(" \t\r\n,;)}]\\&|<>/", rest[0]) >= 0
 }
 
 // closingQuote returns the position of the first quote that is neither escaped nor doubled, or -1.

@@ -33,6 +33,13 @@ func TestOrdinaryTextStaysReadable(t *testing.T) {
 		"SQL last column":     "create table if not exists a (\n  id int,\n  password text\n);\n",
 		"shell":               "read -r -s password\necho \"Enter password: \"\nif [ -z \"$PASSWORD\" ]; then exit 1; fi\nexport PASSWORD\n",
 		"shell input":         "docker login --username me --password-stdin registry.example.com < file\n",
+		"SQL grant":           "CREATE INDEX i ON tokens (token);\nGRANT SELECT ON secrets TO reader;\n",
+		"JSON schema":         `x = {"in":"header","name":"token","required":["token","mode"]}` + "\n",
+		"HTML":                `<label for="password">Password</label><input type="password" name="db">` + "\n",
+		"PHP":                 "function getPassword($user) { return $user; }\ndefine('DB_HOST', 'db');\n",
+		"nginx":               "location /password { return 404; }\nproxy_set_header Host $host;\n",
+		"URLs":                "http://h:80/x?mail=a@b\ngit clone ssh://git@h/x.git\n",
+		"prose":               "Forgot password?\nThe token expires after one hour, so request a new one.\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, content, mask(t, "a.txt", content, false))
@@ -65,6 +72,47 @@ func TestQuotedArgumentsAreMaskedExactly(t *testing.T) {
 	}
 }
 
+func TestNestedAndAttachedQuotes(t *testing.T) {
+	for _, content := range []string{
+		`mysql -u root -p"${DB_PASSWORD:-"hunter2x"}" app`,
+		`ARG="${DB_PASSWORD:-"hunter2x"}"`,
+		`echo '${DB_PASSWORD:-'hunter2x'}'`,
+		`DB_PASSWORD="$(printf '%s' "hunter2x")"`,
+		`mysqladmin -u root password 'ab'"'"'hunter2x'`,
+		`password "abc"hunter2x`,
+		`sh -c 'mysqladmin password 'hunter2x''`,
+		`sh -c "mysqladmin password "ab"hunter2x"`,
+		`sh -c 'login --password ${X:-'hunter2x'}'`,
+		`ok ? password "hunter2x" : null`,
+		`INSERT INTO s VALUES ('smtp_password', 'it''s hunter2x');`,
+		`INSERT INTO s VALUES ('mode','a'),('smtp_password','hunter2x'),('x','y');`,
+		`CREATE USER MAPPING FOR me SERVER s OPTIONS (user 'me', password 'hunter2x');`,
+		`psql "host=db password='hunter2x' dbname=app"`,
+		`curl -H 'X-Api-Key: hunter2x' http://h`,
+		`'password' => env('DB_PASSWORD', 'hunter2x'),`,
+		`{"json":"{\"password\":\"hunter2x\",\"a\":1}"}`,
+		`fastcgi_param DB_PASSWORD "hunter2x";`,
+		`sasl.jaas.config=org.apache.X required username="a" password="hunter2x";`,
+	} {
+		assert.NotContains(t, mask(t, "a.txt", content+"\n", false), "hunter2x", content)
+		block := "x: |\n  " + content + "\n"
+		assert.NotContains(t, mask(t, "a.yaml", block, false), "hunter2x", content)
+	}
+	compose := "services:\n  a:\n    command: sh -c 'mysql -p\"$${DB_PASSWORD:-\"hunter2x\"}\" app'\n"
+	assert.NotContains(t, mask(t, "compose.yaml", compose, true), "hunter2x")
+}
+
+func TestCastsAreNotKeys(t *testing.T) {
+	for content, want := range map[string]string{
+		`VALUES ('smtp_password', 'x1'::text)`:                     `VALUES ('smtp_password', '***'::text)`,
+		`(1, 'db_password', 'x1'::character varying),`:             `(1, 'db_password', '***'::character varying),`,
+		`set_config('app.password', 'x1'::text, false)`:            `set_config('app.password', '***'::text, false)`,
+		`jsonb_build_object('user', 'me', 'password', 'x1'::text)`: `jsonb_build_object('user', 'me', 'password', '***'::text)`,
+	} {
+		assert.Equal(t, want, mask(t, "a.sql", content, false))
+	}
+}
+
 func TestLongLines(t *testing.T) {
 	const count = 10000
 	var list, object strings.Builder
@@ -78,6 +126,7 @@ func TestLongLines(t *testing.T) {
 	assert.True(t, mask(t, "a.js", names, false) == names)
 	assert.NotContains(t, mask(t, "a.js", objects, false), "hunter-")
 	assert.NotContains(t, mask(t, "a.yaml", "a: '"+objects+"'\n", false), "hunter-")
+	assert.NotContains(t, mask(t, "a.sh", "run \\\n"+strings.Repeat("  --password hunter-1 \\\n", 4*count)+"  x\n", false), "hunter-")
 	// This takes a fraction of a second unless lines are scanned again for each match.
 	assert.Less(t, time.Since(start), time.Minute)
 }

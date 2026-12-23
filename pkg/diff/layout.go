@@ -101,9 +101,10 @@ func (l *layout) findQuotes() {
 // is a bracket, or a string if quote is set.
 type bracketScan struct {
 	*layout
-	levels  []bracketLevel
-	strings []int
-	next    map[byte]int
+	levels []bracketLevel
+	// strings and expansions hold the indexes of the levels that are strings and ${ or $( brackets.
+	strings, expansions []int
+	next                map[byte]int
 }
 
 type bracketLevel struct {
@@ -129,6 +130,9 @@ func (l *layout) findBrackets() {
 			s.quote(c, i)
 		case '(', '[', '{':
 			parent := s.top().visible
+			if i > 0 && l.text[i-1] == '$' {
+				s.expansions = append(s.expansions, len(s.levels))
+			}
 			s.push(bracketLevel{index: len(l.brackets), visible: len(l.brackets)}, i)
 			l.brackets = append(l.brackets, bracket{pos: i, parent: parent})
 		case ')', ']', '}':
@@ -165,12 +169,20 @@ func (s *bracketScan) closeLevels(from, pos int) {
 		}
 	}
 	s.levels = s.levels[:from]
+	for len(s.expansions) > 0 && s.expansions[len(s.expansions)-1] >= from {
+		s.expansions = s.expansions[:len(s.expansions)-1]
+	}
 	s.contexts = append(s.contexts, context{pos, s.top().visible})
 }
 
 func (s *bracketScan) quote(c byte, pos int) {
-	for _, level := range s.strings {
-		if s.levels[level].quote == c {
+	// A quote inside "${x:-"y"}" starts a nested string instead of closing the outer one.
+	expansion := -1
+	if len(s.expansions) > 0 {
+		expansion = s.expansions[len(s.expansions)-1]
+	}
+	for i := len(s.strings) - 1; i >= 0 && s.strings[i] > expansion; i-- {
+		if level := s.strings[i]; s.levels[level].quote == c {
 			s.closeLevels(level, pos)
 			return
 		}
@@ -223,7 +235,7 @@ func (l *layout) closingQuote(pos int, quote string, limit int) int {
 	return cached.to
 }
 
-// wordEnd returns the end of the shell word at pos, but at most limit.
+// wordEnd returns the end of the shell word at pos, but at most limit unless an expansion spans it.
 func (l *layout) wordEnd(pos, limit int) int {
 	if w := l.word; w.limit == limit && w.from <= pos && pos < w.to && l.quotes[w.from] == l.quotes[pos] {
 		return w.to
@@ -248,9 +260,10 @@ func (l *layout) findWordEnd(pos, limit int) int {
 		case '$':
 			if i+1 < limit && (l.text[i+1] == '{' || l.text[i+1] == '(') {
 				after, closed := l.bracketEnd(i + 1)
-				if !closed || after > limit {
+				if !closed || after > l.lineEnd(i) {
 					return limit
 				}
+				limit = max(limit, after)
 				i = after - 1
 			}
 		}
