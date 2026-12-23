@@ -25,6 +25,8 @@ const (
 	ingressTLSFallback = "localhost"
 	// ingressDNSRefresh is how long a recreated container may be unknown to the proxy.
 	ingressDNSRefresh = "1s"
+	// ingressAmbiguousPath matches paths that do not start with a slash or that have a dot segment.
+	ingressAmbiguousPath = `^(?:[^/]|$)|[/\\]\.\.?(?:[/\\]|$)`
 )
 
 // ingressRewrite holds templates for the path and the query.
@@ -82,6 +84,16 @@ func pathMatch(name, pattern string) []any {
 	return []any{caddyObject{"path_regexp": caddyObject{"name": name, "pattern": pattern}}}
 }
 
+// refuseAmbiguousPath is needed because Caddy matches the cleaned path, which can lack a trailing
+// slash, but forwards the original one. A backend could then serve a path of another rule.
+func refuseAmbiguousPath() caddyObject {
+	return caddyObject{
+		"match":    []any{caddyObject{"vars_regexp": caddyObject{"{http.request.uri.path}": caddyObject{"pattern": ingressAmbiguousPath}}}},
+		"handle":   []any{staticResponse(http.StatusBadRequest, "The path must start with a slash and have no dot segments.")},
+		"terminal": true,
+	}
+}
+
 // handlers rewrite the path like nginx, which matches and inserts unescaped text. Caddy unescapes the
 // new path and cuts it at a question or number sign, so these signs are escaped once more before.
 func (r *ingressRewrite) handlers(pattern string) []any {
@@ -102,6 +114,7 @@ func (r *ingressRewrite) handlers(pattern string) []any {
 			caddyObject{"group": ingressRewriteName, "match": pathMatch(ingressRewriteName, pattern), "handle": []any{rewrite}},
 			// The escaped signs can keep the pattern from matching again.
 			caddyObject{"group": ingressRewriteName, "handle": []any{staticResponse(http.StatusServiceUnavailable, "teachart cannot rewrite this path.")}},
+			refuseAmbiguousPath(),
 		}},
 	}
 }
@@ -213,7 +226,7 @@ func (p *ingressProxy) hostRoutes(host *ingressHost, https bool) []any {
 }
 
 func (p *ingressProxy) server(https bool) caddyObject {
-	var routes []any
+	routes := []any{refuseAmbiguousPath()}
 	for _, name := range p.hostNames() {
 		host := p.hosts[name]
 		handle := []any{caddyObject{"handler": "subroute", "routes": p.hostRoutes(host, https)}}
@@ -222,7 +235,7 @@ func (p *ingressProxy) server(https bool) caddyObject {
 		}
 		route := caddyObject{"handle": handle, "terminal": true}
 		if name != "" {
-			route["match"] = []any{caddyObject{"host": []string{name}}}
+			route["match"] = []any{caddyObject{"host": []string{name, name + "."}}}
 		}
 		routes = append(routes, route)
 	}

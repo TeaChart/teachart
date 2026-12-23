@@ -516,6 +516,7 @@ The hosts file has no wildcards. For a host such as `*.example.com`, add each na
 
 | Status | Reason |
 |---|---|
+| `400` | The path has a `.` or `..` segment, also if it is encoded or a rewrite creates it. Browsers and `curl` resolve such segments before they send a request |
 | `404` | No rule matches and there is no default backend, or the host has no TLS and was requested on the HTTPS port |
 | `502` | The application is not ready yet, or its service is not installed. The proxy does not wait for applications and needs no restart once they are ready |
 | `503` | teachart cannot serve this path correctly: its backend cannot be resolved, or an Ingress restricts access to it, see "Ingress annotations". The conversion prints a warning |

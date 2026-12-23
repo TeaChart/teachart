@@ -48,6 +48,27 @@ spec:
             pathType: Prefix
             backend:
               {{- include "ingress-chart.api" . | nindent 14 }}
+    - host: {{ .Values.annotations.rewriteHost | quote }}
+      http:
+        paths:
+          - path: /private/(.*)
+            pathType: ImplementationSpecific
+            backend:
+              {{- include "ingress-chart.api" . | nindent 14 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: public
+spec:
+  rules:
+    - host: {{ .Values.annotations.rewriteHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              {{- include "ingress-chart.web" . | nindent 14 }}
 ---
 apiVersion: v1
 kind: Secret

@@ -26,7 +26,7 @@ A standard Helm chart for testing `--ingress`. Every service runs the public ima
 | `tls.missingHost` | `missing.example.test` | Goes to `api`; its Secret is not in the chart |
 | `tls.mismatchHost` | empty | Another host for `web` that uses `tls.certificate` |
 | `tls.anyHost` | `false` | Adds a TLS rule without a host, which goes to `api` |
-| `annotations.enabled` | `false` | Adds `rewrite.example.test` (`/old/...` becomes `/new/...` at `api`), `https-backend.example.test`, and `/restricted` on `http.webHost`, which must return 503 |
+| `annotations.enabled` | `false` | Adds `rewrite.example.test` (`/old/...` becomes `/new/...` at `api`, `/private/...` must return 503, other paths go to `web`), `https-backend.example.test`, and `/restricted` on `http.webHost`, which must return 503 |
 | `invalidBackend.enabled` | `false` | Adds `/invalid` on `http.webHost` for a Service that does not exist, which must return 503 |
 
 `annotations.enabled` generates a new backend certificate on every render, so an upgrade always recreates `https-backend`. It and `invalidBackend.enabled` cause warnings that fail `--strict`; the other values do not.

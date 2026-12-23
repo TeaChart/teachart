@@ -214,6 +214,8 @@ func TestIngressRoutes(t *testing.T) {
 		{"api.example.test", "/", "api"},
 		{"api.example.test", "/other", "api"},
 		{"one.wild.example.test", "/only", "web"},
+		{"api.example.test.", "/", "api"},
+		{"one.wild.example.test.", "/only", "web"},
 	} {
 		waitForService(t, p.http(route.host, route.path), route.service, nil)
 	}
@@ -391,10 +393,13 @@ func TestIngressCertificates(t *testing.T) {
 			t.Errorf("%s did not serve exactly the certificate of the chart", host)
 		}
 	}
-	redirect := requireStatus(t, p.http("secure.example.test", "/path?query=1"), http.StatusPermanentRedirect)
-	if want := p.https("secure.example.test", "/path?query=1"); redirect.Location != want {
-		t.Errorf("HTTP redirects to %s, want %s", redirect.Location, want)
+	for _, host := range []string{"secure.example.test", "secure.example.test."} {
+		redirect := requireStatus(t, p.http(host, "/path?query=1"), http.StatusPermanentRedirect)
+		if want := p.https(host, "/path?query=1"); redirect.Location != want {
+			t.Errorf("HTTP redirects to %s, want %s", redirect.Location, want)
+		}
 	}
+	waitForService(t, p.https("secure.example.test.", "/"), "web", &tls.Config{RootCAs: ownRoots})
 
 	waitForService(t, p.https("missing.example.test", "/"), "api", insecure)
 	var unknown x509.UnknownAuthorityError
@@ -457,4 +462,17 @@ func TestIngressAnnotationBehaviour(t *testing.T) {
 		requireStatus(t, p.http("web.example.test", path), http.StatusServiceUnavailable)
 	}
 	waitForService(t, p.http("web.example.test", "/restricted-not"), "web", nil)
+
+	// The rules of this host are regular expressions, and its other paths are public.
+	waitForService(t, p.http("rewrite.example.test", "/"), "web", nil)
+	for _, path := range []string{"/private/", "/private/x", "//private/", "/private//", "/%70rivate/"} {
+		requireStatus(t, p.http("rewrite.example.test", path), http.StatusServiceUnavailable)
+		requireStatus(t, p.http("rewrite.example.test.", path), http.StatusServiceUnavailable)
+	}
+	for _, path := range []string{
+		"/private/.", "/private/./", "/private/x/..", "/private/%2e", "/private/x/%2E%2e", "/private%2F.",
+		"/../private/", "/x/%2e%2e/private/", "/x%5C..%5Cprivate/", "/private/x%5C..", "/old/x/..", "/old/%2e%2e/private/",
+	} {
+		requireStatus(t, p.http("rewrite.example.test", path), http.StatusBadRequest)
+	}
 }

@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -81,7 +82,8 @@ func proxyFiles(r *Result) map[string]File {
 
 type caddyMatch struct {
 	Host       []string
-	PathRegexp struct{ Name, Pattern string } `json:"path_regexp"`
+	PathRegexp struct{ Name, Pattern string }      `json:"path_regexp"`
+	VarsRegexp map[string]struct{ Pattern string } `json:"vars_regexp"`
 }
 
 type caddyHandler struct {
@@ -148,22 +150,30 @@ func matchesHost(patterns []string, host string) bool {
 	return len(patterns) == 0 || slices.Contains(patterns, host) || slices.Contains(patterns, "*."+parent)
 }
 
-// serve evaluates the subset of the Caddy configuration that the proxy uses.
-func serve(t *testing.T, routes []caddyRoute, host, path string) []caddyHandler {
+// serve evaluates the subset of the Caddy configuration that the proxy uses, for an unescaped path.
+func serve(t *testing.T, routes []caddyRoute, host, uriPath string) []caddyHandler {
 	t.Helper()
+	// Caddy cleans the path for path_regexp, but not for vars_regexp.
+	cleaned := path.Clean(uriPath)
+	if cleaned != "/" && strings.HasSuffix(uriPath, "/") {
+		cleaned += "/"
+	}
 	for _, route := range routes {
 		if len(route.Match) > 0 {
 			match := route.Match[0]
-			if !matchesHost(match.Host, host) || !regexp.MustCompile(match.PathRegexp.Pattern).MatchString(path) {
+			if !matchesHost(match.Host, host) || !regexp.MustCompile(match.PathRegexp.Pattern).MatchString(cleaned) {
+				continue
+			}
+			if vars, ok := match.VarsRegexp["{http.request.uri.path}"]; ok && !regexp.MustCompile(vars.Pattern).MatchString(uriPath) {
 				continue
 			}
 		}
 		if route.Handle[0].Handler == "subroute" {
-			return serve(t, route.Handle[0].Routes, host, path)
+			return serve(t, route.Handle[0].Routes, host, uriPath)
 		}
 		return route.Handle
 	}
-	t.Fatalf("no route for %s%s", host, path)
+	t.Fatalf("no route for %s%s", host, uriPath)
 	return nil
 }
 
@@ -334,6 +344,54 @@ func TestIngressRouting(t *testing.T) {
 		ingressRule("a.test", ingressPath("/", "Prefix", "web")))))
 	assert.Equal(t, []string{`skipped the rules of Ingress demo for host "{http.request.host}": Kubernetes does not accept this host name`}, messagesOf(r, WarningSkip))
 	assert.NotContains(t, string(proxyFiles(r)["caddy.json"].Content), `"{http.request.host}"`)
+}
+
+func TestIngressAmbiguousRequests(t *testing.T) {
+	const web, api = "web:8080", "api:9090"
+	r := convertIngress(t, Options{}, webAndAPIWorkloads(),
+		ingressDoc("public", "nginx.ingress.kubernetes.io/use-regex: \"true\"", ingressRules(
+			ingressRule("a.test", ingressPath("/", "Prefix", "web")))),
+		ingressDoc("private", "nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8", ingressRules(
+			ingressRule("a.test", ingressPath("/admin/", "ImplementationSpecific", "api"), ingressPath("/private/(.*)", "ImplementationSpecific", "api")))),
+		ingressDoc("plain", "", "tls: [{hosts: [tls.test, \"*.tls.test\"]}]\n"+ingressRules(
+			ingressRule("b.test", ingressPath("/", "Prefix", "web"), ingressPath("/exact/", "Exact", "api")),
+			ingressRule("*.w.test", ingressPath("/", "Prefix", "api")),
+			ingressRule("tls.test", ingressPath("/", "Prefix", "api")),
+			ingressRule("*.tls.test", ingressPath("/", "Prefix", "api")),
+			ingressRule("", ingressPath("/", "Prefix", "web")))))
+	want := map[string]string{
+		"a.test/admin/":        "503",
+		"a.test//admin/":       "503",
+		"a.test/admin//":       "503",
+		"a.test/private//x":    "503",
+		"a.test/admin":         web,
+		"a.test/.well-known/x": web,
+		"a.test/a../..b/...":   web,
+		"b.test/exact/":        api,
+		"b.test//exact//":      api,
+		"b.test/exact":         web,
+		"b.test/%2e":           web,
+		"a.test./admin/":       "503",
+		"b.test./exact/":       api,
+		"one.w.test./":         api,
+		"w.test./":             web,
+	}
+	for _, path := range []string{
+		"/.", "/..", "/admin/.", "/admin/./", "/admin/x/..", "/admin/x/../", "/private/x/..", "/exact/.", "/x/../exact/",
+		"/../admin/", "/../../admin/", "//../admin/", "/x//../admin/", `/x\..\admin/`, `/admin/x\..`, `/admin/.\`, `/\..`,
+	} {
+		want["a.test"+path], want["b.test"+path], want["other.test"+path] = "400", "400", "400"
+	}
+	assertAnswers(t, r, "http", want)
+	assert.Equal(t, "400", answer(t, r, "http", "a.test", ""))
+	assert.Equal(t, "400", answer(t, r, "http", "a.test", "*"))
+
+	for _, host := range []string{"tls.test.", "one.tls.test."} {
+		assert.Equal(t, "308", answer(t, r, "http", host, "/"), host)
+	}
+	assertAnswers(t, r, "https", map[string]string{
+		"tls.test./": api, "one.tls.test./": api, "b.test./": "404", "tls.test/x/.": "400",
+	})
 }
 
 func TestIngressBackends(t *testing.T) {
@@ -565,7 +623,11 @@ func rewritten(t *testing.T, r *Result, host, path string) string {
 	for i, group := range regexp.MustCompile(handlers[1].Routes[0].Match[0].PathRegexp.Pattern).FindStringSubmatch(path) {
 		target = strings.ReplaceAll(target, fmt.Sprintf("{http.regexp.rewrite.%d}", i), group)
 	}
-	return replace(last, (&url.URL{Path: unescape(target)}).EscapedPath())
+	path = replace(last, (&url.URL{Path: unescape(target)}).EscapedPath())
+	if regexp.MustCompile(handlers[1].Routes[2].Match[0].VarsRegexp["{http.request.uri.path}"].Pattern).MatchString(unescape(path)) {
+		return fmt.Sprint(handlers[1].Routes[2].Handle[0].StatusCode)
+	}
+	return path
 }
 
 func TestIngressClientCertificates(t *testing.T) {
@@ -657,6 +719,10 @@ func TestIngressAnnotations(t *testing.T) {
 		accents := one(nginx+"rewrite-target: $2", ingressRules(ingressRule("a.test", ingressPath("/café(/|$)(.*)", "ImplementationSpecific", "api"), ingressPath("/100%(/|$)", "ImplementationSpecific", "api"))))
 		assert.Equal(t, "/x", rewritten(t, accents, "a.test", "/caf%C3%A9/x"))
 		assert.Equal(t, "503", rewritten(t, accents, "a.test", "/100%25"))
+		dots := one(nginx+"rewrite-target: /app/$1", ingressRules(ingressRule("a.test", ingressPath("/x(.*)", "ImplementationSpecific", "api"))))
+		assert.Equal(t, "/app/.y", rewritten(t, dots, "a.test", "/x.y"))
+		assert.Equal(t, "400", rewritten(t, dots, "a.test", "/x../y"))
+		assert.Equal(t, "400", rewritten(t, dots, "a.test", "/x%2e"))
 		assert.Equal(t, []string{"path /100%(/|$) of host a.test in Ingress demo: the proxy cannot match %, # and ? when it applies rewrite-target; such requests may return 503"}, messagesOf(accents, WarningSkip))
 		query := one(nginx+"rewrite-target: '/find?q=$1'", ingressRules(ingressRule("a.test", ingressPath("/(.*)", "ImplementationSpecific", "api"))))
 		assert.Equal(t, "/find?q={http.regexp.path.1}&{http.request.uri.query}", serve(t, proxyConfig(t, query).Apps.HTTP.Servers["http"].Routes, "a.test", "/x")[1].Routes[0].Handle[0].URI)
