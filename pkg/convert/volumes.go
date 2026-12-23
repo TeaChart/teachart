@@ -91,7 +91,7 @@ func (c *converter) addVolumePermissions(w *workload) {
 	}
 	switch {
 	case len(w.claimSubPaths) > 0:
-		helper.Command = types.ShellCommand{"sh", "-c", c.subPathScript(w, commands, mount)}
+		helper.Command = types.ShellCommand{"sh", "-c", c.subPathScript(w, helper, commands, mount)}
 	case len(claims) > 0:
 		helper.Command = types.ShellCommand{"sh", "-c", strings.Join(commands, " && ")}
 	default:
@@ -109,6 +109,8 @@ func (c *converter) addVolumePermissions(w *workload) {
 	w.allServices = append(w.allServices, name)
 }
 
+// subPathGuard reports the Docker name of the volume, which an override file may set. It is not visible
+// to the container if the volume has driver options.
 const subPathGuard = `guard() {
   volume=$1 root=$2
   shift 2
@@ -116,14 +118,15 @@ const subPathGuard = `guard() {
     if [ -e "$root/$dir" ]; then return; fi
   done
   if [ -z "$(ls -A "$root" | grep -vxF lost+found)" ]; then return; fi
-  echo "ERROR: volume $volume has data at its root, but none of the sub-directories of this release exists: $*" >&2
+  name=$(awk -v root="$root" '$5 == root && $4 ~ "/volumes/[^/]+/_data$" { n = split($4, dirs, "/"); print dirs[n-1] }' /proc/self/mountinfo)
+  echo "ERROR: Docker volume ${name:-${COMPOSE_PROJECT_NAME}_$volume} has data at its root, but none of the sub-directories of this release exists: $*" >&2
   echo "An earlier teachart version may have mounted the whole volume. Nothing was changed. Move the data into the sub-directory as described in the teachart README, or delete the volume if you do not need the data, then run teachart again." >&2
   exit 1
 }`
 
 // subPathScript creates the missing sub-directories, which Docker does not do. Other helpers may
 // create the same ones at the same time, and existing ones may need stricter modes.
-func (c *converter) subPathScript(w *workload, commands []string, mount func(string) string) string {
+func (c *converter) subPathScript(w *workload, helper *types.ServiceConfig, commands []string, mount func(string) string) string {
 	var guards, dirs []string
 	for _, volume := range sortedKeys(w.claimSubPaths) {
 		root := mount(volume)
@@ -148,6 +151,8 @@ func (c *converter) subPathScript(w *workload, commands []string, mount func(str
 	}
 	script := []string{"set -eu"}
 	if len(guards) > 0 {
+		// Compose fills in the name of the project that it runs.
+		helper.Environment = types.MappingWithEquals{"COMPOSE_PROJECT_NAME": nil}
 		script = append(script, subPathGuard)
 		script = append(script, guards...)
 	}

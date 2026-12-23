@@ -238,6 +238,7 @@ spec:
 		assert.NotContains(t, stderr, "subPath")
 		requireSubPaths(t, p, map[string]string{"db": "pg"}, map[string][]string{"db": {"pg"}})
 		installed := p.client.project.Services
+		assert.Equal(t, "demo", *installed["db-volume-permissions"].Environment["COMPOSE_PROJECT_NAME"])
 		p.mustRun(newUpgradeCmd)
 		assert.Equal(t, installed["db-volume-permissions"].Command, p.client.project.Services["db-volume-permissions"].Command)
 

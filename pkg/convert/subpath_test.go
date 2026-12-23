@@ -231,6 +231,9 @@ func TestClaimSubPathGuard(t *testing.T) {
 	assert.Equal(t, recorded, first.SubPathVolumes)
 	requireGuard(first, "db-0", "'data' /teachart-volumes/0 'a/conf' 'pg'")
 	requireGuard(first, "db-1", "'data-db-1' /teachart-volumes/0 'a/conf' 'pg'")
+	helper := reloadCompose(t, first).Services["db-0-volume-permissions"]
+	assert.Equal(t, types.NewMappingWithEquals([]string{"COMPOSE_PROJECT_NAME=demo"}), helper.Environment)
+	assert.Equal(t, first.Project.Services["db-0-volume-permissions"].Command, helper.Command)
 
 	same := upgrade(first.VolumeOwners, first.SubPathVolumes, "pg")
 	assert.Equal(t, recorded, same.SubPathVolumes)
@@ -251,5 +254,7 @@ func TestClaimSubPathGuard(t *testing.T) {
 	require.Len(t, mixed.Warnings, 1)
 
 	standalone := convertManifest(t, claimedDeployment("db", "[{name: data, mountPath: /pg, subPath: pg}]"))
-	assert.NotContains(t, standalone.Project.Services["db-volume-permissions"].Command[2], "guard")
+	helper = standalone.Project.Services["db-volume-permissions"]
+	assert.NotContains(t, helper.Command[2], "guard")
+	assert.Empty(t, helper.Environment)
 }
