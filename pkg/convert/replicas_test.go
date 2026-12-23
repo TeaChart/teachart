@@ -32,9 +32,9 @@ services:
   headless: true
   selector: [cache-0, cache-1, cache-2]
   ports: [{name: client, port: 6379, targetPort: client}]`), doc[kubeKey])
-	require.Len(t, result.Project.Services, 3)
+	require.Len(t, result.Project.Services, 4)
 	assert.Equal(t, "10.213.0.0/16", result.Project.Networks["default"].Ipam.Config[0].Subnet)
-	require.Len(t, result.Warnings, 4)
+	require.Len(t, result.Warnings, 1)
 	for i := range 3 {
 		name := fmt.Sprintf("cache-%d", i)
 		svc := result.Project.Services[name]
@@ -50,11 +50,11 @@ services:
 			}
 		}
 		if i == 0 {
-			assert.Empty(t, svc.DependsOn)
+			assert.Equal(t, []string{"teachart-probe"}, svc.GetDependencies())
 		} else {
-			assert.Equal(t, "service_started", svc.DependsOn[fmt.Sprintf("cache-%d", i-1)].Condition)
+			assert.Equal(t, "service_healthy", svc.DependsOn[fmt.Sprintf("cache-%d", i-1)].Condition)
 		}
-		require.Len(t, svc.Volumes, 1)
+		require.Len(t, svc.Volumes, 2)
 		volumeName := []string{"data", "data-cache-1", "data-cache-2"}[i]
 		assert.Equal(t, volumeName, svc.Volumes[0].Source)
 		volume := doc["volumes"].(map[string]any)[volumeName]
@@ -73,6 +73,8 @@ container:
 livenessProbe: {httpGet: {path: /health, port: 8080}, timeoutSeconds: 3}
 readinessProbe: {tcpSocket: {port: client}}
 startupProbe: {grpc: {port: 9090}}
+composeOnlyHealthcheck: true
+excludeVolumes: [/.teachart-probe]
 statefulSet:
   name: cache
   serviceName: peers

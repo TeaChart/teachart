@@ -128,7 +128,7 @@ func (b *builder) checkReference(u *unit, kind, path string, entry object) {
 				delete(nested, "create_host_path")
 			}
 			source, _ := entry["source"].(string)
-			if ctx := u.ext.PodSecurityContext; b.volumes[source].EmptyDir || ctx != nil && ctx.FSGroup != nil {
+			if ctx := u.ext.PodSecurityContext; b.volumes[source].EmptyDir || ctx != nil && ctx.FSGroup != nil || nested["subpath"] != nil {
 				// Kubernetes never copies image contents into these volumes.
 				delete(nested, "nocopy")
 			}
@@ -261,7 +261,11 @@ func (b *builder) security(u *unit) object {
 
 func (b *builder) probes(u *unit, c object) {
 	h := u.svc.HealthCheck
-	if h != nil && !h.Disable && len(h.Test) > 1 {
+	if u.ext.ComposeOnlyHealthcheck {
+		if h != nil && !h.Disable && u.ext.LivenessProbe == nil {
+			b.warn(convert.WarningSkip, "%s: skipped healthcheck, it works only in Compose and x-kubernetes has no livenessProbe", u.key)
+		}
+	} else if h != nil && !h.Disable && len(h.Test) > 1 {
 		cmd := []string(h.Test[1:])
 		if h.Test[0] == "CMD-SHELL" {
 			cmd = []string{"/bin/sh", "-c", strings.Join(cmd, " ")}

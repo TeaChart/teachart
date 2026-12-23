@@ -48,11 +48,7 @@ func needsVolumePermissions(pod corev1.PodSpec) bool {
 }
 
 func (c *converter) addVolumePermissions(w *workload) {
-	base := w.primaryService + "-volume-permissions"
-	name := base
-	for i := 1; c.services[name] != nil; i++ {
-		name = fmt.Sprintf("%s-%d", base, i)
-	}
+	name := c.freeServiceName(w.primaryService + "-volume-permissions")
 	helper := &types.ServiceConfig{
 		Name:       name,
 		Image:      volumePermissionsImage,
@@ -60,8 +56,13 @@ func (c *converter) addVolumePermissions(w *workload) {
 		Restart:    restartNever,
 		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
 	}
+	targets := map[string]string{}
 	mount := func(source string) string {
+		if target, ok := targets[source]; ok {
+			return target
+		}
 		target := fmt.Sprintf("/teachart-volumes/%d", len(helper.Volumes))
+		targets[source] = target
 		helper.Volumes = append(helper.Volumes, types.ServiceVolumeConfig{
 			Type:   types.VolumeTypeVolume,
 			Source: source,
@@ -72,22 +73,33 @@ func (c *converter) addVolumePermissions(w *workload) {
 		return target
 	}
 	var emptyDirs, claims []string
-	for _, source := range slices.Compact(slices.Sorted(maps.Values(w.sharedVolumes))) {
-		emptyDirs = append(emptyDirs, mount(source))
+	if w.nonRoot {
+		for _, source := range slices.Compact(slices.Sorted(maps.Values(w.sharedVolumes))) {
+			emptyDirs = append(emptyDirs, mount(source))
+		}
 	}
 	for _, source := range sortedKeys(w.fsGroupVolumes) {
 		claims = append(claims, mount(source))
 	}
-	helper.Command = append(types.ShellCommand{"chmod", "0777"}, emptyDirs...)
+	var commands []string
+	if len(emptyDirs) > 0 {
+		commands = append(commands, "chmod 0777 "+strings.Join(emptyDirs, " "))
+	}
 	if len(claims) > 0 {
-		fsGroup, targets := *w.pod.SecurityContext.FSGroup, strings.Join(claims, " ")
-		script := fmt.Sprintf("chgrp %d %s && chmod g+rwxs %s", fsGroup, targets, targets)
-		if len(emptyDirs) > 0 {
-			script = strings.Join(helper.Command, " ") + " && " + script
-		}
-		helper.Command = types.ShellCommand{"sh", "-c", script}
+		list := strings.Join(claims, " ")
+		commands = append(commands, fmt.Sprintf("chgrp %d %s", *w.pod.SecurityContext.FSGroup, list), "chmod g+rwxs "+list)
+	}
+	switch {
+	case len(w.claimSubPaths) > 0:
+		helper.Command = types.ShellCommand{"sh", "-c", c.subPathScript(w, commands, mount)}
+	case len(claims) > 0:
+		helper.Command = types.ShellCommand{"sh", "-c", strings.Join(commands, " && ")}
+	default:
+		helper.Command = append(types.ShellCommand{"chmod", "0777"}, emptyDirs...)
+	}
+	if w.managesFSGroup() && len(claims)+len(w.claimSubPaths) > 0 {
 		for _, service := range w.allServices {
-			addGroup(c.services[service], fsGroup)
+			addGroup(c.services[service], *w.pod.SecurityContext.FSGroup)
 		}
 	}
 	for _, service := range w.allServices {
@@ -95,6 +107,64 @@ func (c *converter) addVolumePermissions(w *workload) {
 	}
 	c.services[name] = helper
 	w.allServices = append(w.allServices, name)
+}
+
+const subPathGuard = `guard() {
+  volume=$1 root=$2
+  shift 2
+  for dir; do
+    if [ -e "$root/$dir" ]; then return; fi
+  done
+  if [ -z "$(ls -A "$root" | grep -vxF lost+found)" ]; then return; fi
+  echo "ERROR: volume $volume has data at its root, but none of the sub-directories that this chart mounts: $*" >&2
+  echo "An earlier teachart version may have mounted the whole volume. Nothing was changed. Move the data into the sub-directory as described in the teachart README, or delete the volume if you do not need the data, then install again." >&2
+  exit 1
+}`
+
+// subPathScript creates the missing sub-directories, which Docker does not do. Other helpers may
+// create the same ones at the same time, and existing ones may need stricter modes.
+func (c *converter) subPathScript(w *workload, commands []string, mount func(string) string) string {
+	var guards, dirs []string
+	for _, volume := range sortedKeys(w.claimSubPaths) {
+		root := mount(volume)
+		subPaths := slices.Compact(slices.Sorted(slices.Values(w.claimSubPaths[volume])))
+		if c.isNewTemplateVolume(w, volume) {
+			guard := "guard " + shellQuote(volume) + " " + root
+			for _, subPath := range subPaths {
+				guard += " " + shellQuote(subPath)
+			}
+			guards = append(guards, guard)
+		}
+		for _, subPath := range subPaths {
+			dir := root
+			for _, name := range strings.Split(subPath, "/") {
+				dir += "/" + name
+				if quoted := shellQuote(dir); !slices.Contains(dirs, quoted) {
+					dirs = append(dirs, quoted)
+				}
+			}
+		}
+	}
+	script := []string{"set -eu"}
+	if len(guards) > 0 {
+		script = append(script, subPathGuard)
+		script = append(script, guards...)
+	}
+	script = append(script, commands...)
+	loop := "for dir in " + strings.Join(dirs, " ") + "; do\n  if [ -e \"$dir\" ]; then continue; fi\n"
+	if w.managesFSGroup() {
+		loop += fmt.Sprintf(`  if mkdir "$dir"; then
+    chgrp %d "$dir"
+    chmod g+rwxs "$dir"
+  else
+    [ -e "$dir" ]
+  fi
+done`, *w.pod.SecurityContext.FSGroup)
+	} else {
+		script = append(script, "umask 0")
+		loop += "  mkdir \"$dir\" || [ -e \"$dir\" ]\ndone"
+	}
+	return strings.Join(append(script, loop), "\n") + "\n"
 }
 
 // volumeKey has a subPath only for an emptyDir split into one volume per subPath.
@@ -174,22 +244,36 @@ func (w *workload) countVolumeMounts() map[volumeKey]int {
 	return counts
 }
 
-// warnClaimSubPaths reports subPaths of volume claim templates once per StatefulSet. Mounting them
-// separately would hide data that existing installations keep at the root of the volume.
+// isWholeVolume reports whether the previous release mounted the whole volume of a claim template.
+// Mounting its subPaths would hide the data that it keeps at the root of the volume.
+func (c *converter) isWholeVolume(volume string) bool {
+	_, known := c.opts.PreviousVolumeOwners[volume]
+	return known && !slices.Contains(c.opts.PreviousSubPathVolumes, volume)
+}
+
+func (c *converter) isNewTemplateVolume(w *workload, volume string) bool {
+	return slices.Contains(slices.Collect(maps.Values(w.claimVolumes)), volume) && !slices.Contains(c.opts.PreviousSubPathVolumes, volume)
+}
+
+// warnClaimSubPaths reports subPaths of volume claim templates that are not mounted, once per StatefulSet.
 func (c *converter) warnClaimSubPaths(w *workload) {
-	if w.stateful == nil || w.ordinal > 0 {
-		return
-	}
 	for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
+		existing := c.isWholeVolume(w.claimVolumes[claim.Name])
 		paths := map[string]bool{}
+		skipsSubPath := false
 		for _, ctr := range slices.Concat(w.pod.InitContainers, w.pod.Containers) {
 			for _, mount := range ctr.VolumeMounts {
 				if mount.Name != claim.Name {
 					continue
 				}
 				subPath := cleanSubPath(mount.SubPath)
-				if mount.SubPathExpr != "" {
+				switch {
+				case mount.SubPathExpr != "":
 					subPath = mount.SubPathExpr
+				case subPath != "" && !existing:
+					continue
+				case subPath != "":
+					skipsSubPath = true
 				}
 				paths[subPath] = true
 			}
@@ -209,7 +293,13 @@ func (c *converter) warnClaimSubPaths(w *workload) {
 		case whole:
 			effect += ", so this path shares the same files with the other mounts of the claim"
 		}
-		c.warn(WarningSkip, "skipped subPath %s of volume claim template %s in StatefulSet %s: %s", strings.Join(names, ", "), claim.Name, w.stateful.Name, effect)
+		if skipsSubPath {
+			effect += ". The existing volume may keep its data at the root, see the README for how to move it to the subPath"
+		}
+		warning := Warning{WarningSkip, fmt.Sprintf("skipped subPath %s of volume claim template %s in StatefulSet %s: %s", strings.Join(names, ", "), claim.Name, w.stateful.Name, effect)}
+		if !slices.Contains(c.warnings, warning) {
+			c.warnings = append(c.warnings, warning)
+		}
 	}
 }
 
@@ -225,7 +315,11 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 	for _, mount := range ctr.VolumeMounts {
 		if name, found := w.claimVolumes[mount.Name]; found {
-			c.mountClaim(svc, w, name, mount)
+			if !hasSubPath(mount) || c.isWholeVolume(name) {
+				c.mountClaim(svc, w, name, mount)
+			} else if c.mountClaimSubPath(svc, w, name, mount) {
+				c.subPathVolumes[name] = true
+			}
 			continue
 		}
 		volume, ok := podVolumes[mount.Name]
@@ -329,25 +423,53 @@ func (c *converter) mountNamedVolume(svc *types.ServiceConfig, volume string, mo
 	})
 }
 
+func (w *workload) managesFSGroup() bool {
+	return w.nonRoot && w.pod.SecurityContext != nil && w.pod.SecurityContext.FSGroup != nil
+}
+
 func (c *converter) mountClaim(svc *types.ServiceConfig, w *workload, volume string, mount corev1.VolumeMount) {
-	ctx := w.pod.SecurityContext
-	managed := w.nonRoot && ctx != nil && ctx.FSGroup != nil
+	managed := w.managesFSGroup()
 	if managed {
 		w.fsGroupVolumes[volume] = true
 	}
 	c.mountNamedVolume(svc, volume, mount, managed)
 }
 
-func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *workload, source *corev1.PersistentVolumeClaimVolumeSource, mount corev1.VolumeMount) {
-	if mount.SubPath != "" {
-		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath on a persistent volume claim is not supported", mount.Name, svc.Name)
-		return
+func isInvalidSubPath(subPath string) bool {
+	return path.IsAbs(subPath) || slices.Contains(strings.Split(subPath, "/"), "..")
+}
+
+func hasSubPath(mount corev1.VolumeMount) bool {
+	return mount.SubPathExpr == "" && (cleanSubPath(mount.SubPath) != "" || isInvalidSubPath(mount.SubPath))
+}
+
+// mountClaimSubPath reports whether the subPath is one that Kubernetes accepts.
+func (c *converter) mountClaimSubPath(svc *types.ServiceConfig, w *workload, volume string, mount corev1.VolumeMount) bool {
+	if isInvalidSubPath(mount.SubPath) {
+		c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath %s must be a relative path without \"..\"", mount.Name, svc.Name, mount.SubPath)
+		return false
 	}
+	subPath := cleanSubPath(mount.SubPath)
+	w.claimSubPaths[volume] = append(w.claimSubPaths[volume], subPath)
+	c.mountNamedVolume(svc, volume, mount, true)
+	svc.Volumes[len(svc.Volumes)-1].Volume.Subpath = subPath
+	return true
+}
+
+func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *workload, source *corev1.PersistentVolumeClaimVolumeSource, mount corev1.VolumeMount) {
 	owner := c.reservePVC(w.namespace, source.ClaimName)
 	name := c.reserveVolume(source.ClaimName, owner)
-	if source.ReadOnly {
+	if mount.SubPathExpr != "" {
+		c.warn(WarningSkip, "skipped subPathExpr %s of volume mount %s in service %s: the whole volume is mounted instead", mount.SubPathExpr, mount.Name, svc.Name)
+	}
+	switch {
+	case hasSubPath(mount):
+		if !c.mountClaimSubPath(svc, w, name, mount) {
+			return
+		}
+	case source.ReadOnly:
 		c.mountNamedVolume(svc, name, mount, false)
-	} else {
+	default:
 		c.mountClaim(svc, w, name, mount)
 	}
 	if spec, ok := c.claims[owner]; ok {

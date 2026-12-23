@@ -35,6 +35,7 @@ type workload struct {
 	sharedVolumes  map[volumeKey]string
 	splitVolumes   map[string]bool
 	fsGroupVolumes map[string]bool
+	claimSubPaths  map[string][]string
 	nonRoot        bool
 	workloadID     string
 	podID          string
@@ -83,6 +84,9 @@ type converter struct {
 	volumeNames       map[string]string
 	serviceIdentities map[string]ServiceIdentity
 	secretEnv         map[string]map[string]bool
+	networkProbes     map[string]bool
+	probeService      string
+	subPathVolumes    map[string]bool
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
@@ -106,12 +110,17 @@ func newConverter(opts Options) *converter {
 		volumeNames:       map[string]string{},
 		serviceIdentities: map[string]ServiceIdentity{},
 		secretEnv:         map[string]map[string]bool{},
+		networkProbes:     map[string]bool{},
+		subPathVolumes:    map[string]bool{},
 		skipped:           map[skipGroup][]string{},
 	}
 	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
 		owner := opts.PreviousVolumeOwners[name]
 		c.reservedVolumes[name] = owner
 		c.volumeNames[owner] = name
+	}
+	for _, name := range opts.PreviousSubPathVolumes {
+		c.subPathVolumes[name] = true
 	}
 	return c
 }
@@ -326,7 +335,7 @@ func (c *converter) sortedFiles() []File {
 
 func (c *converter) addPreInstallDependencies() {
 	var preInstallServices []string
-	excluded := map[string]bool{}
+	excluded := map[string]bool{c.probeService: true}
 	for _, w := range c.workloads {
 		if !w.preInstall {
 			continue
@@ -350,4 +359,12 @@ func (c *converter) addDependency(svc *types.ServiceConfig, dependency string) {
 		svc.DependsOn = types.DependsOnConfig{}
 	}
 	svc.DependsOn[dependency] = types.ServiceDependency{Condition: conditionCompleted, Required: true}
+}
+
+func (c *converter) freeServiceName(base string) string {
+	name := base
+	for i := 1; c.services[name] != nil; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	return name
 }

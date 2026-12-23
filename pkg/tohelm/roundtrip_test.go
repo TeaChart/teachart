@@ -5,8 +5,10 @@ package tohelm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -932,6 +934,117 @@ func TestGroupAddWithoutPodSecurityContext(t *testing.T) {
 	for _, group := range []string{"1000", "docker"} {
 		require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped group_add " + group})
 	}
+}
+
+func TestNetworkProbesAndClaimSubPathsRoundTrip(t *testing.T) {
+	const manifest = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shared}
+spec: {accessModes: [ReadWriteMany], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    spec:
+      initContainers: [{name: prep, image: busybox, volumeMounts: [{name: files, mountPath: /prep, subPath: web/files}]}]
+      containers:
+        - name: web
+          image: nginx
+          ports: [{name: http, containerPort: 8080}]
+          livenessProbe: {httpGet: {path: "/live?x=$HOME", port: http, scheme: HTTPS, httpHeaders: [{name: Host, value: a.test}]}, timeoutSeconds: 3}
+          startupProbe: {httpGet: {path: /live, port: http}, failureThreshold: 30}
+          volumeMounts:
+            - {name: files, mountPath: /files, subPath: web/files}
+            - {name: files, mountPath: /logs, subPath: logs, readOnly: true}
+            - {name: files, mountPath: /all}
+      volumes: [{name: files, persistentVolumeClaim: {claimName: shared}}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: %d
+  serviceName: db
+  template:
+    spec:
+      containers:
+        - name: db
+          image: redis
+          livenessProbe: {tcpSocket: {port: 6379}, periodSeconds: 5}
+          readinessProbe: {tcpSocket: {port: 6379}}
+          volumeMounts: [{name: data, mountPath: /data, subPath: redis}]
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce]}}]
+`
+	mounts := func(list []core.VolumeMount) []core.VolumeMount {
+		list = slices.Clone(list)
+		for i := range list {
+			list[i].Name = ""
+		}
+		return list
+	}
+	for _, replicas := range []int{1, 2} {
+		content := fmt.Sprintf(manifest, replicas)
+		original := strings.Split(content, "\n---\n")
+		docs := map[string]string{"web": original[1], "db": original[2]}
+		wantPod := decode[apps.Deployment](t, docs, "web").Spec.Template.Spec
+		wantWeb := wantPod.Containers[0]
+		wantDB := decode[apps.StatefulSet](t, docs, "db").Spec.Template.Spec.Containers[0]
+
+		r, err := Convert(produce(t, content), "")
+		require.NoError(t, err)
+		for _, w := range r.Warnings {
+			if replicas > 1 && w.Kind == convert.WarningSkip {
+				require.Regexp(t, "^db-[01]: skipped (hostname|networks)$", w.Message)
+				continue
+			}
+			require.NotEqual(t, convert.WarningSkip, w.Kind, w.Message)
+		}
+		for file, content := range r.Files {
+			require.NotContains(t, file+content, "teachart-probe")
+			require.NotContains(t, file+content, "volume-permissions")
+		}
+		got := render(t, r)
+		require.ElementsMatch(t, []string{"PersistentVolumeClaim/shared", "Deployment/web", "StatefulSet/db"}, slices.Collect(maps.Keys(got)))
+
+		pod := decode[apps.Deployment](t, got, "Deployment/web").Spec.Template.Spec
+		require.Len(t, pod.InitContainers, 1)
+		require.Len(t, pod.Containers, 1)
+		web := pod.Containers[0]
+		require.Equal(t, wantWeb.LivenessProbe, web.LivenessProbe)
+		require.Equal(t, wantWeb.StartupProbe, web.StartupProbe)
+		require.Nil(t, web.ReadinessProbe)
+		require.Len(t, pod.Volumes, 1)
+		require.Equal(t, "shared", pod.Volumes[0].PersistentVolumeClaim.ClaimName)
+		require.ElementsMatch(t, mounts(wantWeb.VolumeMounts), mounts(web.VolumeMounts))
+		require.Equal(t, mounts(wantPod.InitContainers[0].VolumeMounts), mounts(pod.InitContainers[0].VolumeMounts))
+
+		sts := decode[apps.StatefulSet](t, got, "StatefulSet/db").Spec
+		require.EqualValues(t, replicas, *sts.Replicas)
+		require.Len(t, sts.VolumeClaimTemplates, 1)
+		require.Empty(t, sts.Template.Spec.Volumes)
+		db := sts.Template.Spec.Containers[0]
+		require.Equal(t, wantDB.LivenessProbe, db.LivenessProbe)
+		require.Equal(t, wantDB.ReadinessProbe, db.ReadinessProbe)
+		require.Equal(t, wantDB.VolumeMounts, db.VolumeMounts)
+	}
+}
+
+func TestComposeOnlyHealthcheckWithoutProbe(t *testing.T) {
+	p := produce(t, `apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers: [{name: web, image: nginx, livenessProbe: {tcpSocket: {port: 80}}}]
+`)
+	delete(p.Services["web"].Extensions[xkube.Key].(object), "livenessProbe")
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningSkip, Message: "web: skipped healthcheck, it works only in Compose and x-kubernetes has no livenessProbe"})
+	c := decode[apps.Deployment](t, render(t, r), "Deployment/web").Spec.Template.Spec.Containers[0]
+	require.Nil(t, c.LivenessProbe)
+	require.Nil(t, c.ReadinessProbe)
 }
 
 // eachLayout runs test with linked directories and with the file by file fallback.

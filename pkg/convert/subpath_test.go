@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -96,4 +97,140 @@ volumes: [{name: work, emptyDir: {}}, {name: work-tmp, emptyDir: {}}]`)
 	assert.Equal(t, map[string]string{"web-work-tmp": "team/Deployment/web/emptyDir/work/tmp"}, first.VolumeOwners)
 	second := convertRelease(t, first.VolumeOwners, pod("[{name: work-tmp, mountPath: /other}, {name: work-tmp, mountPath: /ro}, {name: work, mountPath: /tmp, subPath: tmp}, {name: work, mountPath: /cache, subPath: tmp}]"))
 	assert.Equal(t, map[string]string{"/tmp": "web-work-tmp", "/cache": "web-work-tmp", "/other": "web-work-tmp-1", "/ro": "web-work-tmp-1"}, volumeSources(second.Project.Services["web"]))
+}
+
+func claimedDeployment(name, mounts string) string {
+	return deployment(name, "containers: [{name: web, image: nginx, volumeMounts: "+mounts+"}]\nvolumes: [{name: data, persistentVolumeClaim: {claimName: shared}}]")
+}
+
+func claimedStatefulSet(mounts string) string {
+	return workloadManifest("apps/v1", "StatefulSet", "web", "serviceName: web\nvolumeClaimTemplates: [{metadata: {name: data}}]", "containers: [{name: web, image: nginx, volumeMounts: "+mounts+"}]")
+}
+
+func TestConvertPersistentClaimSubPaths(t *testing.T) {
+	manifests := map[string]func(string) string{
+		"shared": func(mounts string) string { return claimedDeployment("web", mounts) },
+		"data":   claimedStatefulSet,
+	}
+	for volume, manifest := range manifests {
+		t.Run(volume, func(t *testing.T) {
+			r := convertManifest(t, manifest(`[{name: data, mountPath: /pg, subPath: ./pg/}, {name: data, mountPath: /conf, subPath: a/b, readOnly: true}, {name: data, mountPath: /all}, {name: data, mountPath: /dot, subPath: .}]`))
+			assert.Empty(t, r.Warnings)
+			p := reloadCompose(t, r)
+			subPaths := map[string]string{}
+			for _, mount := range p.Services["web"].Volumes {
+				assert.Equal(t, volume, mount.Source)
+				assert.Equal(t, mount.Volume.Subpath != "", mount.Volume.NoCopy, mount.Target)
+				assert.Equal(t, mount.Target == "/conf", mount.ReadOnly)
+				subPaths[mount.Target] = mount.Volume.Subpath
+			}
+			assert.Equal(t, map[string]string{"/pg": "pg", "/conf": "a/b", "/all": "", "/dot": ""}, subPaths)
+			require.Len(t, p.Services["web-volume-permissions"].Volumes, 1)
+			assert.False(t, p.Services["web-volume-permissions"].Volumes[0].ReadOnly)
+			if volume == "data" {
+				assert.Equal(t, []string{"data"}, r.SubPathVolumes)
+			} else {
+				assert.Empty(t, r.SubPathVolumes)
+			}
+
+			for _, subPath := range []string{"/pg", "../pg", "a/../b", "a/.."} {
+				r := convertManifest(t, manifest("[{name: data, mountPath: /pg, subPath: "+subPath+"}, {name: data, mountPath: /all}]"))
+				assert.Equal(t, []Warning{{WarningSkip, "skipped volume mount data of service web: subPath " + subPath + ` must be a relative path without ".."`}}, r.Warnings)
+				require.Len(t, r.Project.Services["web"].Volumes, 1)
+				assert.NotContains(t, r.Project.Services, "web-volume-permissions")
+				assert.Empty(t, r.SubPathVolumes)
+			}
+		})
+	}
+
+	for volume, warning := range map[string]string{
+		"shared": "skipped subPathExpr $(POD) of volume mount data in service web: the whole volume is mounted instead",
+		"data":   "skipped subPath $(POD) of volume claim template data in StatefulSet web: the whole volume is mounted instead",
+	} {
+		r := convertManifest(t, manifests[volume]("[{name: data, mountPath: /pg, subPathExpr: $(POD)}]"))
+		assert.Equal(t, []Warning{{WarningSkip, warning}}, r.Warnings)
+		mounts := r.Project.Services["web"].Volumes
+		require.Len(t, mounts, 1)
+		assert.Equal(t, &types.ServiceVolumeVolume{}, mounts[0].Volume)
+	}
+}
+
+func TestClaimSubPathHelper(t *testing.T) {
+	pod := func(security string) string {
+		return deployment("web", security+`
+initContainers: [{name: prep, image: busybox, volumeMounts: [{name: data, mountPath: /x, subPath: "it's $d"}]}]
+containers:
+- name: web
+  image: nginx
+  volumeMounts: [{name: data, mountPath: /data, subPath: a/b}, {name: data, mountPath: /other, subPath: a/c}, {name: work, mountPath: /work}, {name: work, mountPath: /alias}]
+volumes: [{name: data, persistentVolumeClaim: {claimName: shared}}, {name: work, emptyDir: {}}]`)
+	}
+	const dirs = `for dir in '/teachart-volumes/%/a' '/teachart-volumes/%/a/b' '/teachart-volumes/%/a/c' '/teachart-volumes/%/it'\''s $d'; do
+  if [ -e "$dir" ]; then continue; fi
+`
+	const create = "  mkdir \"$dir\" || [ -e \"$dir\" ]\ndone\n"
+	for name, tc := range map[string]struct {
+		security, script string
+		volumes          []string
+	}{
+		"root":              {"", "set -eu\numask 0\n" + strings.ReplaceAll(dirs, "%", "0") + create, []string{"shared"}},
+		"root with fsGroup": {"securityContext: {runAsUser: 0, fsGroup: 2000}", "set -eu\numask 0\n" + strings.ReplaceAll(dirs, "%", "0") + create, []string{"shared"}},
+		"non-root":          {"securityContext: {runAsUser: 1000}", "set -eu\nchmod 0777 /teachart-volumes/0\numask 0\n" + strings.ReplaceAll(dirs, "%", "1") + create, []string{"web-work", "shared"}},
+		"non-root + fsGroup": {"securityContext: {runAsUser: 1000, fsGroup: 2000}", "set -eu\nchmod 0777 /teachart-volumes/0\n" + strings.ReplaceAll(dirs, "%", "1") + `  if mkdir "$dir"; then
+    chgrp 2000 "$dir"
+    chmod g+rwxs "$dir"
+  else
+    [ -e "$dir" ]
+  fi
+done
+`, []string{"web-work", "shared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := convertManifest(t, pod(tc.security))
+			assert.Empty(t, r.Warnings)
+			p := reloadCompose(t, r)
+			assertNoDependencyCycle(t, p)
+			helper := p.Services["web-volume-permissions"]
+			assert.Equal(t, types.ShellCommand{"sh", "-c", tc.script}, helper.Command)
+			var sources []string
+			for _, mount := range helper.Volumes {
+				sources = append(sources, mount.Source)
+				assert.Empty(t, mount.Volume.Subpath)
+			}
+			assert.Equal(t, tc.volumes, sources)
+			for _, service := range []string{"web", "web-init-prep"} {
+				assert.Equal(t, conditionCompleted, p.Services[service].DependsOn["web-volume-permissions"].Condition, service)
+				assert.Equal(t, name == "non-root + fsGroup", len(p.Services[service].GroupAdd) > 0, service)
+			}
+		})
+	}
+}
+
+func TestClaimSubPathGuard(t *testing.T) {
+	manifest := workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
+		"containers: [{name: db, image: postgres, volumeMounts: [{name: data, mountPath: /pg, subPath: pg}, {name: data, mountPath: /conf, subPath: a/conf}]}]")
+	script := func(r *Result, service string) string {
+		return r.Project.Services[service+"-volume-permissions"].Command[2]
+	}
+	first := convertManifest(t, manifest)
+	assert.Equal(t, []string{"data", "data-db-1"}, first.SubPathVolumes)
+	for service, volume := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
+		content := script(first, service)
+		call := "\nguard '" + volume + "' /teachart-volumes/0 'a/conf' 'pg'\n"
+		require.Contains(t, content, call)
+		assert.Less(t, strings.Index(content, call), strings.Index(content, "mkdir "))
+	}
+
+	second, err := Convert([]Input{{Name: "release.yaml", Content: manifest}}, Options{
+		ProjectName: "demo", PreviousVolumeOwners: first.VolumeOwners, PreviousSubPathVolumes: []string{"data", "gone"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"data", "gone"}, second.SubPathVolumes)
+	assert.NotContains(t, script(second, "db-0"), "guard")
+	assert.Equal(t, "pg", second.Project.Services["db-0"].Volumes[0].Volume.Subpath)
+	assert.NotContains(t, second.Project.Services, "db-1-volume-permissions")
+	assert.Empty(t, second.Project.Services["db-1"].Volumes[0].Volume.Subpath)
+	require.Len(t, second.Warnings, 1)
+
+	assert.NotContains(t, script(convertManifest(t, claimedDeployment("db", "[{name: data, mountPath: /pg, subPath: pg}]")), "db"), "guard")
 }

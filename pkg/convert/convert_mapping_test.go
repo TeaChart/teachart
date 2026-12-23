@@ -128,24 +128,19 @@ services:
 `,
 		},
 		{
-			name: "http and tcp liveness probes are skipped",
+			name: "grpc liveness probes are skipped",
 			manifest: deployment("web", `
 containers:
 - name: web
   image: nginx
-  livenessProbe: {httpGet: {path: /, port: 80}}
-- name: cache
-  image: redis
-  livenessProbe: {tcpSocket: {port: 6379}}
+  livenessProbe: {grpc: {port: 80}}
 `),
 			want: `
 services:
-  web-web: {image: nginx, deploy: {replicas: 1}}
-  web-cache: {image: redis, deploy: {replicas: 1}}
+  web: {image: nginx, deploy: {replicas: 1}}
 `,
 			wantWarnings: []string{
-				"skip: skipped httpGet livenessProbe of service web-web: only exec probes are converted",
-				"skip: skipped tcpSocket livenessProbe of service web-cache: only exec probes are converted",
+				"skip: skipped grpc livenessProbe of service web: only exec, httpGet and tcpSocket probes are converted",
 			},
 		},
 	})
