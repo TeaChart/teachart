@@ -457,6 +457,27 @@ func expandValue(value string, env types.MappingWithEquals) string {
 	})
 }
 
+func (c *converter) markSecretEnv(service, variable string) {
+	if c.secretEnv[service] == nil {
+		c.secretEnv[service] = map[string]bool{}
+	}
+	c.secretEnv[service][variable] = true
+}
+
+func (c *converter) expandsSecretEnv(service, value string) bool {
+	return slices.ContainsFunc(envReference.FindAllString(value, -1), func(match string) bool {
+		return match != "$$" && c.secretEnv[service][match[2:len(match)-1]]
+	})
+}
+
+func (c *converter) secretEnvNames() map[string][]string {
+	names := make(map[string][]string, len(c.secretEnv))
+	for service, variables := range c.secretEnv {
+		names[service] = sortedKeys(variables)
+	}
+	return names
+}
+
 func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
 	var inherited []corev1.EnvVar
 	index := map[string]int{}
@@ -489,6 +510,7 @@ func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSourc
 			data := secretData(secret)
 			for _, key := range sortedKeys(data) {
 				set(from.Prefix+key, string(data[key]))
+				c.markSecretEnv(service, from.Prefix+key)
 			}
 		}
 	}
@@ -508,6 +530,9 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 		source := variable.ValueFrom
 		switch {
 		case source == nil:
+			if c.expandsSecretEnv(service, variable.Value) {
+				c.markSecretEnv(service, variable.Name)
+			}
 			set(variable.Name, expandValue(variable.Value, env))
 		case source.ConfigMapKeyRef != nil:
 			ref := source.ConfigMapKeyRef
@@ -525,6 +550,8 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			set(variable.Name, value)
 		case source.SecretKeyRef != nil:
 			ref := source.SecretKeyRef
+			// The previous release may have had the value even if it is missing now.
+			c.markSecretEnv(service, variable.Name)
 			secret, ok := c.secrets[ref.Name]
 			if !ok {
 				c.warnMissingReference(service, "Secret", ref.Name, ref.Optional)

@@ -82,6 +82,7 @@ type converter struct {
 	reservedVolumes   map[string]string
 	volumeNames       map[string]string
 	serviceIdentities map[string]ServiceIdentity
+	secretEnv         map[string]map[string]bool
 
 	skipped  map[skipGroup][]string
 	warnings []Warning
@@ -104,6 +105,7 @@ func newConverter(opts Options) *converter {
 		reservedVolumes:   map[string]string{},
 		volumeNames:       map[string]string{},
 		serviceIdentities: map[string]ServiceIdentity{},
+		secretEnv:         map[string]map[string]bool{},
 		skipped:           map[skipGroup][]string{},
 	}
 	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
