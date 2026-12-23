@@ -445,7 +445,8 @@ teachart lint ./mychart -p demo
 | `emptyDir` | 磁盘卷挂载多次或与权限设置服务共享时使用同一个命名卷，否则使用匿名卷。如果该 `emptyDir` 的所有挂载都使用 `subPath` 且互不嵌套，则每个 `subPath` 视为一个独立的 `emptyDir`。`medium: Memory` 在 Pod 中只挂载一次时使用 tmpfs。扩容限制见下文 |
 | hostPath | 绑定挂载相同路径 |
 | 所有工作负载 | 加入同一个默认网络 |
-| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
+| Ingress（`networking.k8s.io/v1`） | 指定 `--ingress` 时，为所有 Ingress 生成一个反向代理服务，见“Ingress”。未指定时跳过，警告中会提示可以使用该参数 |
+| HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、CRD 及其他未知类型 | 跳过。每种类型显示一条警告，说明跳过的资源数量 |
 
 对于挂载了 `emptyDir`，或设置了 `fsGroup` 并挂载 PVC 的 Pod，如果任一普通容器或初始化容器的 `runAsUser` 非零或 `runAsNonRoot` 为 `true`，
 teachart 会添加一个一次性 Compose 服务 `<service>-volume-permissions`。其中 `<service>` 是第一个普通容器的服务名，重名时会追加数字后缀。
@@ -474,6 +475,88 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
 由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。
 拆分为独立服务的副本可以各自使用权限设置服务。
+
+#### Ingress
+
+指定 `--ingress` 后，teachart 会在项目中添加一个 Caddy 反向代理，让你可以在本机按 chart 中 Ingress 的主机名和路径访问服务：
+
+``` bash
+teachart install ./mychart -p demo --ingress --ingress-http-port 8080 --ingress-https-port 8443
+curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--ingress` | `false` | 添加代理。如果 chart 中没有可用的 Ingress，会显示提示并继续，不添加代理 |
+| `--ingress-http-port` | `80` | HTTP 使用的宿主机端口 |
+| `--ingress-https-port` | `443` | HTTPS 使用的宿主机端口，只有 Ingress 中存在 TLS 主机名时才发布 |
+
+- `install`、`upgrade`、`diff`、`template`、`convert` 和 `lint` 都支持这些参数。未启用 `--ingress` 却指定端口会报错。
+- `upgrade` 和 `diff` 沿用安装记录中的选择和端口。`teachart upgrade --ingress=false` 会移除代理。
+- 代理服务名为 `teachart-ingress`，重名时追加数字后缀。它处理所有 Ingress，不区分 `ingressClassName`。其他服务发布的端口不变。
+- 只安装或升级指定服务时，代理也会启动。
+
+**主机名。** 转换时会列出可访问的地址，其中的主机名需要解析到本机。teachart 不会修改 hosts 文件，请自行添加，例如写入 `/etc/hosts`：
+
+``` text
+127.0.0.1 app.example.com api.example.com
+```
+
+hosts 文件不支持通配符。对于 `*.example.com` 这样的主机名，请逐个添加要用的名称。如果只想测试而不修改该文件，可以像上面那样使用 `curl --resolve`。
+
+**端口。** teachart 不会预先检查端口是否空闲。端口被占用时，Docker 会报错，命令失败，换用其他端口重新运行即可。同时运行的多个项目需要使用不同的端口。
+
+**代理返回的错误状态码：**
+
+| 状态码 | 原因 |
+|---|---|
+| `404` | 没有匹配的规则，也没有默认后端 |
+| `502` | 应用尚未就绪，或对应的服务没有安装。代理不等待应用启动，应用就绪后也无需重启代理 |
+| `503` | teachart 无法正确处理该路径：找不到可用的后端，或所属 Ingress 限制了访问，见“Ingress 注解”。转换时会显示警告 |
+
+#### Ingress 的 TLS
+
+`spec.tls` 中列出的主机名通过 HTTPS 提供服务。如果某一项没有写 `hosts`，则适用于该 Ingress 的全部规则。对 TLS 主机名的 HTTP 请求会以 308 状态码跳转到 HTTPS 端口。
+
+- 如果 `secretName` 指定的 Secret 包含在 chart 中且内容有效，就使用其中的证书，即使证书已过期或不包含该主机名。这两种情况会显示提示。
+- 否则由 Caddy 签发自签名证书并自动续期。此时会显示提示，`--strict` 仍可通过。teachart 不会从集群读取 Secret，代理也不会申请公网证书。
+- chart 自带证书的私钥写入 `files/`，权限为 `0600`。`teachart diff` 不会显示其内容。
+
+浏览器和 `curl` 在信任 Caddy 的根证书之前，会拒绝自签名证书。请从运行中的代理导出根证书，并将 `demo` 替换为你的项目名：
+
+``` bash
+docker cp demo-teachart-ingress-1:/data/caddy/pki/authorities/local/root.crt teachart-root.crt
+curl --cacert teachart-root.crt --resolve app.example.com:8443:127.0.0.1 https://app.example.com:8443/
+```
+
+在 Debian 或 Ubuntu 上让整个系统信任它：
+
+``` bash
+sudo install -m 644 teachart-root.crt /usr/local/share/ca-certificates/teachart-root.crt
+sudo update-ca-certificates
+```
+
+Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取消系统信任，请删除已安装的文件，再运行 `sudo update-ca-certificates --fresh`。
+
+根证书及其私钥保存在 `teachart-ingress-data` 卷中（在 Docker 中名为 `demo_teachart-ingress-data`）。升级、重建容器和普通卸载都会保留它们。`teachart uninstall --volumes` 会将其删除，之后需要重新导出并信任新的根证书。
+
+#### Ingress 注解
+
+下表中没有前缀的注解，前缀都是 `nginx.ingress.kubernetes.io/`。
+
+| 注解 | 处理方式 |
+|---|---|
+| `ssl-redirect` | 转换。设为 `"false"` 时不跳转到 HTTPS |
+| `force-ssl-redirect` | 主机名有 TLS 时转换，否则跳过并显示警告 |
+| `backend-protocol` | 转换 `HTTP`、`HTTPS`、`GRPC` 和 `GRPCS`，不校验后端证书。其他值跳过并显示警告 |
+| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理 |
+| `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 提示。使用 Caddy 的默认行为 |
+| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 不支持。该 Ingress 的所有路径返回 503，并显示警告 |
+| `cert-manager.io/*`、`external-dns.alpha.kubernetes.io/*` | 不起作用，不会导致 `--strict` 失败 |
+| `kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
+| 其他注解 | 跳过并显示警告，路由仍然可用 |
+
+限制访问的注解会使路径返回 503，因为去掉限制直接转发请求，会暴露 chart 原本保护的服务。
 
 #### 健康检查
 
@@ -585,7 +668,7 @@ teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.usernam
   可用 `--chart-type teachart` 强制指定类型。
 - `-p` 设置项目名。默认输出到 `./<project>-helm`，可用 `-o/--output` 更改。目录非空时报错，`--force` 会删除并替换该目录。
   警告写入 stderr，stdout 最后一行是输出目录的绝对路径。使用 `--strict` 时，只要有跳过项就会在写入前失败。
-  `--publish-all` 和 `--kube-version` 在这个方向不起作用，会显示提示。
+  `--publish-all`、`--kube-version` 和 `--ingress` 系列参数在这个方向不起作用，会显示提示。
 
 #### 生成的 chart
 
@@ -631,6 +714,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | 项目内其他目录，包括不存在的路径 | PVC `<service>-<directory>`，同一 Pod 内相同来源共用一个 PVC。不复制已有数据 |
 | 项目外的绑定挂载，如 `/etc/localtime` | 节点上的只读 `hostPath`，并显示提示。跳过 Docker 套接字挂载 |
 | `configs`（`file` 或 `content`）、`secrets`（`file`） | ConfigMap 或 Secret，挂载到 `target`，分别默认为 `/<name>` 或 `/run/secrets/<name>`。优先使用显式 `mode`，否则 `.sh` 为 `0755`，其他文件为 `0444`。由 Helm 转换而来的服务改用 Kubernetes 默认值 `0644` |
+| `--ingress` 添加的代理 | 连同其端口、配置和卷一起省略。还原原有的 Ingress 及其全部注解，以及来自 chart 的 TLS Secret |
 
 #### `x-kubernetes`
 
@@ -662,6 +746,7 @@ x-kubernetes:
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
 | 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理 |
+| 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 chart 中的 TLS Secret，以及保存其内容的证书和私钥文件。teachart 据此还原 `kubernetes.io/tls` 类型的 Secret，已有同名 Secret 时不重复生成 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
 | 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
@@ -676,7 +761,7 @@ x-kubernetes:
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
 
-将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck` 等新字段，会报错退出。
+将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets` 等新字段，会报错退出。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
@@ -739,7 +824,13 @@ make test-e2e-kind
 
 | 特性 | 处理方式 |
 |---|---|
-| Ingress、HPA、PDB、NetworkPolicy、ServiceAccount、Role/RoleBinding、渲染出的 CRD、CronJob 及其他未知类型 | 按类型跳过。渲染出的资源保存在 `x-kubernetes.manifests` 供转回 Helm 时使用。`crds/` 中的文件不参与模板渲染 |
+| HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、渲染出的 CRD、CronJob 及其他未知类型 | 按类型跳过。渲染出的资源保存在 `x-kubernetes.manifests` 供转回 Helm 时使用。`crds/` 中的文件不参与模板渲染 |
+| 未指定 `--ingress` 时的 Ingress，或使用 `networking.k8s.io/v1` 以外 API（如 `v1beta1`）的 Ingress | 跳过并保存到 `manifests`。仅由这类 Ingress 使用的 TLS Secret 不会保存 |
+| Ingress 后端是 `resource` 或 ExternalName Service，Service 或端口不存在，或 Service 没有对应的工作负载 | 跳过。该路径返回 503，因为直接去掉它可能让请求落到更短的路径上，发给错误的服务 |
+| Ingress 路径中的正则表达式无法由 Go 解析 | 跳过该路径。同一主机名的其他路径可能接到它的请求 |
+| 主机名、路径和类型都相同的 Ingress 规则，或多个默认后端 | 显示警告，按命名空间和名称排序后使用第一个 |
+| Ingress 路径类型 `ImplementationSpecific` | 按 `Prefix` 处理 |
+| 不支持的 Ingress 注解 | 见“Ingress 注解” |
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
 | ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
@@ -768,7 +859,7 @@ make test-e2e-kind
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 并提示 |
+| 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
 | `group_add` | 逐个跳过未在 `x-kubernetes.podSecurityContext` 中列出的组 |

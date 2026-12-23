@@ -445,7 +445,8 @@ teachart lint ./mychart -p demo
 | `emptyDir` | Disk-backed mounts use one named volume when mounted more than once or shared with the permissions helper, otherwise an anonymous volume. When every mount of the `emptyDir` uses a `subPath` and none contains another, each `subPath` is treated as a separate `emptyDir`. `medium: Memory` uses tmpfs unless mounted more than once in the pod. See scaling limits below |
 | hostPath | Bind mount of the same path |
 | All workloads | Joined to the same default network |
-| Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
+| Ingress (`networking.k8s.io/v1`) | With `--ingress`, one reverse proxy service for all Ingresses, see "Ingress". Otherwise skipped with a warning that suggests the flag |
+| HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, CRD and other unknown kinds | Skipped. One warning per kind tells how many resources were skipped |
 
 For `emptyDir` volumes and `fsGroup` claims that need non-root access, teachart adds a one-shot Compose service. Any regular or init
 container with a nonzero `runAsUser` or `runAsNonRoot: true` qualifies. Container settings override pod defaults.
@@ -479,6 +480,88 @@ An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original
 When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
 Containers cannot share these mounts. teachart warns when sharing is lost or non-root write permissions on
 anonymous volumes cannot be adjusted. Replicas split into separate services can each use their own helper.
+
+#### Ingress
+
+With `--ingress`, teachart adds a Caddy reverse proxy to the project, so that you can open the hosts and paths of the chart's Ingresses on this machine:
+
+``` bash
+teachart install ./mychart -p demo --ingress --ingress-http-port 8080 --ingress-https-port 8443
+curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--ingress` | `false` | Add the proxy. If the chart has no usable Ingress, teachart prints a notice and continues without it |
+| `--ingress-http-port` | `80` | Host port for HTTP |
+| `--ingress-https-port` | `443` | Host port for HTTPS, published only if an Ingress has a TLS host |
+
+- `install`, `upgrade`, `diff`, `template`, `convert` and `lint` accept these flags. A port flag without `--ingress` is an error.
+- `upgrade` and `diff` keep the recorded choice and ports. `teachart upgrade --ingress=false` removes the proxy.
+- The proxy service is named `teachart-ingress`, with a numeric suffix if the name is taken. It handles all Ingresses, whatever their `ingressClassName`. Published ports of other services do not change.
+- It also starts when you install or upgrade only selected services.
+
+**Host names.** The conversion prints the addresses. Their host names must resolve to this machine. teachart never edits the hosts file, so add the names yourself, for example to `/etc/hosts`:
+
+``` text
+127.0.0.1 app.example.com api.example.com
+```
+
+The hosts file has no wildcards. For a host such as `*.example.com`, add each name you use. To test without editing the file, use `curl --resolve` as above.
+
+**Ports.** teachart does not check whether the ports are free. If one is in use, Docker reports it and the command fails. Run it again with other ports. Projects that run at the same time each need their own ports.
+
+**Error responses** from the proxy:
+
+| Status | Reason |
+|---|---|
+| `404` | No rule matches and there is no default backend |
+| `502` | The application is not ready yet, or its service is not installed. The proxy does not wait for applications and needs no restart once they are ready |
+| `503` | teachart cannot serve this path correctly: its backend cannot be resolved, or its Ingress restricts access, see "Ingress annotations". The conversion prints a warning |
+
+#### Ingress TLS
+
+Hosts listed in `spec.tls` are served over HTTPS. If an entry has no `hosts`, it applies to all rules of that Ingress. HTTP requests to TLS hosts are redirected to the HTTPS port with status 308.
+
+- If the Secret named by `secretName` is part of the chart and valid, its certificate is used, even if it has expired or is for another host. teachart prints a notice in these two cases.
+- Otherwise Caddy issues a self-signed certificate and renews it. teachart prints a notice, and `--strict` still passes. It does not read Secrets from a cluster or request public certificates.
+- The private keys of chart certificates are written under `files/` with mode `0600`. `teachart diff` does not show them.
+
+Browsers and `curl` reject self-signed certificates until they trust Caddy's root certificate. Export it from the running proxy. Replace `demo` with your project name:
+
+``` bash
+docker cp demo-teachart-ingress-1:/data/caddy/pki/authorities/local/root.crt teachart-root.crt
+curl --cacert teachart-root.crt --resolve app.example.com:8443:127.0.0.1 https://app.example.com:8443/
+```
+
+To trust it system-wide on Debian or Ubuntu:
+
+``` bash
+sudo install -m 644 teachart-root.crt /usr/local/share/ca-certificates/teachart-root.crt
+sudo update-ca-certificates
+```
+
+Browsers with their own certificate store, such as Firefox, need the file imported in their settings. To undo the system-wide trust, delete the installed file and run `sudo update-ca-certificates --fresh`.
+
+The root certificate and its private key are stored in the `teachart-ingress-data` volume (`demo_teachart-ingress-data` in Docker). They survive upgrades, recreated containers and a normal uninstall. `teachart uninstall --volumes` deletes them, and you then have to export and trust a new root certificate.
+
+#### Ingress annotations
+
+Names without a prefix start with `nginx.ingress.kubernetes.io/`.
+
+| Annotation | Result |
+|---|---|
+| `ssl-redirect` | Converted. `"false"` turns off the redirect to HTTPS |
+| `force-ssl-redirect` | Converted if the host has TLS, otherwise skipped with a warning |
+| `backend-protocol` | `HTTP`, `HTTPS`, `GRPC` and `GRPCS` are converted, without verifying the backend's certificate. Other values are skipped with a warning |
+| `use-regex`, `rewrite-target` | Converted, including groups such as `$1`. As in ingress-nginx, all paths of the host then become case-insensitive regular expressions matched from the start of the path |
+| `proxy-body-size`, `proxy-read-timeout`, `proxy-send-timeout`, `proxy-connect-timeout`, `proxy-buffering`, `proxy-request-buffering` | Notice. Caddy's defaults apply |
+| `auth-url`, `auth-type`, `auth-tls-secret`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Not supported. All paths of the Ingress return 503, with a warning |
+| `cert-manager.io/*`, `external-dns.alpha.kubernetes.io/*` | No effect. Does not fail `--strict` |
+| `kubernetes.io/ingress.class`, Helm's own annotations | Ignored without a warning |
+| Any other annotation | Skipped with a warning. The routes still work |
+
+Annotations that restrict access give 503 because forwarding the requests without the restriction would expose a service that the chart protects.
 
 #### Health checks
 
@@ -592,7 +675,7 @@ teachart convert --dir ../gitea -p gitea -f local.yaml --set gitea.admin.usernam
 - `-p` sets the project name. Output defaults to `./<project>-helm`. Use `-o/--output` to change it.
   A nonempty directory causes an error unless `--force` removes and replaces it. Warnings go to stderr.
   The last stdout line gives the absolute output path. `--strict` fails before writing on any skip.
-  `--publish-all` and `--kube-version` have no effect and produce notices.
+  `--publish-all`, `--kube-version` and the `--ingress` flags have no effect and produce notices.
 
 #### Generated chart
 
@@ -638,6 +721,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Other project directories, including missing paths | PVC `<service>-<directory>`, shared for the same source within a pod. Existing data is not copied |
 | Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
 | `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files. Services converted from Helm use the Kubernetes default `0644` instead |
+| Proxy added by `--ingress` | Omitted with its ports, configuration and volume. The original Ingresses return with all their annotations, together with the TLS Secrets that came from the chart |
 
 #### `x-kubernetes`
 
@@ -670,6 +754,7 @@ x-kubernetes:
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
 | Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`. Without a saved `livenessProbe`, the health check counts as skipped |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
+| Same service | `tlsSecrets` is set on the `--ingress` proxy. It lists the TLS Secrets of the chart and the certificate and key files that hold their contents. teachart restores them as `kubernetes.io/tls` Secrets, unless a Secret with the same name already exists |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
@@ -683,7 +768,7 @@ x-kubernetes:
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
 
-Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` as unknown and fail.
+Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` and `tlsSecrets` as unknown and fail.
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
@@ -749,7 +834,13 @@ for each affected image from the sample tables.
 
 | Feature | Result |
 |---|---|
-| Ingress, HPA, PDB, NetworkPolicy, ServiceAccount, Role/RoleBinding, rendered CRD, CronJob and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
+| HPA, PDB, NetworkPolicy, IngressClass, ServiceAccount, Role/RoleBinding, rendered CRD, CronJob and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
+| Ingress without `--ingress`, or with an API other than `networking.k8s.io/v1` such as `v1beta1` | Skip and save in `manifests`. A TLS Secret used only by such an Ingress is not saved |
+| Ingress backend that is a `resource`, an ExternalName Service, a missing Service or port, or a Service without a workload | Skip. The path returns 503, because without it a shorter path could send the request to the wrong service |
+| Ingress path with a regular expression that Go cannot parse | Skip the path. Other paths of the same host may receive its requests |
+| Ingress rules with the same host, path and type, or several default backends | Warn and use the first one by namespace and name |
+| Ingress path type `ImplementationSpecific` | Treated as `Prefix` |
+| Unsupported Ingress annotations | See "Ingress annotations" |
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
@@ -778,7 +869,7 @@ for each affected image from the sample tables.
 | Feature | Result |
 |---|---|
 | Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
-| Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all` and `--kube-version` with a notice |
+| Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all`, `--kube-version` and the `--ingress` flags with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
 | Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes, mounts with `volume.subpath` or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |
 | `group_add` | Skip each group that is not listed in `x-kubernetes.podSecurityContext` |
