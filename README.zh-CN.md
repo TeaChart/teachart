@@ -495,6 +495,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 - `upgrade` 和 `diff` 沿用安装记录中的选择和端口。`teachart upgrade --ingress=false` 会移除代理。
 - 代理服务名为 `teachart-ingress`，重名时追加数字后缀。它处理所有 Ingress，不区分 `ingressClassName`。其他服务发布的端口不变。
 - 只安装或升级指定服务时，代理也会启动。
+- 请求由最具体的匹配主机名处理：先是精确主机名，再是通配主机名（只匹配一级），最后是不写主机名的规则。如果该主机名下没有匹配的路径，则交给默认后端或返回 404，不会再尝试更宽泛的主机名。
 
 **主机名。** 转换时会列出可访问的地址，其中的主机名需要解析到本机。teachart 不会修改 hosts 文件，请自行添加，例如写入 `/etc/hosts`：
 
@@ -510,7 +511,7 @@ hosts 文件不支持通配符。对于 `*.example.com` 这样的主机名，请
 
 | 状态码 | 原因 |
 |---|---|
-| `404` | 没有匹配的规则，也没有默认后端 |
+| `404` | 没有匹配的规则，也没有默认后端；或通过 HTTPS 端口访问没有 TLS 的主机名 |
 | `502` | 应用尚未就绪，或对应的服务没有安装。代理不等待应用启动，应用就绪后也无需重启代理 |
 | `503` | teachart 无法正确处理该路径：找不到可用的后端，或所属 Ingress 限制了访问，见“Ingress 注解”。转换时会显示警告 |
 
@@ -518,8 +519,9 @@ hosts 文件不支持通配符。对于 `*.example.com` 这样的主机名，请
 
 `spec.tls` 中列出的主机名通过 HTTPS 提供服务。如果某一项没有写 `hosts`，则适用于该 Ingress 的全部规则。对 TLS 主机名的 HTTP 请求会以 308 状态码跳转到 HTTPS 端口。
 
-- 如果 `secretName` 指定的 Secret 包含在 chart 中且内容有效，就使用其中的证书，即使证书已过期或不包含该主机名。这两种情况会显示提示。
+- 如果 `secretName` 指定的 Secret 包含在 chart 中，且证书和私钥有效并匹配，就使用该证书，即使证书已过期、尚未生效或不包含该主机名。这些情况会显示提示。
 - 否则由 Caddy 签发自签名证书并自动续期。此时会显示提示，`--strict` 仍可通过。teachart 不会从集群读取 Secret，代理也不会申请公网证书。
+- 通过 IP 地址或未知名称连接，或访问不写主机名的规则时，使用 `localhost` 的自签名证书，除非不写主机名的规则有 chart 自带的证书。
 - chart 自带证书的私钥写入 `files/`，权限为 `0600`。`teachart diff` 不会显示其内容。
 
 浏览器和 `curl` 在信任 Caddy 的根证书之前，会拒绝自签名证书。请从运行中的代理导出根证书，并将 `demo` 替换为你的项目名：
@@ -549,14 +551,14 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 | `ssl-redirect` | 转换。设为 `"false"` 时不跳转到 HTTPS |
 | `force-ssl-redirect` | 主机名有 TLS 时转换，否则跳过并显示警告 |
 | `backend-protocol` | 转换 `HTTP`、`HTTPS`、`GRPC` 和 `GRPCS`，不校验后端证书。其他值跳过并显示警告 |
-| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理 |
+| `use-regex`、`rewrite-target` | 转换，支持 `$1` 等分组。与 ingress-nginx 一致，使用后该主机名的所有路径都按不区分大小写、从路径开头匹配的正则表达式处理。`rewrite-target` 含有 nginx 变量或完整 URL 时跳过并显示警告 |
 | `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 提示。使用 Caddy 的默认行为 |
-| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 不支持。该 Ingress 的所有路径返回 503，并显示警告 |
-| `cert-manager.io/*`、`external-dns.alpha.kubernetes.io/*` | 不起作用，不会导致 `--strict` 失败 |
-| `kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
+| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 跳过并显示警告，该 Ingress 的所有路径返回 503 |
+| `external-dns.alpha.kubernetes.io/*` | 提示。不会创建 DNS 记录 |
+| `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
 | 其他注解 | 跳过并显示警告，路由仍然可用 |
 
-限制访问的注解会使路径返回 503，因为去掉限制直接转发请求，会暴露 chart 原本保护的服务。
+跳过的注解会导致 `--strict` 失败，提示则不会。限制访问的注解会使路径返回 503，因为去掉限制直接转发请求，会暴露 chart 原本保护的服务。
 
 #### 健康检查
 
@@ -746,7 +748,7 @@ x-kubernetes:
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
 | 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理 |
-| 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 chart 中的 TLS Secret，以及保存其内容的证书和私钥文件。teachart 据此还原 `kubernetes.io/tls` 类型的 Secret，已有同名 Secret 时不重复生成 |
+| 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 `spec.tls` 引用的 chart 中的 Secret。每项包含 `name`、`data`（Secret 的键到顶层 Compose secret 名称的映射）和可选的 `type`（默认为 `kubernetes.io/tls`）。teachart 据此还原这些 Secret，`x-kubernetes.manifests` 中已有同名 Secret 时除外 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
 | 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
@@ -826,11 +828,13 @@ make test-e2e-kind
 |---|---|
 | HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、渲染出的 CRD、CronJob 及其他未知类型 | 按类型跳过。渲染出的资源保存在 `x-kubernetes.manifests` 供转回 Helm 时使用。`crds/` 中的文件不参与模板渲染 |
 | 未指定 `--ingress` 时的 Ingress，或使用 `networking.k8s.io/v1` 以外 API（如 `v1beta1`）的 Ingress | 跳过并保存到 `manifests`。仅由这类 Ingress 使用的 TLS Secret 不会保存 |
-| Ingress 后端是 `resource` 或 ExternalName Service，Service 或端口不存在，或 Service 没有对应的工作负载 | 跳过。该路径返回 503，因为直接去掉它可能让请求落到更短的路径上，发给错误的服务 |
-| Ingress 路径中的正则表达式无法由 Go 解析 | 跳过该路径。同一主机名的其他路径可能接到它的请求 |
-| 主机名、路径和类型都相同的 Ingress 规则，或多个默认后端 | 显示警告，按命名空间和名称排序后使用第一个 |
+| Ingress 后端是 `resource`、ExternalName Service 或钩子 Service，Service 或 TCP 端口不存在，或 Service 没有对应的工作负载 | 跳过。该路径返回 503，因为直接去掉它可能让请求落到更短的路径上，发给错误的服务 |
+| Ingress 路径中的正则表达式无法由 Go 解析 | 跳过该路径。同一主机名的其他路径可能接到它的请求。如果该路径必须返回 503，则所有以其字面前缀开头的请求都返回 503，除非匹配到更长的路径 |
+| Kubernetes 不接受的 Ingress 主机名 | 跳过对应的规则或 TLS 条目 |
+| 主机名、路径和类型都相同的 Ingress 规则，或多个默认后端 | 显示冲突警告，不会导致 `--strict` 失败。按命名空间和名称排序后使用第一个 |
 | Ingress 路径类型 `ImplementationSpecific` | 按 `Prefix` 处理 |
 | 不支持的 Ingress 注解 | 见“Ingress 注解” |
+| 仅由 `auth-secret` 或 `auth-tls-secret` 注解引用的 Secret | 不保存，因此转回 Helm 时不会还原，需要自行创建 |
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
 | ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |

@@ -497,6 +497,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 - `upgrade` と `diff` は記録された選択とポートを引き継ぎます。`teachart upgrade --ingress=false` でプロキシを削除できます。
 - プロキシのサービス名は `teachart-ingress` です（名前が重複する場合は末尾に番号を付加）。`ingressClassName` に関係なく、すべての Ingress を処理します。ほかのサービスが公開するポートは変わりません。
 - 一部のサービスだけをインストールまたはアップグレードする場合も、プロキシは起動します。
+- リクエストは、一致する最も具体的なホスト名で処理します。優先順は、完全一致、ワイルドカード（1 階層のみ）、ホスト名のないルールです。そのホスト名に一致するパスがなければ、デフォルトバックエンドに送るか 404 を返し、より広いホスト名は試しません。
 
 **ホスト名。** 変換時にアクセス先のアドレスを表示します。そのホスト名がこのマシンに解決される必要があります。teachart は hosts ファイルを変更しないため、`/etc/hosts` などに自分で追加してください。
 
@@ -512,7 +513,7 @@ hosts ファイルではワイルドカードを使えません。`*.example.com
 
 | ステータス | 理由 |
 |---|---|
-| `404` | 一致するルールもデフォルトバックエンドもない |
+| `404` | 一致するルールもデフォルトバックエンドもない。または、TLS のないホスト名に HTTPS のポートでアクセスした |
 | `502` | アプリケーションの準備ができていないか、そのサービスがインストールされていない。プロキシはアプリケーションの起動を待たず、準備ができた後の再起動も不要 |
 | `503` | teachart がこのパスを正しく処理できない。バックエンドを解決できないか、Ingress がアクセスを制限している（「Ingress のアノテーション」を参照）。変換時に警告を表示 |
 
@@ -520,8 +521,9 @@ hosts ファイルではワイルドカードを使えません。`*.example.com
 
 `spec.tls` に書かれたホスト名は HTTPS で提供します。`hosts` のない項目は、その Ingress のすべてのルールに適用します。TLS のホスト名への HTTP リクエストは、ステータス 308 で HTTPS のポートにリダイレクトします。
 
-- `secretName` の Secret がチャートに含まれ、内容が有効であれば、その証明書を使います。期限切れの場合や、ホスト名が証明書に含まれない場合も使い、通知を表示します。
+- `secretName` の Secret がチャートに含まれ、証明書と秘密鍵が有効で対応していれば、その証明書を使います。期限切れの場合、有効期間の開始前の場合、ホスト名が証明書に含まれない場合も使い、通知を表示します。
 - それ以外の場合は Caddy が自己署名証明書を発行し、自動で更新します。通知は表示しますが、`--strict` でも失敗しません。クラスターから Secret を読み取ることも、公開認証局に証明書を申請することもありません。
+- IP アドレスや未知の名前での接続と、ホスト名のないルールへの接続には、`localhost` の自己署名証明書を使います。ただし、ホスト名のないルールにチャートの証明書がある場合は、その証明書を使います。
 - チャートの証明書の秘密鍵は、`files/` の下にモード `0600` で書き込みます。`teachart diff` はその内容を表示しません。
 
 ブラウザーや `curl` は、Caddy のルート証明書を信頼するまで自己署名証明書を拒否します。実行中のプロキシからルート証明書を取り出してください。`demo` は自分のプロジェクト名に置き換えます。
@@ -551,14 +553,14 @@ Firefox など独自の証明書ストアを持つブラウザーでは、設定
 | `ssl-redirect` | 変換。`"false"` で HTTPS へのリダイレクトを無効にする |
 | `force-ssl-redirect` | ホスト名に TLS があれば変換。なければ警告を表示してスキップ |
 | `backend-protocol` | `HTTP`、`HTTPS`、`GRPC`、`GRPCS` を変換。バックエンドの証明書は検証しない。その他の値は警告を表示してスキップ |
-| `use-regex`、`rewrite-target` | `$1` などのグループも含めて変換。ingress-nginx と同じく、そのホスト名のすべてのパスを、大文字と小文字を区別せずパスの先頭から照合する正規表現として扱う |
+| `use-regex`、`rewrite-target` | `$1` などのグループも含めて変換。ingress-nginx と同じく、そのホスト名のすべてのパスを、大文字と小文字を区別せずパスの先頭から照合する正規表現として扱う。nginx の変数や完全な URL を含む `rewrite-target` は警告を表示してスキップ |
 | `proxy-body-size`、`proxy-read-timeout`、`proxy-send-timeout`、`proxy-connect-timeout`、`proxy-buffering`、`proxy-request-buffering` | 通知。Caddy の既定の動作を使用 |
-| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 未対応。その Ingress のすべてのパスが 503 を返し、警告を表示 |
-| `cert-manager.io/*`、`external-dns.alpha.kubernetes.io/*` | 効果なし。`--strict` でも失敗しない |
-| `kubernetes.io/ingress.class`、Helm 自身のアノテーション | 警告なしで無視 |
+| `auth-url`、`auth-type`、`auth-tls-secret`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 警告を表示してスキップ。その Ingress のすべてのパスが 503 を返す |
+| `external-dns.alpha.kubernetes.io/*` | 通知。DNS レコードは作成しない |
+| `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身のアノテーション | 警告なしで無視 |
 | その他のアノテーション | 警告を表示してスキップ。ルートは引き続き使える |
 
-アクセスを制限するアノテーションで 503 を返すのは、制限なしでリクエストを転送すると、チャートが保護しているサービスを公開してしまうためです。
+スキップしたアノテーションがあると `--strict` は失敗しますが、通知では失敗しません。アクセスを制限するアノテーションで 503 を返すのは、制限なしでリクエストを転送すると、チャートが保護しているサービスを公開してしまうためです。
 
 #### ヘルスチェック
 
@@ -750,7 +752,7 @@ x-kubernetes:
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
-| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定される。チャートの TLS Secret と、その内容を保存した証明書と秘密鍵のファイルを列挙する。teachart はこれを `kubernetes.io/tls` 型の Secret として復元する。同名の Secret がすでにあれば作成しない |
+| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret を復元する。ただし、`x-kubernetes.manifests` に同名の Secret があれば作成しない |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -831,11 +833,13 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 |---|---|
 | HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、レンダリングされた CRD、CronJob など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
 | `--ingress` を指定しない場合の Ingress、または `v1beta1` など `networking.k8s.io/v1` 以外の API の Ingress | スキップし `manifests` に保存。このような Ingress だけが使う TLS Secret は保存しない |
-| Ingress のバックエンドが `resource` か ExternalName Service、Service かポートが存在しない、または Service に対応するワークロードがない | スキップ。そのパスは 503 を返す。パスを省くと、より短いパスに一致したリクエストが誤ったサービスに届く可能性があるため |
-| Go で解析できない正規表現を含む Ingress のパス | そのパスをスキップ。同じホスト名のほかのパスがそのリクエストを受け取る場合がある |
-| ホスト名、パス、種類が同じ Ingress のルール、または複数のデフォルトバックエンド | 警告を表示し、名前空間と名前の順で最初のものを使用 |
+| Ingress のバックエンドが `resource`、ExternalName Service、フックの Service のいずれか、Service か TCP ポートが存在しない、または Service に対応するワークロードがない | スキップ。そのパスは 503 を返す。パスを省くと、より短いパスに一致したリクエストが誤ったサービスに届く可能性があるため |
+| Go で解析できない正規表現を含む Ingress のパス | そのパスをスキップ。同じホスト名のほかのパスがそのリクエストを受け取る場合がある。503 を返すべきパスの場合は、より長いパスに一致しない限り、正規表現の先頭の固定文字列で始まるすべてのリクエストに 503 を返す |
+| Kubernetes が受け付けない Ingress のホスト名 | 該当するルールまたは TLS の項目をスキップ |
+| ホスト名、パス、種類が同じ Ingress のルール、または複数のデフォルトバックエンド | 競合の警告を表示。`--strict` でも失敗しない。名前空間と名前の順で最初のものを使用 |
 | Ingress のパスの種類 `ImplementationSpecific` | `Prefix` として扱う |
 | 未対応の Ingress アノテーション | 「Ingress のアノテーション」を参照 |
+| `auth-secret` または `auth-tls-secret` アノテーションだけが参照する Secret | 保存しないため、Helm に戻しても復元されない。自分で作成する必要がある |
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |

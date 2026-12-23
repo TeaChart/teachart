@@ -500,6 +500,7 @@ curl --resolve app.example.com:8080:127.0.0.1 http://app.example.com:8080/
 - `upgrade` and `diff` keep the recorded choice and ports. `teachart upgrade --ingress=false` removes the proxy.
 - The proxy service is named `teachart-ingress`, with a numeric suffix if the name is taken. It handles all Ingresses, whatever their `ingressClassName`. Published ports of other services do not change.
 - It also starts when you install or upgrade only selected services.
+- A request belongs to its most specific host: an exact name, then a wildcard (one level only), then rules without a host. If no path of that host matches, the request goes to the default backend or gets 404, not to a less specific host.
 
 **Host names.** The conversion prints the addresses. Their host names must resolve to this machine. teachart never edits the hosts file, so add the names yourself, for example to `/etc/hosts`:
 
@@ -515,7 +516,7 @@ The hosts file has no wildcards. For a host such as `*.example.com`, add each na
 
 | Status | Reason |
 |---|---|
-| `404` | No rule matches and there is no default backend |
+| `404` | No rule matches and there is no default backend, or the host has no TLS and was requested on the HTTPS port |
 | `502` | The application is not ready yet, or its service is not installed. The proxy does not wait for applications and needs no restart once they are ready |
 | `503` | teachart cannot serve this path correctly: its backend cannot be resolved, or its Ingress restricts access, see "Ingress annotations". The conversion prints a warning |
 
@@ -523,8 +524,9 @@ The hosts file has no wildcards. For a host such as `*.example.com`, add each na
 
 Hosts listed in `spec.tls` are served over HTTPS. If an entry has no `hosts`, it applies to all rules of that Ingress. HTTP requests to TLS hosts are redirected to the HTTPS port with status 308.
 
-- If the Secret named by `secretName` is part of the chart and valid, its certificate is used, even if it has expired or is for another host. teachart prints a notice in these two cases.
+- If the Secret named by `secretName` is part of the chart and has a valid certificate and key pair, it is used, even if the certificate has expired, is not valid yet or is for another host. teachart prints a notice in these cases.
 - Otherwise Caddy issues a self-signed certificate and renews it. teachart prints a notice, and `--strict` still passes. It does not read Secrets from a cluster or request public certificates.
+- Connections by IP address, with an unknown name or to a rule without a host get a self-signed certificate for `localhost`, unless the rule without a host has a certificate from the chart.
 - The private keys of chart certificates are written under `files/` with mode `0600`. `teachart diff` does not show them.
 
 Browsers and `curl` reject self-signed certificates until they trust Caddy's root certificate. Export it from the running proxy. Replace `demo` with your project name:
@@ -554,14 +556,14 @@ Names without a prefix start with `nginx.ingress.kubernetes.io/`.
 | `ssl-redirect` | Converted. `"false"` turns off the redirect to HTTPS |
 | `force-ssl-redirect` | Converted if the host has TLS, otherwise skipped with a warning |
 | `backend-protocol` | `HTTP`, `HTTPS`, `GRPC` and `GRPCS` are converted, without verifying the backend's certificate. Other values are skipped with a warning |
-| `use-regex`, `rewrite-target` | Converted, including groups such as `$1`. As in ingress-nginx, all paths of the host then become case-insensitive regular expressions matched from the start of the path |
+| `use-regex`, `rewrite-target` | Converted, including groups such as `$1`. As in ingress-nginx, all paths of the host then become case-insensitive regular expressions matched from the start of the path. A `rewrite-target` with nginx variables or a full URL is skipped with a warning |
 | `proxy-body-size`, `proxy-read-timeout`, `proxy-send-timeout`, `proxy-connect-timeout`, `proxy-buffering`, `proxy-request-buffering` | Notice. Caddy's defaults apply |
-| `auth-url`, `auth-type`, `auth-tls-secret`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Not supported. All paths of the Ingress return 503, with a warning |
-| `cert-manager.io/*`, `external-dns.alpha.kubernetes.io/*` | No effect. Does not fail `--strict` |
-| `kubernetes.io/ingress.class`, Helm's own annotations | Ignored without a warning |
+| `auth-url`, `auth-type`, `auth-tls-secret`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Skipped with a warning. All paths of the Ingress return 503 |
+| `external-dns.alpha.kubernetes.io/*` | Notice. No DNS records are created |
+| `cert-manager.io/*`, `kubernetes.io/ingress.class`, Helm's own annotations | Ignored without a warning |
 | Any other annotation | Skipped with a warning. The routes still work |
 
-Annotations that restrict access give 503 because forwarding the requests without the restriction would expose a service that the chart protects.
+Skipped annotations fail `--strict`, notices do not. Annotations that restrict access give 503 because forwarding the requests without the restriction would expose a service that the chart protects.
 
 #### Health checks
 
@@ -754,7 +756,7 @@ x-kubernetes:
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
 | Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`. Without a saved `livenessProbe`, the health check counts as skipped |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
-| Same service | `tlsSecrets` is set on the `--ingress` proxy. It lists the TLS Secrets of the chart and the certificate and key files that hold their contents. teachart restores them as `kubernetes.io/tls` Secrets, unless a Secret with the same name already exists |
+| Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets, except those whose name is already used by a Secret in `x-kubernetes.manifests` |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
@@ -836,11 +838,13 @@ for each affected image from the sample tables.
 |---|---|
 | HPA, PDB, NetworkPolicy, IngressClass, ServiceAccount, Role/RoleBinding, rendered CRD, CronJob and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
 | Ingress without `--ingress`, or with an API other than `networking.k8s.io/v1` such as `v1beta1` | Skip and save in `manifests`. A TLS Secret used only by such an Ingress is not saved |
-| Ingress backend that is a `resource`, an ExternalName Service, a missing Service or port, or a Service without a workload | Skip. The path returns 503, because without it a shorter path could send the request to the wrong service |
-| Ingress path with a regular expression that Go cannot parse | Skip the path. Other paths of the same host may receive its requests |
-| Ingress rules with the same host, path and type, or several default backends | Warn and use the first one by namespace and name |
+| Ingress backend that is a `resource`, an ExternalName or hook Service, a missing Service or TCP port, or a Service without a workload | Skip. The path returns 503, because without it a shorter path could send the request to the wrong service |
+| Ingress path with a regular expression that Go cannot parse | Skip the path. Other paths of the same host may receive its requests. If the path must return 503, all requests that start with its literal prefix return 503 unless a longer path matches |
+| Ingress host name that Kubernetes does not accept | Skip its rules or TLS entry |
+| Ingress rules with the same host, path and type, or several default backends | Conflict warning, does not fail `--strict`. The first one by namespace and name is used |
 | Ingress path type `ImplementationSpecific` | Treated as `Prefix` |
 | Unsupported Ingress annotations | See "Ingress annotations" |
+| Secrets named only by the `auth-secret` or `auth-tls-secret` annotation | Not saved, so converting back to Helm does not restore them. Create them yourself |
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
