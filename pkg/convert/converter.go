@@ -57,6 +57,7 @@ type workload struct {
 	isJob          bool
 	preInstall     bool
 
+	// mainServices are in the order of pod.Containers.
 	mainServices []string
 	allServices  []string
 }

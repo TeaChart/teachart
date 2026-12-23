@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -176,11 +177,51 @@ func serviceManifest(name, extraSpec string) string {
 	return "apiVersion: v1\nkind: Service\nmetadata: {name: " + name + "}\nspec:\n" + indent(extraSpec, 2) + "\n"
 }
 
+func inNamespace(namespace, manifest string) string {
+	return strings.NewReplacer("metadata: {", "metadata: {namespace: "+namespace+", ", "metadata:\n  name", "metadata:\n  namespace: "+namespace+"\n  name").Replace(manifest)
+}
+
 func TestConvertServices(t *testing.T) {
 	aliases := func(name, namespace string) string {
 		return "[" + name + ", " + name + "." + namespace + ", " + name + "." + namespace + ".svc, " + name + "." + namespace + ".svc.cluster.local]"
 	}
 	runConvertCases(t, []convertCase{
+		{
+			name: "container names that end with another container name",
+			manifest: joinDocs(
+				deployment("web", "containers:\n- {name: web-api, image: first, ports: [{containerPort: 1000}]}\n- {name: api, image: second, ports: [{containerPort: 2000}]}"),
+				serviceManifest("web", "type: LoadBalancer\nselector: {app: web}\nports: [{port: 80, targetPort: 2000}]")),
+			want: `
+services:
+  web-web-api: {image: first, ports: null}
+  web-api:
+    image: second
+    ports:
+    - {mode: ingress, target: 2000, published: "80", protocol: tcp}
+`,
+			wantWarnings: []string{"notice: Service web: port 80 -> targetPort 2000; other containers must connect to the targetPort because compose aliases cannot remap ports"},
+		},
+		{
+			name: "Services select workloads of their own namespace",
+			manifest: joinDocs(
+				inNamespace("prod", deployment("web", "containers:\n- {name: c, image: first}")),
+				inNamespace("other", strings.ReplaceAll(deployment("backup", "containers:\n- {name: c, image: second}"), "app: backup", "app: web")),
+				serviceManifest("web", "type: LoadBalancer\nselector: {app: web}\nports: [{port: 80}]"),
+				inNamespace("other", serviceManifest("standby", "type: LoadBalancer\nselector: {app: web}\nports: [{port: 81}]"))),
+			opts: Options{Namespace: "prod"},
+			want: `
+services:
+  web:
+    image: first
+    networks: {default: {aliases: ` + aliases("web", "prod") + `}}
+    ports: [{mode: ingress, target: 80, published: "80", protocol: tcp}]
+  backup:
+    image: second
+    networks: {default: {aliases: ` + aliases("standby", "other") + `}}
+    ports: [{mode: ingress, target: 81, published: "81", protocol: tcp}]
+`,
+			wantWarnings: []string{},
+		},
 		{
 			name: "NodePort publishes the nodePort to the named targetPort and adds aliases",
 			manifest: joinDocs(webAndWorker, serviceManifest("web", `
