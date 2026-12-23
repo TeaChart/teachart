@@ -512,7 +512,7 @@ Compose 2.25.0 ignores the sub-path without an error and mounts the whole volume
 Earlier versions of teachart mounted the whole volume for `volumeClaimTemplates` with a `subPath`, so the data is at the root of the volume. teachart never moves it:
 
 - `teachart upgrade` keeps mounting the whole volume of such an installation and prints a warning. With `--strict` it fails.
-- `teachart install` on a volume left by an uninstalled project fails if the volume has data but none of the sub-directories. The application does not start, and `teachart logs` shows the volume and the sub-directories.
+- If a volume is left over from an uninstalled project and has data but none of the sub-directories, starting the workload with `teachart install` or a later `teachart upgrade` fails. The application does not start, and `teachart logs` shows the volume and the sub-directories.
 
 To move the data into the sub-directory, follow these steps. The example uses project `demo`, claim `data` and `subPath: pgdata`. If several sub-paths of one claim shared the volume, sort the files into their sub-directories yourself.
 
