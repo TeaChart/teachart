@@ -1,0 +1,448 @@
+// Copyright © 2024 TeaChart Authors
+
+package convert
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata" // Hosts may lack a time zone database.
+
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/robfig/cron/v3"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+const (
+	schedulerImage      = "docker:29.10.2-cli"
+	schedulerSocket     = "/var/run/docker.sock"
+	schedulerProjectDir = "/teachart/project"
+	schedulerVolumesDir = "/teachart/volumes"
+	// schedulerStopMargin must exceed stop_margin in schedulerScript.
+	schedulerStopMargin = 30 * time.Second
+
+	defaultBackoffLimit           = 6
+	defaultTerminationGracePeriod = 30
+
+	// cronStar is the bit that the cron parser sets for fields without a restriction.
+	cronStar = 1 << 63
+)
+
+// The table of UTC offsets has fixed bounds, so that the output does not depend on the conversion date.
+var (
+	zoneTableStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	zoneTableEnd   = time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+type cronJob struct {
+	spec     batchv1.CronJobSpec
+	schedule *cron.SpecSchedule
+	location *time.Location
+	workload *workload
+}
+
+func configMapKey(name string) string { return "ConfigMap/" + name }
+
+func secretKey(name string) string { return "Secret/" + name }
+
+func (c *converter) collectCronJob(obj object) error {
+	var resource batchv1.CronJob
+	if err := obj.decode(&resource); err != nil {
+		return err
+	}
+	c.manifests = append(c.manifests, obj)
+
+	job := &cronJob{spec: resource.Spec}
+	template := job.spec.JobTemplate.Spec.Template
+	job.workload = &workload{
+		kind: obj.kind, name: resource.Name, namespace: c.objectNamespace(obj),
+		pod: template.Spec, isJob: true, cronJob: job,
+	}
+	job.workload.workloadID = job.workload.namespace + "/" + obj.kind + "/" + resource.Name
+	job.workload.podID = job.workload.workloadID
+	c.cronJobs = append(c.cronJobs, job)
+
+	var err error
+	if job.schedule, err = parseSchedule(job.spec.Schedule); err != nil {
+		c.warn(WarningSkip, "skipped CronJob %s: schedule %q is not supported: %v", resource.Name, job.spec.Schedule, err)
+	} else if job.location, err = parseTimeZone(job.spec.TimeZone); err != nil {
+		c.warn(WarningSkip, "skipped CronJob %s: timeZone %q is not supported: %v", resource.Name, *job.spec.TimeZone, err)
+	}
+	return nil
+}
+
+func (job *cronJob) supported() bool { return job.schedule != nil && job.location != nil }
+
+func (job *cronJob) profile() string { return "cronjob-" + job.workload.podName }
+
+func parseSchedule(expression string) (*cron.SpecSchedule, error) {
+	if strings.Contains(expression, "TZ") {
+		return nil, errors.New("the time zone must be set in timeZone")
+	}
+	schedule, err := cron.ParseStandard(expression)
+	if err != nil {
+		return nil, err
+	}
+	spec, ok := schedule.(*cron.SpecSchedule)
+	if !ok {
+		return nil, errors.New("@every has no fixed times")
+	}
+	return spec, nil
+}
+
+// parseTimeZone applies the rules of the Kubernetes API server.
+func parseTimeZone(name *string) (*time.Location, error) {
+	switch {
+	case name == nil:
+		return time.UTC, nil
+	case *name == "":
+		return nil, errors.New("it must not be empty")
+	case strings.EqualFold(*name, "Local"):
+		return nil, errors.New("it must be an explicit time zone")
+	}
+	return time.LoadLocation(*name)
+}
+
+func fieldValues(bits uint64) string {
+	var values []string
+	for value := range 60 {
+		if bits&(1<<value) != 0 {
+			values = append(values, strconv.Itoa(value))
+		}
+	}
+	return strings.Join(values, " ")
+}
+
+// zoneOffsets lists "<unix time>:<UTC offset in seconds>" for every change of the offset. It does not use
+// Time.ZoneBounds, whose end can lie before the given time in the last days of a leap year.
+func zoneOffsets(location *time.Location) string {
+	offsetAt := func(unix int64) int {
+		_, offset := time.Unix(unix, 0).In(location).Zone()
+		return offset
+	}
+	const day = 24 * 60 * 60
+	start := zoneTableStart.Unix()
+	offset := offsetAt(start)
+	offsets := []string{fmt.Sprintf("%d:%d", start, offset)}
+	for ; start < zoneTableEnd.Unix(); start += day {
+		if offsetAt(start+day) == offset {
+			continue
+		}
+		change := start + int64(sort.Search(day, func(i int) bool { return offsetAt(start+int64(i)) != offset }))
+		offset = offsetAt(change)
+		offsets = append(offsets, fmt.Sprintf("%d:%d", change, offset))
+	}
+	return strings.Join(offsets, " ")
+}
+
+// convertCronJobs runs last, so that other workloads keep their service and volume names.
+func (c *converter) convertCronJobs() error {
+	mounted := map[string]bool{}
+	for _, svc := range c.services {
+		for _, volume := range svc.Volumes {
+			mounted[volume.Source] = true
+		}
+	}
+	var supported []*cronJob
+	for _, job := range c.cronJobs {
+		if !job.supported() {
+			continue
+		}
+		if err := c.convertWorkload(job.workload); err != nil {
+			return err
+		}
+		supported = append(supported, job)
+	}
+	for _, job := range supported {
+		c.isolateTasks(job)
+	}
+	for _, job := range supported {
+		c.addScheduler(job)
+	}
+	c.keepReferences(mounted)
+	return nil
+}
+
+func (c *converter) isolateTasks(job *cronJob) {
+	w := job.workload
+	if w.nonRoot && len(w.sharedVolumes)+len(w.fsGroupVolumes) > 0 || len(w.claimSubPaths) > 0 {
+		c.addVolumePermissions(w)
+	}
+	for _, name := range w.allServices {
+		svc := c.services[name]
+		svc.Profiles = []string{job.profile()}
+		svc.Restart = restartNever
+		svc.Extensions = types.Extensions{kubeKey: map[string]any{"composeOnly": true}}
+	}
+}
+
+func (c *converter) addScheduler(job *cronJob) {
+	w, spec := job.workload, job.spec.JobTemplate.Spec
+	base := w.name + "-scheduler"
+	name := c.freeServiceName(base)
+	if name != base {
+		c.warn(WarningNotice, "CronJob %s: its scheduler service is named %s because %s is already used", w.name, name, base)
+	}
+	c.warn(WarningNotice, "CronJob %s: service %s mounts the Docker socket, which gives it root-equivalent access to the host", w.name, name)
+	if value := spec.Completions; value != nil && *value > 1 {
+		c.warn(WarningSkip, "skipped completions %d of CronJob %s: each run starts the task once", *value, w.name)
+	}
+	if value := spec.Parallelism; value != nil && *value > 1 {
+		c.warn(WarningSkip, "skipped parallelism %d of CronJob %s: each run starts the task once", *value, w.name)
+	}
+
+	grace := int64(defaultTerminationGracePeriod)
+	if w.pod.TerminationGracePeriodSeconds != nil {
+		grace = max(*w.pod.TerminationGracePeriodSeconds, 0)
+	}
+	perRun, persistent := c.taskVolumes(w)
+	env := types.MappingWithEquals{}
+	for key, value := range job.environment(grace, perRun) {
+		env[key] = &value
+	}
+	// TODO: once Compose jobs are stable and Docker Engine needs no manually enabled extension for them,
+	// run CronJobs with them and drop the Docker socket mount.
+	scheduler := &types.ServiceConfig{
+		Name:            name,
+		Image:           schedulerImage,
+		Init:            new(true),
+		Restart:         restartAlways,
+		Entrypoint:      types.ShellCommand{"sh", "-c"},
+		Command:         types.ShellCommand{schedulerScript},
+		Environment:     env,
+		StopGracePeriod: new(types.Duration(time.Duration(grace)*time.Second + schedulerStopMargin)),
+		Volumes: []types.ServiceVolumeConfig{
+			{Type: types.VolumeTypeBind, Source: schedulerSocket, Target: schedulerSocket, Bind: &types.ServiceVolumeBind{CreateHostPath: true}},
+			{Type: types.VolumeTypeBind, Source: ".", Target: schedulerProjectDir, ReadOnly: true, Bind: &types.ServiceVolumeBind{CreateHostPath: true}},
+		},
+		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
+	}
+	if isTrue(job.spec.Suspend) || isTrue(spec.Suspend) || isZero(spec.Completions) || isZero(spec.Parallelism) {
+		scheduler.Deploy = &types.DeployConfig{Replicas: intPtr(0)}
+	}
+	for _, volume := range persistent {
+		// Compose creates and removes only volumes of enabled services. The script reads the real names from these mounts.
+		scheduler.Volumes = append(scheduler.Volumes, types.ServiceVolumeConfig{
+			Type:     types.VolumeTypeVolume,
+			Source:   volume,
+			Target:   schedulerVolumesDir + "/" + volume,
+			ReadOnly: true,
+			Volume:   &types.ServiceVolumeVolume{NoCopy: true},
+		})
+	}
+	c.services[name] = scheduler
+}
+
+func isTrue(value *bool) bool { return value != nil && *value }
+
+func isZero(value *int32) bool { return value != nil && *value == 0 }
+
+func (c *converter) taskVolumes(w *workload) (perRun, persistent []string) {
+	shared := map[string]bool{}
+	for _, name := range w.sharedVolumes {
+		shared[name] = true
+	}
+	for _, service := range w.allServices {
+		for _, volume := range c.services[service].Volumes {
+			switch {
+			case volume.Type != types.VolumeTypeVolume || volume.Source == "":
+			case shared[volume.Source]:
+				perRun = append(perRun, volume.Source)
+			default:
+				persistent = append(persistent, volume.Source)
+			}
+		}
+	}
+	slices.Sort(perRun)
+	slices.Sort(persistent)
+	return slices.Compact(perRun), slices.Compact(persistent)
+}
+
+func (job *cronJob) environment(grace int64, perRun []string) map[string]string {
+	w, spec := job.workload, job.spec.JobTemplate.Spec
+	// A volume permissions helper follows the services of the containers.
+	before := slices.Clone(w.allServices[len(w.pod.InitContainers)+len(w.pod.Containers):])
+	var sidecars []string
+	for i, ctr := range w.pod.InitContainers {
+		before = append(before, w.allServices[i])
+		if ctr.RestartPolicy != nil && *ctr.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sidecars = append(sidecars, w.allServices[i])
+		}
+	}
+	dayMatch := "any"
+	if (job.schedule.Dom|job.schedule.Dow)&cronStar != 0 {
+		dayMatch = "all"
+	}
+	policy := job.spec.ConcurrencyPolicy
+	if policy == "" {
+		policy = batchv1.AllowConcurrent
+	}
+	backoffLimit := int32(defaultBackoffLimit)
+	if spec.BackoffLimit != nil {
+		backoffLimit = *spec.BackoffLimit
+	}
+	deadline := ""
+	if spec.ActiveDeadlineSeconds != nil {
+		deadline = strconv.FormatInt(*spec.ActiveDeadlineSeconds, 10)
+	}
+	return map[string]string{
+		"CRONJOB":                 w.name,
+		"SCHEDULE":                job.spec.Schedule,
+		"TIME_ZONE":               job.location.String(),
+		"ZONE_OFFSETS":            zoneOffsets(job.location),
+		"MINUTES":                 fieldValues(job.schedule.Minute),
+		"HOURS":                   fieldValues(job.schedule.Hour),
+		"DAYS":                    fieldValues(job.schedule.Dom),
+		"MONTHS":                  fieldValues(job.schedule.Month),
+		"WEEKDAYS":                fieldValues(job.schedule.Dow),
+		"DAY_MATCH":               dayMatch,
+		"CONCURRENCY_POLICY":      string(policy),
+		"BACKOFF_LIMIT":           strconv.Itoa(int(backoffLimit)),
+		"ACTIVE_DEADLINE_SECONDS": deadline,
+		"GRACE_PERIOD_SECONDS":    strconv.FormatInt(grace, 10),
+		"TASK_PROFILE":            job.profile(),
+		"INIT_SERVICES":           strings.Join(before, " "),
+		"SIDECAR_SERVICES":        strings.Join(sidecars, " "),
+		"MAIN_SERVICES":           strings.Join(w.mainServices, " "),
+		"RUN_VOLUMES":             strings.Join(perRun, " "),
+	}
+}
+
+func (c *converter) statefulSetClaim(namespace, claim string) (*workload, *corev1.PersistentVolumeClaim) {
+	for _, w := range c.workloads {
+		if w.stateful == nil || w.namespace != namespace {
+			continue
+		}
+		for i := range w.stateful.Spec.VolumeClaimTemplates {
+			template := &w.stateful.Spec.VolumeClaimTemplates[i]
+			if claim == fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, w.ordinal) {
+				return w, template
+			}
+		}
+	}
+	return nil, nil
+}
+
+// statefulSetVolume returns "" for other claims. whole reports that the StatefulSet itself mounts the
+// whole volume instead of its subPath.
+func (c *converter) statefulSetVolume(namespace, claim string) (name string, whole bool) {
+	w, template := c.statefulSetClaim(namespace, claim)
+	if w == nil {
+		return "", false
+	}
+	name = c.claimTemplateVolume(w, template.Name)
+	c.volumes[name] = claimVolume(template.Spec)
+	whole = c.isWholeVolume(name) && slices.ContainsFunc(slices.Concat(w.pod.InitContainers, w.pod.Containers), func(ctr corev1.Container) bool {
+		return slices.ContainsFunc(ctr.VolumeMounts, func(mount corev1.VolumeMount) bool {
+			return mount.Name == template.Name && hasSubPath(mount)
+		})
+	})
+	return name, whole
+}
+
+// keepReferences preserves what the CronJobs refer to, except claims that the conversion back to
+// Helm generates from the mounted volumes of other workloads.
+func (c *converter) keepReferences(mounted map[string]bool) {
+	kept := map[string]bool{}
+	keep := func(key string) {
+		if obj, ok := c.references[key]; ok && !kept[key] {
+			kept[key] = true
+			c.manifests = append(c.manifests, obj)
+			// The Ingress proxy must not save this Secret a second time.
+			id := c.objectNamespace(obj) + "/" + obj.meta.Name
+			if secret, ok := c.ingressSecrets[id]; ok && obj.kind == "Secret" {
+				secret.saved = true
+				c.ingressSecrets[id] = secret
+			}
+		}
+	}
+	for _, job := range c.cronJobs {
+		w := job.workload
+		for _, key := range podReferences(w.pod) {
+			keep(key)
+		}
+		for _, volume := range w.pod.Volumes {
+			if volume.PersistentVolumeClaim == nil {
+				continue
+			}
+			claim := volume.PersistentVolumeClaim.ClaimName
+			if owner, _ := c.statefulSetClaim(w.namespace, claim); owner != nil {
+				continue
+			}
+			owner := claimOwner(w.namespace, claim)
+			if name := c.volumeNames[owner]; name != "" && mounted[name] {
+				c.recordClaimName(name, claim)
+			} else {
+				keep(owner)
+			}
+		}
+	}
+}
+
+func (c *converter) recordClaimName(volume, claim string) {
+	if volume == claim && len(validation.IsDNS1035Label(claim)) == 0 {
+		return
+	}
+	config := c.volumes[volume]
+	ext, _ := config.Extensions[kubeKey].(map[string]any)
+	if ext == nil {
+		ext = map[string]any{}
+	}
+	ext["claimName"] = claim
+	config.Extensions = types.Extensions{kubeKey: ext}
+	c.volumes[volume] = config
+}
+
+func podReferences(pod corev1.PodSpec) []string {
+	var keys []string
+	for _, secret := range pod.ImagePullSecrets {
+		keys = append(keys, secretKey(secret.Name))
+	}
+	for _, ctr := range slices.Concat(pod.InitContainers, pod.Containers) {
+		for _, from := range ctr.EnvFrom {
+			if from.ConfigMapRef != nil {
+				keys = append(keys, configMapKey(from.ConfigMapRef.Name))
+			}
+			if from.SecretRef != nil {
+				keys = append(keys, secretKey(from.SecretRef.Name))
+			}
+		}
+		for _, env := range ctr.Env {
+			if env.ValueFrom == nil {
+				continue
+			}
+			if ref := env.ValueFrom.ConfigMapKeyRef; ref != nil {
+				keys = append(keys, configMapKey(ref.Name))
+			}
+			if ref := env.ValueFrom.SecretKeyRef; ref != nil {
+				keys = append(keys, secretKey(ref.Name))
+			}
+		}
+	}
+	for _, volume := range pod.Volumes {
+		if volume.ConfigMap != nil {
+			keys = append(keys, configMapKey(volume.ConfigMap.Name))
+		}
+		if volume.Secret != nil {
+			keys = append(keys, secretKey(volume.Secret.SecretName))
+		}
+		if volume.Projected == nil {
+			continue
+		}
+		for _, source := range volume.Projected.Sources {
+			if source.ConfigMap != nil {
+				keys = append(keys, configMapKey(source.ConfigMap.Name))
+			}
+			if source.Secret != nil {
+				keys = append(keys, secretKey(source.Secret.Name))
+			}
+		}
+	}
+	return keys
+}

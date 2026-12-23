@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,15 +14,19 @@ import (
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
 	core "k8s.io/api/core/v1"
+	networking "k8s.io/api/networking/v1"
 )
 
 type tlsSecret struct {
 	name, kind string
 	data       map[string][]byte
+	// preserved Secrets are part of the manifests.
+	preserved bool
 }
 
-// readTLSSecrets reads the Secrets that the Ingress proxy keeps. Those in the manifests take precedence.
+// readTLSSecrets reads the Secrets that Ingresses use. Those in the manifests take precedence.
 func (b *builder) readTLSSecrets() error {
+	b.preservedTLSSecrets()
 	known := map[string]bool{}
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
@@ -39,6 +44,7 @@ func (b *builder) readTLSSecrets() error {
 				continue
 			}
 			known[saved.Name] = true
+			b.preserved[saved.Name] = true
 			secret := tlsSecret{name: saved.Name, kind: cmp.Or(saved.Type, string(core.SecretTypeTLS)), data: map[string][]byte{}}
 			for _, item := range slices.Sorted(maps.Keys(saved.Data)) {
 				source := saved.Data[item]
@@ -62,8 +68,43 @@ func (b *builder) readTLSSecrets() error {
 	return nil
 }
 
+// preservedTLSSecrets finds the Secrets in the manifests that an Ingress names, except those of hooks,
+// which Helm can delete while workloads still need them.
+func (b *builder) preservedTLSSecrets() {
+	used := map[string]bool{}
+	for _, m := range b.top.Manifests {
+		var ingress networking.Ingress
+		if m["kind"] != "Ingress" || !decodeManifest(m, &ingress) {
+			continue
+		}
+		for _, entry := range ingress.Spec.TLS {
+			used[entry.SecretName] = true
+		}
+	}
+	for _, m := range b.top.Manifests {
+		var secret core.Secret
+		if m["kind"] != "Secret" || !decodeManifest(m, &secret) || !used[secret.Name] || secret.Annotations["helm.sh/hook"] != "" {
+			continue
+		}
+		data := map[string][]byte{}
+		maps.Copy(data, secret.Data)
+		for key, value := range secret.StringData {
+			data[key] = []byte(value)
+		}
+		b.tlsSecrets = append(b.tlsSecrets, tlsSecret{name: secret.Name, data: data, preserved: true})
+	}
+}
+
+func decodeManifest(m object, target any) bool {
+	data, err := json.Marshal(m)
+	return err == nil && json.Unmarshal(data, target) == nil
+}
+
 func (b *builder) addTLSSecrets() {
 	for i, secret := range b.tlsSecrets {
+		if secret.preserved {
+			continue
+		}
 		data := object{}
 		for key, content := range secret.data {
 			data[key] = base64.StdEncoding.EncodeToString(content)

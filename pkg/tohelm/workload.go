@@ -297,6 +297,9 @@ func (b *builder) inheritedEnv(workload, u *unit, last map[string]int) string {
 	suffix := fmt.Sprintf("-inherited-env-%x", pair[:6])
 	prefix := workload.name + "-" + u.name
 	name := strings.TrimRight(prefix[:min(len(prefix), 63-len(suffix))], "-") + suffix
+	for i := 2; b.preserved[name]; i++ {
+		name = dns(fmt.Sprintf("%s-%d", name, i))
+	}
 	var secret strings.Builder
 	fmt.Fprintf(&secret, "---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\nstringData:\n", name)
 	for _, v := range u.ext.Container.EnvFrom {

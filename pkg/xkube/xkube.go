@@ -114,6 +114,8 @@ type Volume struct {
 	AccessModes      []string `json:"accessModes,omitempty"`
 	Size             string   `json:"size,omitempty"`
 	StorageClassName *string  `json:"storageClassName,omitempty"`
+	// ClaimName is set if a preserved manifest refers to the claim by a name that the volume name does not give.
+	ClaimName string `json:"claimName,omitempty"`
 }
 
 func typePath(path string, raw any, field string) string {

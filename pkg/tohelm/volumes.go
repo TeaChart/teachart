@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -81,7 +82,7 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 	if name := p.claims[source]; name != "" {
 		return name, nil
 	}
-	name := dns(key)
+	name := cmp.Or(v.ClaimName, dns(key))
 	if other, ok := b.claims[name]; ok && other != source {
 		return "", fmt.Errorf("multiple volumes map to PVC %s", name)
 	}
@@ -145,8 +146,13 @@ func fileMode(name string, mode *types.FileMode) int {
 	return 0444
 }
 
-func (p *podVolumes) nextName() string {
-	return p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
+func (b *builder) nextName(p *podVolumes) string {
+	for {
+		name := p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
+		if !b.preserved[name] {
+			return name
+		}
+	}
 }
 
 type mountedFile struct {
@@ -196,7 +202,7 @@ func (b *builder) fileObject(p *podVolumes, name string, files map[string]mounte
 // files mounts one file by subPath, or a directory as one volume. Files from ConfigMaps and Secrets
 // in the same directory need a projected volume, because kubelet cannot mount files into a read-only one.
 func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFile, dir bool) error {
-	name := p.nextName()
+	name := b.nextName(p)
 	configs, secrets := map[string]mountedFile{}, map[string]mountedFile{}
 	modes := map[types.FileMode]bool{}
 	for file, content := range files {
@@ -324,7 +330,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 			return b.files(p, mount, files, true)
 		}
 	} else if !inside(b.project.WorkingDir, file) {
-		name := p.nextName()
+		name := b.nextName(p)
 		mount["name"] = name
 		mount["readOnly"] = true
 		p.list = append(p.list, object{"name": name, "hostPath": object{"path": slash(file)}})

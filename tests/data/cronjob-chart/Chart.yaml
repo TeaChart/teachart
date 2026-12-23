@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cronjob-chart
+description: Standard Helm chart used to test the CronJob round trip
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

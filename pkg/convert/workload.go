@@ -84,7 +84,7 @@ func (c *converter) convertWorkloads() error {
 	}
 	c.waitForHealthyWorkloads()
 	c.addProbeTools()
-	return nil
+	return c.convertCronJobs()
 }
 
 // waitForHealthyWorkloads avoids failed attempts of init containers that need another workload.
@@ -307,7 +307,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
 		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
-	if slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
+	if w.cronJob == nil && slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
 		return env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP"
 	}) {
 		// Dependent values need the final address, assigned in sorted service order.
@@ -317,7 +317,11 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 	}
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
-	c.applyLivenessProbe(svc, w.pod, ctr)
+	if w.cronJob == nil {
+		c.applyLivenessProbe(svc, w.pod, ctr)
+	} else if ctr.LivenessProbe != nil {
+		c.warn(WarningNotice, "livenessProbe of service %s has no effect: Compose does not restart unhealthy tasks of a CronJob", svc.Name)
+	}
 	if err := c.applyVolumes(svc, w, ctr, mounts); err != nil {
 		return nil, err
 	}
@@ -578,6 +582,10 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			case "metadata.namespace":
 				set(variable.Name, w.namespace)
 			case "status.podIP":
+				if w.cronJob != nil {
+					c.warn(WarningSkip, "skipped environment variable %s of service %s: concurrent runs of a CronJob cannot share a fixed pod IP", variable.Name, service)
+					continue
+				}
 				set(variable.Name, ip)
 			default:
 				c.warn(WarningSkip, "skipped environment variable %s of service %s: fieldRef %s is not supported", variable.Name, service, field)

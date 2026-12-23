@@ -50,6 +50,7 @@ type builder struct {
 	claims      map[string]string
 	resources   map[string]string
 	tlsSecrets  []tlsSecret
+	preserved   map[string]bool
 	notes       strings.Builder
 	err         error
 }
@@ -144,6 +145,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		project: project, renderDir: renderDir, top: top,
 		units: map[string]*unit{}, services: map[string]object{},
 		resources:   map[string]string{},
+		preserved:   map[string]bool{},
 		persistence: object{}, volumes: map[string]xkube.Volume{}, claims: map[string]string{},
 	}
 	for _, key := range slices.Sorted(maps.Keys(project.Volumes)) {
@@ -152,6 +154,13 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 			return nil, err
 		}
 		b.volumes[key] = v
+	}
+	for _, m := range top.Manifests {
+		if kind := m["kind"]; kind == "ConfigMap" || kind == "Secret" {
+			meta, _ := m["metadata"].(object)
+			name, _ := meta["name"].(string)
+			b.preserved[name] = true
+		}
 	}
 	if err := b.plan(); err != nil {
 		return nil, err

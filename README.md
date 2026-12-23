@@ -431,7 +431,7 @@ teachart lint ./mychart -p demo
 | Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` unless replicas are split as described below |
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
-| CronJob | Skipped with a warning |
+| CronJob | A service `<cronjob>-scheduler` that runs the task on schedule, and task services that `up` does not start, see "CronJobs" |
 | initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, readOnlyRootFilesystem, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
@@ -468,7 +468,7 @@ A directory is also mounted file by file, with a warning, if another file is mou
 After `install`, `upgrade`, `rollback` or `convert --force`, running containers see changed files in these directories as in Kubernetes, but programs that read their configuration only at start-up, and files mounted one by one, still need a container restart.
 After `convert --force`, also run `docker compose up -d`, because a changed mount can get a new directory name and the old directory is removed immediately.
 
-A failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
+Except in CronJobs, a failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
 read the reason with `teachart logs` and clean up with `teachart uninstall`. To avoid failed attempts, the first init container of each workload except
 a `pre-install` Job waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
 workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The added `depends_on` entries use `service_healthy` with
@@ -529,7 +529,7 @@ Hosts listed in `spec.tls` are served over HTTPS. If an entry has no `hosts`, it
 - If the Secret named by `secretName` is part of the chart and has a valid certificate and key pair, it is used, even if the certificate has expired, is not valid yet or is for another host. teachart prints a notice in these cases.
 - Otherwise Caddy issues a self-signed certificate and renews it. teachart prints a notice, and `--strict` still passes. It does not read Secrets from a cluster or request public certificates.
 - Connections by IP address, with an unknown name or to a rule without a host get a self-signed certificate for `localhost`, unless the rule without a host has a certificate from the chart.
-- The private keys of chart certificates are written under `files/` with mode `0600`. `teachart diff` does not show them.
+- The private keys of chart certificates are written under `files/` with mode `0600`. If a CronJob uses the same Secret, `compose.yaml` contains it too. `teachart diff` does not show the keys.
 
 Browsers and `curl` reject self-signed certificates until they trust Caddy's root certificate. Export it from the running proxy. Replace `demo` with your project name:
 
@@ -647,6 +647,44 @@ To move the data into the sub-directory, follow these steps. The example uses pr
    teachart install ./mychart -p demo -f values.yaml
    ```
 
+#### CronJobs
+
+A CronJob becomes a scheduler service `<cronjob>-scheduler` and a task service for each of its containers and init containers. The task services are in their own Compose profile, so `up` does not start them.
+At each scheduled time, the scheduler creates new task containers and deletes them when they finish. Installing never runs the task at once. The first run starts at the next scheduled time.
+The scheduler's log shows the task output and, with times in UTC, the start, failed attempts and result of each run. For a CronJob named `nightly`:
+
+``` bash
+teachart logs nightly-scheduler
+```
+
+**The scheduler mounts the Docker socket, which gives it root-equivalent access to the host.** teachart prints a notice for each converted CronJob. The notice does not make `--strict` fail.
+If Docker uses another socket path, as rootless Docker does, run `teachart convert`, change the source of the `/var/run/docker.sock` mount in `compose.yaml` and start the project with `docker compose up -d`.
+If nothing exists at the mounted socket path, Docker creates an empty directory there. You can remove it once the project no longer uses that path.
+If the scheduler cannot reach Docker through the socket when it starts, it writes the reason to its log and exits with an error at once. Docker keeps restarting it, but no task runs.
+If Docker becomes unreachable later, the scheduler waits. After about 5 minutes it exits with an error, so that Docker restarts it with the current socket.
+
+| CronJob field | Behavior in Compose |
+|---|---|
+| `schedule` | Five fields, including names such as `MON` and `?`, or an alias such as `@daily`. With `@every` or an invalid schedule, the whole CronJob is skipped with a warning |
+| `timeZone` | UTC if not set, whatever the time zone of the host. Daylight saving time is applied: a time that the clock skips does not run, and a time that occurs twice may run twice. The zone rules are fixed at conversion, so convert or upgrade again after a rule change. The new rules come from the system's time zone data or, if it has none, from a newer teachart build. The converted rules reach to the end of 2049. With an invalid zone, the whole CronJob is skipped with a warning |
+| `suspend` | `true` sets the scheduler to 0 replicas, so nothing runs. Set it to `false` and upgrade to resume |
+| `concurrencyPolicy` | `Allow` (default) starts a run even if the previous one is still running. `Forbid` skips the new run and logs it. `Replace` stops the previous run first |
+| `backoffLimit` | Number of retries after a failure, 6 by default. The delay starts at 10 seconds and doubles up to 6 minutes. Every retry uses new containers, even with `restartPolicy: OnFailure` |
+| `activeDeadlineSeconds` | Time limit for the whole run, including retries. When it expires, the task is stopped and the run fails |
+| `completions`, `parallelism` | Values above 1 are skipped with a warning. Each run executes the task once. If either is 0, the effect is the same as `suspend: true` |
+| `status.podIP` in `env` | The variable is skipped with a warning |
+| `livenessProbe` of task containers | No effect, with a notice |
+| `startingDeadlineSeconds`, `successfulJobsHistoryLimit`, `failedJobsHistoryLimit` | No effect, without a message |
+
+- If an init container fails, the attempt fails. A retry according to `backoffLimit` starts again from the first init container. Init containers with `restartPolicy: Always` run alongside the task. If one exits, it is not restarted and the run does not fail. A non-zero exit code is written to the scheduler log.
+- Runs missed while the scheduler is stopped are not made up.
+- Stopping or uninstalling the scheduler also stops a running task. So does an upgrade that recreates the scheduler.
+- The scheduler does not have the registry login of the host. For images from private registries, pull the task images on the host beforehand, and again when an upgrade changes them. Run `docker compose --profile '*' pull` in the directory that contains `compose.yaml`, which is `.teachart` after `teachart install`.
+- When you install only some services, select `<cronjob>-scheduler` to get the scheduled runs. If another service already has that name, the scheduler gets a suffix. Use the name in the printed notice.
+
+Converting back to Helm restores the original CronJob with its ConfigMaps, Secrets and PVCs. Changes you make to the scheduler or task services in `compose.yaml` are not included.
+For this purpose, `compose.yaml` contains the Secrets as the chart defines them, in plain text or base64. Base64 is not encryption. **Treat the file as sensitive.**
+
 #### Replicas and environment variables
 
 A multi-replica StatefulSet expands into `db-0`, `db-1`, etc. Each replica gets its own hostname,
@@ -658,6 +696,7 @@ The downward API supplies `metadata.name` (pod name), `metadata.namespace` and `
 Requesting a pod name or IP also splits multiple Deployment or ReplicaSet replicas, even for init containers.
 For `status.podIP`, the first regular container owns the pod's fixed `ipv4_address` on `10.213.0.0/16`. If Docker reports an
 overlap at startup, edit the subnet, addresses and matching values in `compose.yaml` together before retrying.
+CronJobs do not support `status.podIP`.
 After loading `envFrom`, teachart expands `$(VAR)` in `env` in declaration order, then in `command` and `args`.
 Unknown references stay literal. `$$` means a literal dollar sign.
 
@@ -727,6 +766,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Outside bind source such as `/etc/localtime` | Read-only `hostPath` on the node, with a notice. Docker socket mounts are skipped |
 | `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files. Services converted from Helm use the Kubernetes default `0644` instead |
 | Proxy added by `--ingress` | Omitted with its ports, configuration and volume. The original Ingresses return with all their annotations, together with the TLS Secrets that came from the chart |
+| Scheduler and task services of a CronJob | Omitted. The original CronJob returns, see "CronJobs" |
 
 #### `x-kubernetes`
 
@@ -759,7 +799,7 @@ x-kubernetes:
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
 | Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`. Without a saved `livenessProbe`, the health check counts as skipped |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
-| Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets, except those whose name is already used by a Secret in `x-kubernetes.manifests` |
+| Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`, unless `x-kubernetes.manifests` already contains them, for example for a CronJob. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets, except those whose name is already used by a Secret in `x-kubernetes.manifests` |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
@@ -768,10 +808,11 @@ x-kubernetes:
 | Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
 | Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
 | Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None`. `publishNotReadyAddresses: true` keeps DNS records for pods that are not ready |
-| Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace |
+| Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace. Helm → Compose also saves each CronJob here, with the ConfigMaps and Secrets it uses and the PVCs that no other workload uses |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
+| Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob uses the PVC under a different name |
 
 Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` and `tlsSecrets` as unknown and fail.
 
@@ -839,15 +880,18 @@ for each affected image from the sample tables.
 
 | Feature | Result |
 |---|---|
-| HPA, PDB, NetworkPolicy, IngressClass, ServiceAccount, Role/RoleBinding, rendered CRD, CronJob and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
+| HPA, PDB, NetworkPolicy, IngressClass, ServiceAccount, Role/RoleBinding, rendered CRD and other unknown kinds | Skip by kind. Save rendered resources in `x-kubernetes.manifests` for Helm. Files in `crds/` are outside template rendering |
 | Ingress without `--ingress`, or with an API other than `networking.k8s.io/v1` such as `v1beta1` | Skip and save in `manifests`. A TLS Secret used only by such an Ingress is not saved |
-| Ingress backend that is a `resource`, an ExternalName or hook Service, a missing Service or TCP port, or a Service without a workload | Skip. The path returns 503, because without it a shorter path could send the request to the wrong service |
+| Ingress backend that is a `resource`, an ExternalName or hook Service, a missing Service or TCP port, or a Service without a workload (Jobs and CronJobs do not count) | Skip. The path returns 503, because without it a shorter path could send the request to the wrong service |
 | Ingress path with a regular expression that Go cannot parse | Skip the path. Other paths of the same host may receive its requests. If the path must return 503, all requests that start with its literal prefix return 503 unless a longer path matches |
 | Ingress host name that Kubernetes does not accept | Skip its rules or TLS entry |
 | Ingress rules with the same host, path and type, or several default backends | Conflict warning, does not fail `--strict`. The first one by namespace and name is used |
 | Ingress path type `ImplementationSpecific` | Treated as `Prefix` |
 | Unsupported Ingress annotations | See "Ingress annotations" |
 | Secrets named only by the `auth-secret` or `auth-tls-secret` annotation | Not saved, so converting back to Helm does not restore them. Create them yourself |
+| CronJob | Notice. The scheduler service mounts the Docker socket, see "CronJobs". A `livenessProbe` of a task container is ignored with another notice |
+| CronJob with `@every`, an invalid `schedule` or an invalid `timeZone` | Skip the CronJob and save it in `manifests` |
+| `completions` or `parallelism` above 1, or `status.podIP`, in a CronJob | Skip the field or variable |
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |

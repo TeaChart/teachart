@@ -373,11 +373,15 @@ func (c *converter) volumeOwners() map[string]string {
 	return owners
 }
 
+func claimOwner(namespace, claim string) string {
+	return namespace + "/PersistentVolumeClaim/" + claim
+}
+
 func (c *converter) reservePVC(namespace, claim string) string {
 	if namespace == "" {
 		namespace = c.namespace()
 	}
-	owner := namespace + "/PersistentVolumeClaim/" + claim
+	owner := claimOwner(namespace, claim)
 	if _, taken := c.reservedVolumes[claim]; !taken && c.volumeNames[owner] == "" {
 		c.reservedVolumes[claim] = owner
 		c.volumeNames[owner] = claim
@@ -461,13 +465,23 @@ func (c *converter) mountClaimSubPath(svc *types.ServiceConfig, w *workload, vol
 }
 
 func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *workload, source *corev1.PersistentVolumeClaimVolumeSource, mount corev1.VolumeMount) {
-	owner := c.reservePVC(w.namespace, source.ClaimName)
-	name := c.reserveVolume(source.ClaimName, owner)
+	name, whole := "", false
+	if w.cronJob != nil {
+		name, whole = c.statefulSetVolume(w.namespace, source.ClaimName)
+	}
+	owner := ""
+	if name == "" {
+		owner = c.reservePVC(w.namespace, source.ClaimName)
+		name = c.reserveVolume(source.ClaimName, owner)
+	}
 	if mount.SubPathExpr != "" {
 		c.warn(WarningSkip, "skipped subPathExpr %s of volume mount %s in service %s: the whole volume is mounted instead", mount.SubPathExpr, mount.Name, svc.Name)
 	}
+	if whole && hasSubPath(mount) {
+		c.warn(WarningSkip, "skipped subPath %s of volume mount %s in service %s: the whole volume is mounted instead, as in the StatefulSet that owns it", mount.SubPath, mount.Name, svc.Name)
+	}
 	switch {
-	case hasSubPath(mount):
+	case hasSubPath(mount) && !whole:
 		if !c.mountClaimSubPath(svc, w, name, mount) {
 			return
 		}

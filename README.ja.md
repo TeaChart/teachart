@@ -431,7 +431,7 @@ teachart lint ./mychart -p demo
 | Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換 |
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
-| CronJob | 警告を表示してスキップ |
+| CronJob | スケジュールに従ってタスクを実行するサービス `<cronjob>-scheduler` と、`up` では起動しないタスク用サービス。「CronJob」を参照 |
 | initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
 | image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
@@ -466,7 +466,7 @@ ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` �
 `install`、`upgrade`、`rollback`、`convert --force` の実行後、実行中のコンテナからは Kubernetes と同様にこれらのディレクトリ内の変更後のファイルが見えますが、起動時にしか設定を読み込まないプログラムと、1 つずつマウントされたファイルについては、コンテナの再起動が必要です。
 `convert --force` の後は `docker compose up -d` も実行してください。マウントの変更によりディレクトリ名が変わることがあり、古いディレクトリはすぐに削除されるためです。
 
-失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
+CronJob を除き、失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
 失敗を減らすため、`pre-install` Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
 Job、初期化コンテナを持つワークロード、レプリカ数が 0 のワークロード、`restartPolicy` が `Always` 以外の Pod は待ちません。
 追加する `depends_on` 項目には `service_healthy` と `required: false` を使います。待機先のサービスが unhealthy になるか終了した場合、Compose は警告を表示して続行します。
@@ -526,7 +526,7 @@ hosts ファイルではワイルドカードを使えません。`*.example.com
 - `secretName` の Secret がチャートに含まれ、証明書と秘密鍵が有効で対応していれば、その証明書を使います。期限切れの場合、有効期間の開始前の場合、ホスト名が証明書に含まれない場合も使い、通知を表示します。
 - それ以外の場合は Caddy が自己署名証明書を発行し、自動で更新します。通知は表示しますが、`--strict` でも失敗しません。クラスターから Secret を読み取ることも、公開認証局に証明書を申請することもありません。
 - IP アドレスや未知の名前での接続と、ホスト名のないルールへの接続には、`localhost` の自己署名証明書を使います。ただし、ホスト名のないルールにチャートの証明書がある場合は、その証明書を使います。
-- チャートの証明書の秘密鍵は、`files/` の下にモード `0600` で書き込みます。`teachart diff` はその内容を表示しません。
+- チャートの証明書の秘密鍵は、`files/` の下にモード `0600` で書き込みます。CronJob が同じ Secret を使う場合は、`compose.yaml` にもその内容が含まれます。`teachart diff` は秘密鍵を表示しません。
 
 ブラウザーや `curl` は、Caddy のルート証明書を信頼するまで自己署名証明書を拒否します。実行中のプロキシからルート証明書を取り出してください。`demo` は自分のプロジェクト名に置き換えます。
 
@@ -644,6 +644,44 @@ Compose 2.25.0 はエラーを出さずにサブディレクトリの指定を�
    teachart install ./mychart -p demo -f values.yaml
    ```
 
+#### CronJob
+
+CronJob は、スケジューラーのサービス `<cronjob>-scheduler` と、コンテナおよび初期化コンテナごとのタスク用サービスに変換されます。タスク用サービスは専用の Compose プロファイルに入るため、`up` では起動しません。
+スケジューラーは予定時刻ごとに新しいタスクコンテナを作成し、終了後に削除します。インストール時にタスクがすぐ実行されることはなく、最初の実行は次の予定時刻になります。
+スケジューラーのログには、タスクの出力に加えて、各実行の開始、失敗した試行、結果が UTC の時刻付きで記録されます。CronJob の名前が `nightly` の場合は次のとおりです。
+
+``` bash
+teachart logs nightly-scheduler
+```
+
+**スケジューラーは Docker ソケットをマウントするため、ホストの root に相当する権限を持ちます。** CronJob を変換するたびに、teachart は通知を表示します。この通知によって `--strict` が失敗することはありません。
+rootless Docker などでソケットのパスが異なる場合は、`teachart convert` を実行し、`compose.yaml` で `/var/run/docker.sock` のマウント元を変更してから、`docker compose up -d` で起動してください。
+マウント元のソケットのパスに何も存在しない場合、Docker はそこに空のディレクトリを作成します。プロジェクトがそのパスを使わなくなったら、削除してかまいません。
+起動時にソケット経由で Docker に接続できない場合、スケジューラーは理由をログに出力し、すぐにエラーで終了します。Docker が再起動を繰り返しますが、タスクは実行されません。
+稼働中に Docker に接続できなくなった場合、スケジューラーは待機します。約 5 分後にエラーで終了し、Docker が現在のソケットをマウントして再起動します。
+
+| CronJob のフィールド | Compose での動作 |
+|---|---|
+| `schedule` | 5 フィールドの書式（`MON` などの英語の略称と `?` を含む）と、`@daily` などの別名に対応。`@every` を使う場合やスケジュールが無効な場合は、警告を表示して CronJob 全体をスキップ |
+| `timeZone` | 未設定の場合は、ホストのタイムゾーンに関係なく UTC を使用。夏時間に対応し、時計が進んで存在しなくなる時刻には実行せず、2 回現れる時刻には 2 回実行することがある。タイムゾーンの規則は変換時に固定されるため、規則が変わったら再度変換またはアップグレードする。新しい規則はシステムのタイムゾーンデータから、それがない場合は新しいバージョンの teachart から取得する。変換後の規則が対応するのは 2049 年末まで。タイムゾーンが無効な場合は、警告を表示して CronJob 全体をスキップ |
+| `suspend` | `true` の場合はスケジューラーのレプリカ数が 0 になり、タスクは実行されない。再開するには `false` にしてアップグレードする |
+| `concurrencyPolicy` | `Allow`（既定値）は前回の実行が終わっていなくても次を開始する。`Forbid` は今回の実行を見送り、ログに記録する。`Replace` は前回の実行を停止してから次を開始する |
+| `backoffLimit` | 失敗後の再試行回数（既定値 6）。間隔は 10 秒から始まり、最長 6 分まで倍に延びる。`restartPolicy: OnFailure` の場合も、再試行のたびに新しいコンテナを使う |
+| `activeDeadlineSeconds` | 再試行を含む 1 回の実行全体の制限時間。超過するとタスクを停止し、その実行は失敗となる |
+| `completions`、`parallelism` | 1 より大きい値は警告を表示してスキップ。1 回の実行につきタスクを 1 つだけ実行する。どちらかが 0 の場合は `suspend: true` と同じ動作になる |
+| `env` の `status.podIP` | 警告を表示して変数をスキップ |
+| タスクコンテナの `livenessProbe` | 効果なし。通知を表示 |
+| `startingDeadlineSeconds`、`successfulJobsHistoryLimit`、`failedJobsHistoryLimit` | 効果なし。通知は表示しない |
+
+- 初期化コンテナが失敗すると、その試行は失敗となります。`backoffLimit` に従って再試行する際は、最初の初期化コンテナからやり直します。`restartPolicy: Always` の初期化コンテナはタスクと並行して動作し、終了しても再起動されず、実行の失敗にもなりません。終了コードが 0 以外の場合は、スケジューラーのログに記録されます。
+- スケジューラーの停止中に逃した実行は、後から補われません。
+- スケジューラーを停止またはアンインストールすると、実行中のタスクも停止します。アップグレードでスケジューラーが再作成される場合も同様です。
+- スケジューラーはホストのレジストリへのログイン情報を利用できません。プライベートレジストリのイメージを使う場合は、タスクのイメージをあらかじめホストで取得し、アップグレードでイメージが変わったら取得し直してください。`compose.yaml` のあるディレクトリ（`teachart install` の場合は `.teachart`）で `docker compose --profile '*' pull` を実行します。
+- 一部のサービスだけをインストールする場合、タスクを定期実行するには `<cronjob>-scheduler` を選択してください。同じ名前のサービスがすでにある場合、スケジューラーの名前には接尾辞が付くため、表示される通知に記載された名前を使ってください。
+
+Helm に戻すと、元の CronJob と、それが使う ConfigMap、Secret、PVC が復元されます。`compose.yaml` でスケジューラーやタスク用サービスに加えた変更は反映されません。
+復元のため、`compose.yaml` にはこれらの Secret がチャートの記述どおり、平文または base64 形式で保存されます。base64 は暗号化ではないため、**このファイルは機密情報として扱ってください。**
+
 #### レプリカと環境変数
 
 複数のレプリカを持つ StatefulSet は `db-0`、`db-1` などに分割されます。各レプリカには専用のホスト名、
@@ -655,6 +693,7 @@ downward API からは `metadata.name`（Pod 名）、`metadata.namespace`、`st
 初期化コンテナを含むいずれかのコンテナが Pod 名や IP を要求すると、Deployment や ReplicaSet の複数レプリカも分割されます。
 `status.podIP` を使うと、最初の通常コンテナに Pod の固定 `ipv4_address` が `10.213.0.0/16` 上で割り当てられます。起動時に Docker がアドレス範囲の重複を報告したら、
 `compose.yaml` のサブネット、アドレス、参照先の値を一緒に変更して再試行してください。
+CronJob は `status.podIP` に対応していません。
 teachart は `envFrom` を読み込んだ後、`env` 内の `$(VAR)` を宣言順に展開し、続いて `command` と `args` 内の参照を展開します。
 未定義の参照はそのまま残り、`$$` はドル記号一つを表します。
 
@@ -724,6 +763,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
 | `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444`。Helm から変換したサービスでは代わりに Kubernetes の既定値 `0644` を使用 |
 | `--ingress` で追加したプロキシ | ポート、設定、ボリュームとともに省く。元の Ingress をすべてのアノテーションとともに復元し、チャートに含まれていた TLS Secret も復元 |
+| CronJob のスケジューラーとタスク用サービス | 省き、元の CronJob を復元。「CronJob」を参照 |
 
 #### `x-kubernetes`
 
@@ -755,7 +795,7 @@ x-kubernetes:
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
-| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret を復元する。ただし、`x-kubernetes.manifests` に同名の Secret があれば作成しない |
+| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。CronJob が使う Secret など、`x-kubernetes.manifests` に保存済みのものは含まない。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret を復元する。ただし、`x-kubernetes.manifests` に同名の Secret があれば作成しない |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -765,10 +805,11 @@ x-kubernetes:
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定。`publishNotReadyAddresses: true` で準備が完了していない Pod の DNS レコードも維持 |
-| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用 |
+| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。Helm → Compose の変換では、各 CronJob、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
+| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob が別の名前で PVC を参照する場合、teachart が設定する |
 
 プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` や `tlsSecrets` などの新しいフィールドを認識できず、エラーになります。
 
@@ -834,15 +875,18 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 
 | 機能 | 処理 |
 |---|---|
-| HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、レンダリングされた CRD、CronJob など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
+| HPA、PDB、NetworkPolicy、IngressClass、ServiceAccount、Role/RoleBinding、レンダリングされた CRD など未知の種類 | 種類ごとにスキップ。レンダリングされたリソースは Helm に戻すため `x-kubernetes.manifests` に保存。`crds/` のファイルはテンプレートのレンダリング対象外 |
 | `--ingress` を指定しない場合の Ingress、または `v1beta1` など `networking.k8s.io/v1` 以外の API の Ingress | スキップし `manifests` に保存。このような Ingress だけが使う TLS Secret は保存しない |
-| Ingress のバックエンドが `resource`、ExternalName Service、フックの Service のいずれか、Service か TCP ポートが存在しない、または Service に対応するワークロードがない | スキップ。そのパスは 503 を返す。パスを省くと、より短いパスに一致したリクエストが誤ったサービスに届く可能性があるため |
+| Ingress のバックエンドが `resource`、ExternalName Service、フックの Service のいずれか、Service か TCP ポートが存在しない、または Service に対応するワークロードがない（Job と CronJob は対象外） | スキップ。そのパスは 503 を返す。パスを省くと、より短いパスに一致したリクエストが誤ったサービスに届く可能性があるため |
 | Go で解析できない正規表現を含む Ingress のパス | そのパスをスキップ。同じホスト名のほかのパスがそのリクエストを受け取る場合がある。503 を返すべきパスの場合は、より長いパスに一致しない限り、正規表現の先頭の固定文字列で始まるすべてのリクエストに 503 を返す |
 | Kubernetes が受け付けない Ingress のホスト名 | 該当するルールまたは TLS の項目をスキップ |
 | ホスト名、パス、種類が同じ Ingress のルール、または複数のデフォルトバックエンド | 競合の警告を表示。`--strict` でも失敗しない。名前空間と名前の順で最初のものを使用 |
 | Ingress のパスの種類 `ImplementationSpecific` | `Prefix` として扱う |
 | 未対応の Ingress アノテーション | 「Ingress のアノテーション」を参照 |
 | `auth-secret` または `auth-tls-secret` アノテーションだけが参照する Secret | 保存しないため、Helm に戻しても復元されない。自分で作成する必要がある |
+| CronJob | 通知。スケジューラーのサービスが Docker ソケットをマウントする。「CronJob」を参照。タスクコンテナの `livenessProbe` は無視し、別の通知を表示 |
+| `@every` を使う CronJob、または `schedule` か `timeZone` が無効な CronJob | CronJob をスキップし `manifests` に保存 |
+| CronJob の 1 より大きい `completions` や `parallelism`、または `status.podIP` | フィールドまたは変数をスキップ |
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
