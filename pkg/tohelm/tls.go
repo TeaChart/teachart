@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
@@ -24,14 +25,13 @@ type tlsSecret struct {
 	preserved bool
 }
 
-// readTLSSecrets reads the Secrets that Ingresses use. Those in the manifests take precedence.
+// readTLSSecrets reads the Secrets that Ingresses use. Edited files of the proxy change those in the manifests.
 func (b *builder) readTLSSecrets() error {
-	b.preservedTLSSecrets()
-	known := map[string]bool{}
+	manifests, known := map[string]object{}, map[string]bool{}
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
 			name, _ := meta["name"].(string)
-			known[name] = true
+			manifests[name] = m
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
@@ -44,6 +44,10 @@ func (b *builder) readTLSSecrets() error {
 				continue
 			}
 			known[saved.Name] = true
+			manifest := manifests[saved.Name]
+			if manifest != nil && !saved.Manifest {
+				return fmt.Errorf("services.%s: TLS Secret %s and the Secret of the same name in x-kubernetes.manifests are different resources, for example from different namespaces; a chart cannot contain both", key, saved.Name)
+			}
 			b.preserved[saved.Name] = true
 			secret := tlsSecret{name: saved.Name, kind: cmp.Or(saved.Type, string(core.SecretTypeTLS)), data: map[string][]byte{}}
 			for _, item := range slices.Sorted(maps.Keys(saved.Data)) {
@@ -60,12 +64,48 @@ func (b *builder) readTLSSecrets() error {
 					}
 				}
 			}
-			if len(secret.data) > 0 {
+			switch {
+			case manifest != nil:
+				updateManifest(manifest, slices.Collect(maps.Keys(saved.Data)), secret.data)
+			case len(secret.data) > 0:
 				b.tlsSecrets = append(b.tlsSecrets, secret)
 			}
 		}
 	}
+	b.preservedTLSSecrets()
 	return nil
+}
+
+// updateManifest sets the given keys of a Secret and removes those without content.
+func updateManifest(m object, keys []string, content map[string][]byte) {
+	var secret core.Secret
+	_ = decodeManifest(m, &secret)
+	data, _ := m["data"].(object)
+	text, _ := m["stringData"].(object)
+	for _, key := range keys {
+		value, found := content[key]
+		current, isText := secret.StringData[key]
+		if !isText {
+			current = string(secret.Data[key])
+		}
+		if found && current == string(value) {
+			continue
+		}
+		delete(data, key)
+		if found && isText && utf8.Valid(value) {
+			text[key] = string(value)
+			continue
+		}
+		delete(text, key)
+		if !found {
+			continue
+		}
+		if data == nil {
+			data = object{}
+			m["data"] = data
+		}
+		data[key] = base64.StdEncoding.EncodeToString(value)
+	}
 }
 
 // preservedTLSSecrets finds the Secrets in the manifests that an Ingress names, except those of hooks,

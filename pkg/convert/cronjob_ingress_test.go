@@ -104,14 +104,28 @@ func TestCronJobAndIngressSecret(t *testing.T) {
 			[]string{"CronJob/nightly", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
 		"CronJob in another namespace": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), inNamespace("other", secret)},
 			[]string{"CronJob/nightly", "Ingress/demo", "Secret/cert"}, false, []string{"caddy.json", "tls-0-note", "tls-0-tls.crt", "tls-0-tls.key"}},
+		"CronJob without its own Secret": {[]string{inNamespace("other", cronJobManifest("nightly", "schedule: '@daily'", "", task)), cronJobManifest("daily", "schedule: '@daily'", "", task)},
+			[]string{"CronJob/nightly", "CronJob/daily", "Ingress/demo", "Secret/cert"}, true, []string{"caddy.json", "tls-0-tls.crt", "tls-0-tls.key"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := convertIngress(t, Options{}, append([]string{webAndAPIWorkloads(), ingress, secret}, tc.docs...)...)
-			assert.ElementsMatch(t, tc.manifests, manifestNames(r))
-			assert.Equal(t, tc.files, sortedKeys(proxyFiles(r)))
-			proxy := r.Project.Services[r.IngressService]
-			assert.Len(t, proxy.Secrets, 2)
-			assert.Equal(t, !tc.saved, proxy.Extensions[kubeKey].(map[string]any)["tlsSecrets"] != nil)
+			docs := append([]string{webAndAPIWorkloads(), ingress, secret}, tc.docs...)
+			for range 2 {
+				r := convertIngress(t, Options{}, docs...)
+				assert.ElementsMatch(t, tc.manifests, manifestNames(r))
+				assert.Equal(t, tc.files, sortedKeys(proxyFiles(r)))
+				proxy := r.Project.Services[r.IngressService]
+				assert.Len(t, proxy.Secrets, 2)
+				entries := proxy.Extensions[kubeKey].(map[string]any)["tlsSecrets"].([]any)
+				require.Len(t, entries, 1)
+				entry := entries[0].(map[string]any)
+				assert.Len(t, entry["data"], len(tc.files)-1)
+				if tc.saved {
+					assert.Equal(t, true, entry["manifest"])
+				} else {
+					assert.NotContains(t, entry, "manifest")
+				}
+				slices.Reverse(docs)
+			}
 		})
 	}
 }

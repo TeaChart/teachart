@@ -44,6 +44,9 @@ func (cert *ingressCertificate) metadata(dir string) map[string]any {
 			m["type"] = string(corev1.SecretTypeOpaque)
 		}
 	}
+	if cert.secret.saved {
+		m["manifest"] = true
+	}
 	return m
 }
 

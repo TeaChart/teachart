@@ -795,7 +795,7 @@ x-kubernetes:
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
-| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。CronJob が使う Secret など、`x-kubernetes.manifests` に保存済みのものは含まない。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret を復元する。ただし、`x-kubernetes.manifests` に同名の Secret があれば作成しない |
+| 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret をファイルの現在の内容で復元する。`manifest: true` は、CronJob が使う Secret など、`x-kubernetes.manifests` にも保存されている Secret を示す。この場合、ファイルを変更すると `manifests` の Secret に反映される。この指定がなく、`manifests` に同名の Secret があると、変換はエラーで終了する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -915,6 +915,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
+| 異なる名前空間の Secret | Ingress の TLS Secret と、CronJob が使う Secret など保存済みの別の Secret の名前がその名前空間で重複する場合も、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |

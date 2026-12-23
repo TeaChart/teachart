@@ -97,6 +97,8 @@ type TLSSecret struct {
 	// Type is kubernetes.io/tls if empty.
 	Type string            `json:"type,omitempty"`
 	Data map[string]string `json:"data"`
+	// Manifest is set if the Secret is also in the manifests. Data then has only the keys that the proxy uses.
+	Manifest bool `json:"manifest,omitempty"`
 }
 
 type StatefulSet struct {

@@ -351,11 +351,14 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 func (c *converter) keepReferences(mounted map[string]bool) {
 	kept := map[string]bool{}
 	keep := func(key string) {
-		if obj, ok := c.references[key]; ok && !kept[key] {
-			kept[key] = true
+		obj, ok := c.references[key]
+		if !ok {
+			return
+		}
+		id := c.objectNamespace(obj) + "/" + obj.meta.Name
+		if !kept[obj.kind+"/"+id] {
+			kept[obj.kind+"/"+id] = true
 			c.manifests = append(c.manifests, obj)
-			// The Ingress proxy must not save this Secret a second time.
-			id := c.objectNamespace(obj) + "/" + obj.meta.Name
 			if secret, ok := c.ingressSecrets[id]; ok && obj.kind == "Secret" {
 				secret.saved = true
 				c.ingressSecrets[id] = secret
@@ -365,6 +368,9 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 	for _, job := range c.cronJobs {
 		w := job.workload
 		for _, key := range podReferences(w.pod) {
+			if own := w.namespace + "/" + key; c.references[own].raw != nil {
+				key = own
+			}
 			keep(key)
 		}
 		for _, volume := range w.pod.Volumes {

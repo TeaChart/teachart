@@ -5,10 +5,14 @@ package tohelm
 import (
 	"encoding/base64"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/convert"
 	apps "k8s.io/api/apps/v1"
@@ -161,5 +165,134 @@ func TestIngressHookSecretIsNotShared(t *testing.T) {
 		if volume.Secret != nil {
 			require.NotEqual(t, "hooked", volume.Secret.SecretName)
 		}
+	}
+}
+
+func TestEditedProxyCertificate(t *testing.T) {
+	eachLayout(t, func(t *testing.T, noSymlinks bool) {
+		certificate, private := testCertificate(t)
+		renewed, renewedKey := testCertificate(t)
+		encode := base64.StdEncoding.EncodeToString
+		header := "apiVersion: v1\nkind: Secret\nmetadata: {name: web-file-1%s}\ntype: kubernetes.io/tls\n"
+		data := header + "data: {tls.crt: " + encode(certificate) + ", tls.key: " + encode(private) + ", note: " + encode([]byte("kept")) + "}\n"
+		text := header + fmt.Sprintf("stringData: {tls.crt: %q, tls.key: %q, note: kept}\n", certificate, private)
+		shared := "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\ndata: {mode: full}\n" + fmt.Sprintf(sharedIngress, "", "web-file-1") + sharedWorkload
+
+		for name, manifest := range map[string]string{
+			"Ingress only":              fmt.Sprintf(data, "") + shared,
+			"CronJob":                   fmt.Sprintf(data, "") + shared + sharedTask,
+			"CronJob, stringData":       fmt.Sprintf(text, "") + shared + sharedTask,
+			"hook":                      fmt.Sprintf(data, ", annotations: {helm.sh/hook: pre-install}") + shared,
+			"hook and CronJob, no data": fmt.Sprintf(text, ", annotations: {helm.sh/hook: pre-install}") + shared + sharedTask,
+		} {
+			produce := func(t *testing.T) (*types.Project, func(key string) string) {
+				p := produceOptions(t, manifest, convert.Options{Ingress: true, NoSymlinks: noSymlinks})
+				return p, func(key string) string {
+					for source := range p.Secrets {
+						if strings.HasPrefix(source, "teachart-ingress-") && strings.HasSuffix(source, "-"+key) {
+							return source
+						}
+					}
+					t.Fatalf("no Compose secret for %s", key)
+					return ""
+				}
+			}
+			restored := func(t *testing.T, p *types.Project) (map[string]string, map[string]string) {
+				r, err := Convert(p, "")
+				require.NoError(t, err)
+				docs := render(t, r)
+				merged := func(name string) map[string]string {
+					secret, content := decode[core.Secret](t, docs, "Secret/"+name), map[string]string{}
+					for key, value := range secret.Data {
+						content[key] = string(value)
+					}
+					for key, value := range secret.StringData {
+						require.NotContains(t, content, key)
+						content[key] = value
+					}
+					return content
+				}
+				mounted := map[string]string{}
+				for _, volume := range decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec.Volumes {
+					if volume.Secret != nil {
+						for _, item := range volume.Secret.Items {
+							mounted[item.Path] = merged(volume.Secret.SecretName)[item.Key]
+						}
+					}
+				}
+				return merged("web-file-1"), mounted
+			}
+			original := map[string]string{"tls.crt": string(certificate), "tls.key": string(private), "note": "kept"}
+			hooked := strings.HasPrefix(name, "hook")
+
+			t.Run(name+"/renewed", func(t *testing.T) {
+				p, source := produce(t)
+				require.NoError(t, os.WriteFile(p.Secrets[source("tls.crt")].File, renewed, 0o600))
+				require.NoError(t, os.WriteFile(p.Secrets[source("tls.key")].File, renewedKey, 0o600))
+				secret, mounted := restored(t, p)
+				require.Equal(t, map[string]string{"tls.crt": string(renewed), "tls.key": string(renewedKey), "note": "kept"}, secret)
+				if !hooked {
+					require.Equal(t, original, mounted)
+				}
+			})
+			t.Run(name+"/binary", func(t *testing.T) {
+				p, source := produce(t)
+				require.NoError(t, os.WriteFile(p.Secrets[source("tls.crt")].File, []byte("\xff"), 0o600))
+				secret, _ := restored(t, p)
+				require.Equal(t, map[string]string{"tls.crt": "\xff", "tls.key": string(private), "note": "kept"}, secret)
+			})
+			t.Run(name+"/no Compose secret", func(t *testing.T) {
+				p, source := produce(t)
+				delete(p.Secrets, source("tls.key"))
+				secret, _ := restored(t, p)
+				require.Equal(t, map[string]string{"tls.crt": string(certificate), "note": "kept"}, secret)
+			})
+			t.Run(name+"/missing file", func(t *testing.T) {
+				p, source := produce(t)
+				require.NoError(t, os.Remove(p.Secrets[source("tls.key")].File))
+				_, err := Convert(p, "")
+				require.ErrorContains(t, err, "services.teachart-ingress: TLS Secret web-file-1")
+			})
+			if hooked {
+				continue
+			}
+			t.Run(name+"/workload file", func(t *testing.T) {
+				p, _ := produce(t)
+				edited := 0
+				require.NoError(t, filepath.WalkDir(filepath.Join(p.WorkingDir, "files"), func(path string, entry fs.DirEntry, err error) error {
+					if err == nil && entry.Type().IsRegular() && entry.Name() == "tls.crt" {
+						edited++
+						return os.WriteFile(path, renewed, 0o600)
+					}
+					return err
+				}))
+				require.Equal(t, 1, edited)
+				secret, mounted := restored(t, p)
+				require.Equal(t, original, secret)
+				require.Equal(t, map[string]string{"tls.crt": string(renewed), "tls.key": string(private), "note": "kept"}, mounted)
+			})
+		}
+	})
+}
+
+func TestTLSSecretsOfDifferentNamespaces(t *testing.T) {
+	certificate, private := testCertificate(t)
+	other, otherKey := testCertificate(t)
+	secret := func(namespace string, crt, key []byte) string {
+		encode := base64.StdEncoding.EncodeToString
+		return "---\napiVersion: v1\nkind: Secret\nmetadata: {name: web-file-1" + namespace + "}\ntype: kubernetes.io/tls\ndata: {tls.crt: " + encode(crt) + ", tls.key: " + encode(key) + "}\n"
+	}
+	task := strings.Replace(sharedTask, "{name: nightly}", "{name: nightly, namespace: other}", 1)
+	ingress := fmt.Sprintf(sharedIngress, "", "web-file-1") + unrelatedWorkload
+	for name, secrets := range map[string]string{
+		"different data": secret("", certificate, private) + secret(", namespace: other", other, otherKey),
+		"other first":    secret(", namespace: other", other, otherKey) + secret("", certificate, private),
+		"same data":      secret("", certificate, private) + secret(", namespace: other", certificate, private),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := produceOptions(t, secrets+ingress+task, convert.Options{Ingress: true, NoSymlinks: true})
+			_, err := Convert(p, "")
+			require.ErrorContains(t, err, "services.teachart-ingress: TLS Secret web-file-1 and the Secret of the same name in x-kubernetes.manifests are different resources")
+		})
 	}
 }

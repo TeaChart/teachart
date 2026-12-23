@@ -242,6 +242,7 @@ func (c *converter) collect(obj object) error {
 		c.secrets[secret.Name] = secret
 		c.collectTLSSecret(secret, false)
 		c.references[secretKey(secret.Name)] = obj
+		c.references[c.objectNamespace(obj)+"/"+secretKey(secret.Name)] = obj
 	case "Service":
 		var svc corev1.Service
 		if err := obj.decode(&svc); err != nil {
