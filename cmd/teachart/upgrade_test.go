@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/types"
+	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,14 +58,14 @@ func prepareReplicaRelease(t *testing.T, previous *release.Release, services []s
 	cmd := &cobra.Command{}
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
-	_, err = prepareHelm(cmd, chart, opts, g.GetProjectOptions())
+	_, err = prepareHelm(cmd, chart, opts)
 	if err != nil {
 		return nil, nil, stderr.String(), err
 	}
 	location, err := releaseChart(chart, opts)
 	require.NoError(t, err)
 	location.Name, location.ChartVersion = chart.metadata.Name, chart.metadata.Version
-	record := opts.newRelease(location, chart.values, previous, time.Now())
+	record := opts.newRelease(location, chart.values, previous, (&release.History{}).NextRevision(previous), time.Now())
 	require.NoError(t, release.Write(g.GetTempDir(), record))
 	loaded, err := release.Read(g.GetTempDir())
 	require.NoError(t, err)
@@ -175,14 +178,15 @@ func TestUpgradeReleaseOptions(t *testing.T) {
 	assert.Equal(t, r.Services, opts.services)
 	assert.True(t, opts.removeOrphans)
 	now := time.Unix(20, 0)
-	assert.Equal(t, r.Helm, opts.newRelease(r.Chart, nil, r, now).Helm)
+	revision := (&release.History{}).NextRevision(r)
+	assert.Equal(t, r.Helm, opts.newRelease(r.Chart, nil, r, revision, now).Helm)
 
 	opts = upgradeOptionsForTest(t, r, "--commit", "abc123", "--publish-all=false", "--strict=false", "--namespace=default", "--kube-version=", "--remove-orphans=false", "web", "web")
 	assert.Equal(t, "abc123", opts.Commit)
 	assert.Empty(t, opts.Version)
 	assert.False(t, opts.removeOrphans)
 	assert.Equal(t, []string{"web"}, opts.services)
-	next := opts.newRelease(r.Chart, nil, r, now)
+	next := opts.newRelease(r.Chart, nil, r, revision, now)
 	assert.Equal(t, release.Helm{Namespace: "default"}, next.Helm)
 	assert.Equal(t, []string{"web", "db"}, next.Services)
 	assert.Equal(t, 5, next.Revision)
@@ -261,7 +265,7 @@ func TestInstallReleaseRepoURL(t *testing.T) {
 	location.Name = "demo"
 	location.ChartVersion = "1.0.0"
 	dir := t.TempDir()
-	require.NoError(t, release.Write(dir, opts.newRelease(location, nil, nil, time.Now())))
+	require.NoError(t, release.Write(dir, opts.newRelease(location, nil, nil, 1, time.Now())))
 	r, err := release.Read(dir)
 	require.NoError(t, err)
 	assert.Equal(t, clean, r.Chart.RepoURL)
@@ -305,23 +309,25 @@ func TestInstallReleaseHelm(t *testing.T) {
 	chart.values, err = opts.userValues(chart.chartType, nil)
 	require.NoError(t, err)
 	dir := g.GetTempDir()
-	previous := opts.newRelease(location, nil, nil, time.Now())
-	previous.Revision = 7
+	previous := opts.newRelease(location, nil, nil, 7, time.Now())
 	previous.Chart.Name, previous.Chart.ChartVersion = "helm-chart", "0.1.0"
 	require.NoError(t, release.Write(dir, previous))
 	stale := filepath.Join(dir, "stale")
 	require.NoError(t, os.WriteFile(stale, nil, 0600))
-	notes, err := prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
-	require.NoError(t, err)
-	assert.Contains(t, notes, "installed")
+	prepare := func() *renderedProject {
+		project, err := prepareHelm(&cobra.Command{}, chart, opts)
+		require.NoError(t, err)
+		require.NoError(t, writeGenerated(dir, &release.HistoryEntry{Release: release.Release{Chart: location}, Files: project.files}))
+		return project
+	}
+	assert.Contains(t, prepare().notes, "installed")
 	assert.Equal(t, "helm-chart", chart.metadata.Name)
 	assert.Equal(t, "0.1.0", chart.metadata.Version)
 	assert.FileExists(t, stale, "containers may still use it until they are replaced")
 	mounted, err := os.Open(filepath.Join(dir, "files"))
 	require.NoError(t, err)
 	defer func() { _ = mounted.Close() }()
-	_, err = prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
-	require.NoError(t, err)
+	prepare()
 	entries, err := mounted.ReadDir(-1)
 	require.NoError(t, err)
 	assert.NotEmpty(t, entries, "a mounted directory is updated in place")
@@ -342,15 +348,47 @@ func TestInstallReleaseHelm(t *testing.T) {
 	assert.NotContains(t, string(encoded), "sample-")
 }
 
+// fakeCompose loads the generated files like the real client, but starts nothing.
 type fakeCompose struct {
 	up       func() error
 	upErr    error
 	services []string
 	oneOff   []string
 	listErr  error
+
+	ups            int
+	selected       []string
+	projectOptions *compose_cmd.ProjectOptions
+	project        *types.Project
 }
 
-func (f *fakeCompose) Up(context.Context, compose.UpOptions) error { return f.up() }
+func (f *fakeCompose) connect(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error) {
+	f.selected, f.projectOptions = services, projectOptions
+	return f, nil
+}
+
+func (f *fakeCompose) Up(ctx context.Context, opts compose.UpOptions) error {
+	f.ups++
+	loader, err := cli.NewProjectOptions(f.projectOptions.ConfigPaths,
+		cli.WithWorkingDirectory(f.projectOptions.ProjectDir), cli.WithName(f.projectOptions.ProjectName), cli.WithResolvedPaths(true))
+	if err != nil {
+		return err
+	}
+	project, err := loader.LoadProject(ctx)
+	if err != nil {
+		return err
+	}
+	if f.project, err = project.WithSelectedServices(f.selected); err != nil {
+		return err
+	}
+	if err := opts.AdjustProject(f.project); err != nil {
+		return err
+	}
+	if f.up != nil {
+		return f.up()
+	}
+	return f.upErr
+}
 
 func (f *fakeCompose) ContainerServices(_ context.Context, includeOneOff bool) ([]string, error) {
 	if includeOneOff {
@@ -390,43 +428,30 @@ spec:
 	}
 	upErr := errors.New("no such image")
 	for name, tc := range map[string]struct {
-		change  func(*installOptions, *fakeCompose)
+		args    []string
+		change  func(*fakeCompose)
 		err     error
 		pruned  bool
 		warning string
 	}{
 		"success":           {pruned: true},
-		"up fails":          {change: func(_ *installOptions, c *fakeCompose) { c.upErr = upErr }, err: upErr},
-		"service selection": {change: func(o *installOptions, _ *fakeCompose) { o.services = []string{"web"} }},
-		"no recreate":       {change: func(o *installOptions, _ *fakeCompose) { o.noRecreate = true }},
-		"no start":          {change: func(o *installOptions, _ *fakeCompose) { o.noStart = true }},
-		"orphan":            {change: func(_ *installOptions, c *fakeCompose) { c.services = []string{"web", "removed"} }},
-		"one-off":           {change: func(_ *installOptions, c *fakeCompose) { c.oneOff = []string{"web"} }},
-		"prune fails": {change: func(_ *installOptions, c *fakeCompose) { c.listErr = errors.New("daemon is gone") },
+		"up fails":          {change: func(c *fakeCompose) { c.upErr = upErr }, err: upErr},
+		"service selection": {args: []string{"web"}},
+		"no recreate":       {args: []string{"--no-recreate"}},
+		"no start":          {args: []string{"--no-start"}},
+		"orphan":            {change: func(c *fakeCompose) { c.services = []string{"web", "removed"} }},
+		"one-off":           {change: func(c *fakeCompose) { c.oneOff = []string{"web"} }},
+		"prune fails": {change: func(c *fakeCompose) { c.listErr = errors.New("daemon is gone") },
 			warning: "WARNING: stale files remain in"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := &options.GlobalOptions{ProjectDir: t.TempDir(), ProjectName: "demo", TempDirName: "generated"}
+			p := newTestProject(t)
+			g, client := p.global, p.client
 			files := filepath.Join(g.GetTempDir(), "files")
-			client := &fakeCompose{services: []string{"web"}}
+			client.services = []string{"web"}
 			linked := convert.SymlinksSupported(g.ProjectDir)
-			ups := 0
-			deploy := func(conf string, change func(*installOptions, *fakeCompose)) (string, error) {
-				opts := newInstallOptions(g)
-				opts.Dir = chartDir
-				opts.values.Values = []string{"conf=" + conf}
-				addHelmFlags((&cobra.Command{}).Flags(), opts.helm)
-				chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
-				require.NoError(t, err)
-				chart.values, err = opts.userValues(chart.chartType, nil)
-				require.NoError(t, err)
-				location, err := releaseChart(chart, opts)
-				require.NoError(t, err)
-				location.Name, location.ChartVersion = "demo", "1.0.0"
-				_, err = prepareHelm(&cobra.Command{}, chart, opts, g.GetProjectOptions())
-				require.NoError(t, err)
+			deploy := func(conf string, args ...string) (string, error) {
 				client.up = func() error {
-					ups++
 					if linked {
 						want := []string{"..data", "app.conf"}
 						if conf == "old" {
@@ -443,39 +468,43 @@ spec:
 					assert.DirExists(t, filepath.Join(files, "configmap-conf-old"), "up replaces containers that still use it")
 					return client.upErr
 				}
-				if change != nil {
-					change(opts, client)
-				}
-				cmd := &cobra.Command{}
-				var stderr bytes.Buffer
-				cmd.SetErr(&stderr)
-				err = startRelease(t.Context(), cmd, client, opts, location, chart.values, nil)
-				return stderr.String(), err
+				_, stderr, err := p.run(newInstallCmd, append([]string{"--dir", chartDir, "--set", "conf=" + conf}, args...)...)
+				return stderr, err
 			}
-			_, err := deploy("old", nil)
+			history := func(revision string) string {
+				return filepath.Join(release.HistoryPath(g.GetTempDir()), revision+".json")
+			}
+			_, err := deploy("old")
 			require.NoError(t, err)
 			before, err := os.ReadFile(release.Path(g.GetTempDir()))
 			require.NoError(t, err)
 
-			stderr, err := deploy("new", tc.change)
-			assert.Equal(t, 2, ups)
+			if tc.change != nil {
+				tc.change(client)
+			}
+			stderr, err := deploy("new", tc.args...)
+			assert.Equal(t, 2, client.ups)
 			require.ErrorIs(t, err, tc.err)
 			assert.Contains(t, stderr, tc.warning)
-			assert.Equal(t, tc.warning == "", stderr == "")
+			assert.Equal(t, tc.warning != "", strings.Contains(stderr, "stale files remain"))
 			assert.FileExists(t, filepath.Join(files, "configmap-conf-new", "app.conf"))
 			if tc.pruned {
 				assert.NoDirExists(t, filepath.Join(files, "configmap-conf-old"))
 			} else {
 				assert.FileExists(t, filepath.Join(files, "configmap-conf-old", "app.conf"))
 			}
+			assert.FileExists(t, history("1"))
+			assert.FileExists(t, history("2"))
 			after, err := os.ReadFile(release.Path(g.GetTempDir()))
 			require.NoError(t, err)
 			assert.Equal(t, tc.err != nil, bytes.Equal(before, after), "the record describes the last successful release")
 
 			if !tc.pruned {
 				client.services, client.oneOff, client.listErr, client.upErr = []string{"web"}, nil, nil, nil
-				_, err = deploy("new", nil)
+				_, err = deploy("new")
 				require.NoError(t, err)
+				assert.FileExists(t, history("1"))
+				assert.FileExists(t, history("3"))
 				assert.NoDirExists(t, filepath.Join(files, "configmap-conf-old"))
 				assert.FileExists(t, filepath.Join(files, "configmap-conf-new", "app.conf"))
 			}
@@ -489,7 +518,10 @@ func roundTripInstallRelease(t *testing.T, opts *installOptions, location releas
 	location.Name = chart.metadata.Name
 	location.ChartVersion = chart.metadata.Version
 	location.AppVersion = chart.metadata.AppVersion
-	r := opts.newRelease(location, chart.values, nil, time.Now())
+	history, err := release.LoadHistory(opts.GetTempDir())
+	require.NoError(t, err)
+	current, _ := release.Read(opts.GetTempDir())
+	r := opts.newRelease(location, chart.values, nil, history.NextInstallRevision(current), time.Now())
 	require.NoError(t, release.Write(opts.GetTempDir(), r))
 	got, err := release.Read(opts.GetTempDir())
 	require.NoError(t, err)
@@ -520,8 +552,9 @@ func TestUpgradeReleaseTeaChart(t *testing.T) {
 	require.NoError(t, err)
 	local.values, err = install.userValues(local.chartType, nil)
 	require.NoError(t, err)
-	_, err = prepareTeaChart(local, install, g.GetProjectOptions())
+	project, err := prepareTeaChart(local, install)
 	require.NoError(t, err)
+	require.NoError(t, writeGenerated(g.GetTempDir(), &release.HistoryEntry{Files: project.files}))
 	r := roundTripInstallRelease(t, install, location, local)
 	assert.Equal(t, "teachart", r.Chart.DetectedType)
 	require.NoError(t, os.Remove(input))
@@ -533,13 +566,13 @@ func TestUpgradeReleaseTeaChart(t *testing.T) {
 	require.NoError(t, err)
 	keep := filepath.Join(g.GetTempDir(), "keep")
 	require.NoError(t, os.WriteFile(keep, nil, 0600))
-	project := g.GetProjectOptions()
-	_, err = prepareTeaChart(chart, opts, project)
+	project, err = prepareTeaChart(chart, opts)
 	require.NoError(t, err)
+	require.NoError(t, writeGenerated(g.GetTempDir(), &release.HistoryEntry{Files: project.files}))
 	assert.FileExists(t, keep)
 	assert.Equal(t, "demo", chart.metadata.Name)
-	require.Len(t, project.ConfigPaths, 1)
-	data, err := os.ReadFile(project.ConfigPaths[0])
+	require.Len(t, project.composeFiles, 1)
+	data, err := os.ReadFile(filepath.Join(g.GetTempDir(), project.composeFiles[0]))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "image: busybox")
 }
@@ -559,14 +592,19 @@ func TestUninstallReleaseCleanup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "generated")
 			require.NoError(t, release.Write(dir, &release.Release{Revision: 2}))
+			entry := filepath.Join(release.HistoryPath(dir), "2.json")
+			require.NoError(t, os.Mkdir(release.HistoryPath(dir), 0700))
+			require.NoError(t, os.WriteFile(entry, []byte("{}"), 0600))
 			require.NoError(t, cleanupUninstall(dir, tc.clean, tc.services, tc.remaining))
 			if len(tc.services) > 0 {
 				assert.FileExists(t, release.Path(dir))
+				assert.FileExists(t, entry)
 			} else if tc.clean {
 				assert.NoDirExists(t, dir)
 			} else {
 				assert.DirExists(t, dir)
 				assert.NoFileExists(t, release.Path(dir))
+				assert.NoDirExists(t, release.HistoryPath(dir))
 			}
 		})
 	}

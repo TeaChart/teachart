@@ -120,6 +120,11 @@ func (r *Release) checkDecoded(path string) error {
 		return fmt.Errorf("invalid release in %s: %w", path, err)
 	}
 	if _, err := normalizeNumbers(r.Values); err != nil {
+		// The number itself may be a secret.
+		var numErr *strconv.NumError
+		if errors.As(err, &numErr) {
+			err = numErr.Err
+		}
 		return fmt.Errorf("decode values in %s: %w", path, err)
 	}
 	return nil

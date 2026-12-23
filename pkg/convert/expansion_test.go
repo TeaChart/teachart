@@ -85,7 +85,7 @@ containers:
 	assert.Contains(t, string(content), `$$(HOST) $$(MISSING) $$HOST $${HOST} $$$$(HOST) db $$`)
 	project, err := loader.LoadWithContext(t.Context(), types.ConfigDetails{
 		WorkingDir:  t.TempDir(),
-		ConfigFiles: []types.ConfigFile{{Filename: composeFileName, Content: content}},
+		ConfigFiles: []types.ConfigFile{{Filename: ComposeFileName, Content: content}},
 		Environment: types.Mapping{"HOST": "unexpected"},
 	})
 	require.NoError(t, err)

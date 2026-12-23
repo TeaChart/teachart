@@ -1,0 +1,142 @@
+// Copyright © 2024 TeaChart Authors
+
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+
+	"github.com/pkg/errors"
+	"github.com/spf13/cobra"
+	"github.com/yp05327/teachart/pkg/convert"
+	"github.com/yp05327/teachart/pkg/engine/helm"
+	"github.com/yp05327/teachart/pkg/helmchart"
+	"github.com/yp05327/teachart/pkg/release"
+)
+
+type startedRevision struct {
+	client   composeClient
+	services []string
+}
+
+// startRevision deploys entry and keeps the history in step. current is the record that entry replaces,
+// or nil.
+func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions, history *release.History, current *release.Release, entry *release.HistoryEntry) (*startedRevision, error) {
+	tempDir := opts.GetTempDir()
+	projectOptions := opts.GetProjectOptions()
+	if isHelmRelease(&entry.Release) {
+		// compose resolves the relative ./files/... paths against the project directory
+		projectOptions.ProjectDir = tempDir
+	}
+	for _, name := range entry.ComposeFiles {
+		projectOptions.ConfigPaths = append(projectOptions.ConfigPaths, filepath.Join(tempDir, filepath.FromSlash(name)))
+	}
+	client, err := opts.newClient(opts.services, projectOptions)
+	if err != nil {
+		return nil, errors.Wrap(err, "Create compose client error")
+	}
+
+	// Once another record replaces it, only the stored status tells that this entry succeeded.
+	if e := history.Current(current); e != nil && e.Status != release.StatusDeployed {
+		e.Status = release.StatusDeployed
+		if err := release.WriteHistory(tempDir, e); err != nil {
+			return nil, errors.Wrap(err, "Write release history error")
+		}
+	}
+	entry.Status = release.StatusPending
+	if err := release.WriteHistory(tempDir, entry); err != nil {
+		return nil, errors.Wrap(err, "Write release history error")
+	}
+
+	services, err := applyRevision(ctx, client, opts, entry)
+	latest := current
+	entry.Status = release.StatusFailed
+	if err == nil {
+		latest = &entry.Release
+		entry.Status = release.StatusDeployed
+	}
+	stderr := cmd.ErrOrStderr()
+	if historyErr := release.WriteHistory(tempDir, entry); historyErr != nil {
+		_, _ = fmt.Fprintf(stderr, "WARNING: revision %d is not marked as %s in the history: %s\n", entry.Release.Revision, entry.Status, historyErr)
+	}
+	if err == nil {
+		if pruneErr := opts.pruneOutput(ctx, client, entry); pruneErr != nil {
+			_, _ = fmt.Fprintf(stderr, "WARNING: stale files remain in %s: %s\n", tempDir, pruneErr)
+		}
+	}
+	if historyErr := release.PruneHistory(tempDir, latest); historyErr != nil {
+		_, _ = fmt.Fprintf(stderr, "WARNING: old revisions remain in %s: %s\n", release.HistoryPath(tempDir), historyErr)
+	}
+	if err != nil {
+		return nil, withRollbackHint(err, tempDir, current)
+	}
+	return &startedRevision{client: client, services: services}, nil
+}
+
+func applyRevision(ctx context.Context, client composeClient, opts *installOptions, entry *release.HistoryEntry) ([]string, error) {
+	tempDir := opts.GetTempDir()
+	if err := writeGenerated(tempDir, entry); err != nil {
+		return nil, errors.Wrap(err, "Write compose project error")
+	}
+	services, err := composeUp(ctx, client, opts, entry.Release.Chart)
+	if err != nil {
+		return nil, err
+	}
+	return services, errors.Wrap(release.Write(tempDir, &entry.Release), "Write release record error")
+}
+
+func isHelmRelease(r *release.Release) bool {
+	return r.Chart.DetectedType == string(helmchart.TypeHelm)
+}
+
+func writeGenerated(tempDir string, entry *release.HistoryEntry) error {
+	if isHelmRelease(&entry.Release) {
+		return convert.WriteFiles(tempDir, convertFiles(entry.Files))
+	}
+	return helm.WriteFiles(tempDir, entry.Files)
+}
+
+func convertFiles(files []release.File) []convert.File {
+	converted := make([]convert.File, 0, len(files))
+	for _, file := range files {
+		converted = append(converted, convert.File(file))
+	}
+	return converted
+}
+
+// pruneOutput removes files of earlier releases unless a container that may still mount them was not
+// subject to recreation. The next full deployment removes what is left.
+func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient, entry *release.HistoryEntry) error {
+	if !isHelmRelease(&entry.Release) || opts.noRecreate || opts.noStart || len(opts.services) > 0 {
+		return nil
+	}
+	recreated, err := client.ContainerServices(ctx, false)
+	if err != nil {
+		return err
+	}
+	all, err := client.ContainerServices(ctx, true)
+	if err != nil {
+		return err
+	}
+	orphan := func(service string) bool { return !slices.Contains(entry.ServiceNames, service) }
+	if len(all) != len(recreated) || slices.ContainsFunc(all, orphan) {
+		return nil
+	}
+	return convert.PruneFiles(opts.GetTempDir(), convertFiles(entry.Files), release.FileName, release.HistoryDirName)
+}
+
+func withRollbackHint(err error, tempDir string, current *release.Release) error {
+	if current == nil {
+		return err
+	}
+	history, historyErr := release.LoadHistory(tempDir)
+	if historyErr == nil {
+		var target *release.HistoryEntry
+		if target, historyErr = history.DefaultTarget(current); historyErr == nil {
+			return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)
+		}
+	}
+	return fmt.Errorf("%w\nthere is no revision to roll back to, run `teachart upgrade` to redeploy the recorded revision %d", err, current.Revision)
+}

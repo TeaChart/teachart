@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
+	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/tohelm"
 	"github.com/yp05327/teachart/pkg/xkube"
 	"gopkg.in/yaml.v3"
@@ -189,7 +190,7 @@ func runToHelm(ctx context.Context, cmd *cobra.Command, opts *convertOptions, in
 	if err != nil {
 		return err
 	}
-	if err := result.Write(target); err != nil {
+	if err := result.Write(target, release.FileName, release.HistoryDirName); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), dir)

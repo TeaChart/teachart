@@ -226,6 +226,14 @@ func (e *HistoryEntry) isCurrent(current *Release) bool {
 	return current != nil && e.Release.Revision == current.Revision && e.Release.UpdatedAt.Equal(current.UpdatedAt)
 }
 
+// Current returns the entry of the current record, or nil if there is none that can be read.
+func (h *History) Current(current *Release) *HistoryEntry {
+	if i := slices.IndexFunc(h.Entries, func(e *HistoryEntry) bool { return e.isCurrent(current) }); i >= 0 {
+		return h.Entries[i]
+	}
+	return nil
+}
+
 // Status treats a pending entry as deployed if the process was killed after writing its record.
 func (h *History) Status(e *HistoryEntry, current *Release) Status {
 	switch {

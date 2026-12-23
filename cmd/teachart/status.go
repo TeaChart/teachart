@@ -28,7 +28,11 @@ func NewStatusCmd(ctx context.Context, globalOptions *options.GlobalOptions) *co
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if _, err := fmt.Fprintln(out, releaseStatus(r)); err != nil {
+			text := releaseStatus(r)
+			if history, err := release.LoadHistory(globalOptions.GetTempDir()); err == nil {
+				text += failureStatus(history, r)
+			}
+			if _, err := fmt.Fprintln(out, text); err != nil {
 				return err
 			}
 			client, err := compose.NewClient(nil, globalOptions.GetProjectOptions())
@@ -65,6 +69,22 @@ func releaseStatus(r *release.Release) string {
 	}
 	fmt.Fprintf(&b, "Revision: %d\nUpdated: %s\n", r.Revision, r.UpdatedAt.Format(time.RFC3339))
 	return b.String()
+}
+
+func failureStatus(history *release.History, current *release.Release) string {
+	failed := history.LatestFailed(current)
+	if failed == nil {
+		return ""
+	}
+	result := "failed"
+	if failed.Status == release.StatusPending {
+		result = "was interrupted"
+	}
+	line := fmt.Sprintf("Latest operation: revision %d %s", failed.Release.Revision, result)
+	if target, err := history.DefaultTarget(current); err == nil {
+		line += fmt.Sprintf(", run `teachart rollback` to return to revision %d", target.Release.Revision)
+	}
+	return line + "\n"
 }
 
 func printContainers(out io.Writer, containers []api.ContainerSummary) error {
