@@ -43,6 +43,8 @@ type installOptions struct {
 	serviceIdentities map[string]release.ServiceIdentity
 	volumeOwners      map[string]string
 	resetValues       bool
+	dryRun            bool
+	showSecrets       bool
 
 	newClient func(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error)
 }
@@ -227,30 +229,11 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 		revision = history.NextRevision(previous)
 	}
 
-	chart, err := resolveChart(ctx, opts.GlobalOptions, opts.ChartOptions, opts.helm, chartArgs, cmd.UseLine(), "Repo checkout failed")
+	opts.helm.outputDir = opts.GetTempDir()
+	project, err := renderProject(ctx, cmd, opts, chartArgs, previous)
 	if err != nil {
 		return err
 	}
-	location, err := releaseChart(chart, opts)
-	if err != nil {
-		return err
-	}
-	chart.values, err = opts.userValues(chart.chartType, previous)
-	if err != nil {
-		return hintIfForced(chart, err)
-	}
-	var project *renderedProject
-	if chart.chartType == helmchart.TypeHelm {
-		project, err = prepareHelm(cmd, chart, opts)
-	} else {
-		project, err = prepareTeaChart(chart, opts)
-	}
-	if err != nil {
-		return err
-	}
-	location.Name = chart.metadata.Name
-	location.ChartVersion = chart.metadata.Version
-	location.AppVersion = chart.metadata.AppVersion
 
 	if previous != nil {
 		noticeMissingHistory(cmd.ErrOrStderr(), history, previous)
@@ -258,7 +241,7 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	entry := &release.HistoryEntry{
 		Operation:         operation,
 		TempDir:           tempDir,
-		Release:           *opts.newRelease(location, chart.values, previous, revision, now),
+		Release:           *opts.newRelease(project.chart, project.values, previous, revision, now),
 		ComposeFiles:      project.composeFiles,
 		Files:             project.files,
 		ServiceNames:      project.serviceNames,
@@ -271,6 +254,37 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), project.notes)
 	}
 	return err
+}
+
+// renderProject resolves and renders the chart without writing to the project directory, except that
+// checking opts.helm.outputDir for symlink support briefly creates a directory there.
+func renderProject(ctx context.Context, cmd *cobra.Command, opts *installOptions, chartArgs []string, previous *release.Release) (*renderedProject, error) {
+	chart, err := resolveChart(ctx, opts.GlobalOptions, opts.ChartOptions, opts.helm, chartArgs, cmd.UseLine(), "Repo checkout failed")
+	if err != nil {
+		return nil, err
+	}
+	location, err := releaseChart(chart, opts)
+	if err != nil {
+		return nil, err
+	}
+	chart.values, err = opts.userValues(chart.chartType, previous)
+	if err != nil {
+		return nil, hintIfForced(chart, err)
+	}
+	var project *renderedProject
+	if chart.chartType == helmchart.TypeHelm {
+		project, err = prepareHelm(cmd, chart, opts)
+	} else {
+		project, err = prepareTeaChart(chart, opts)
+	}
+	if err != nil {
+		return nil, err
+	}
+	location.Name = chart.metadata.Name
+	location.ChartVersion = chart.metadata.Version
+	location.AppVersion = chart.metadata.AppVersion
+	project.chart, project.values = location, chart.values
+	return project, nil
 }
 
 type composeClient interface {
@@ -358,10 +372,13 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 }
 
 type renderedProject struct {
+	chart             release.Chart
+	values            map[string]interface{}
 	files             []release.File
 	composeFiles      []string
 	serviceNames      []string
 	serviceIdentities map[string]release.ServiceIdentity
+	secretEnv         map[string][]string
 	notes             string
 }
 
@@ -405,7 +422,6 @@ func prepareTeaChart(chart *resolvedChart, opts *installOptions) (*renderedProje
 }
 
 func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions) (*renderedProject, error) {
-	opts.helm.outputDir = opts.GetTempDir()
 	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 	if err != nil {
 		return nil, err
@@ -438,6 +454,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions)
 		composeFiles:      []string{convert.ComposeFileName},
 		serviceNames:      names,
 		serviceIdentities: identities,
+		secretEnv:         result.SecretEnv,
 		notes:             rendered.Notes,
 	}, nil
 }
