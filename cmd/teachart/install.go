@@ -252,8 +252,8 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	location.ChartVersion = chart.metadata.Version
 	location.AppVersion = chart.metadata.AppVersion
 
-	if previous != nil && history.Current(previous) == nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "NOTICE: revision %d has no history, so `teachart rollback` cannot return to it\n", previous.Revision)
+	if previous != nil {
+		noticeMissingHistory(cmd.ErrOrStderr(), history, previous)
 	}
 	entry := &release.HistoryEntry{
 		Operation:         operation,

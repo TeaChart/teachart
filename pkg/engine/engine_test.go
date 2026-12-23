@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
@@ -276,6 +278,30 @@ func TestWriteFilesInPlace(t *testing.T) {
 		require.Equal(t, os.FileMode(0750), second.Mode().Perm())
 		require.Equal(t, os.FileMode(0640), third.Mode().Perm())
 	}
+}
+
+func TestWriteFilesWarnsAboutLostExecutableBit(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a writable file whose mode this user cannot change")
+	}
+	hook := &test.Hook{}
+	hooks := logrus.LevelHooks{}
+	hooks.Add(hook)
+	original := logrus.StandardLogger().ReplaceHooks(hooks)
+	defer logrus.StandardLogger().ReplaceHooks(original)
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "a.sh")
+	// Everyone can write to the null device, but only root owns it.
+	require.NoError(t, os.Symlink(os.DevNull, script))
+	require.NoError(t, helm.WriteFiles(dir, []release.File{
+		{Path: "a.sh", Content: []byte("echo a\n"), Mode: 0755},
+		{Path: "b.txt", Content: []byte("b"), Mode: 0644},
+	}))
+	require.FileExists(t, filepath.Join(dir, "b.txt"))
+	require.Len(t, hook.AllEntries(), 1)
+	require.Equal(t, logrus.WarnLevel, hook.LastEntry().Level)
+	require.Contains(t, hook.LastEntry().Message, script)
 }
 
 func TestWriteFilesRejectsUnsafeFiles(t *testing.T) {

@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 
@@ -131,12 +132,29 @@ func withRollbackHint(err error, tempDir string, current *release.Release) error
 	if current == nil {
 		return err
 	}
+	var target *release.HistoryEntry
 	history, historyErr := release.LoadHistory(tempDir)
 	if historyErr == nil {
-		var target *release.HistoryEntry
-		if target, historyErr = history.DefaultTarget(current); historyErr == nil {
-			return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)
-		}
+		target, historyErr = history.DefaultTarget(current)
 	}
-	return fmt.Errorf("%w\nthere is no revision to roll back to, run `teachart upgrade` to redeploy the recorded revision %d", err, current.Revision)
+	switch {
+	case historyErr == nil:
+		return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)
+	case errors.Is(historyErr, release.ErrNoRollbackTarget):
+		return fmt.Errorf("%w\nthere is no revision to roll back to, run `teachart upgrade` to redeploy the recorded revision %d", err, current.Revision)
+	default:
+		return fmt.Errorf("%w\ncannot select a revision to roll back to: %v, run `teachart history` to list the revisions and `teachart rollback REVISION` to return to one", err, historyErr)
+	}
+}
+
+// noticeMissingHistory tells why a rollback cannot return to the current revision.
+func noticeMissingHistory(w io.Writer, history *release.History, current *release.Release) {
+	if history.Current(current) != nil {
+		return
+	}
+	reason := "has no history"
+	if i := slices.IndexFunc(history.Unreadable, func(u release.UnreadableEntry) bool { return u.Revision == current.Revision }); i >= 0 {
+		reason = fmt.Sprintf("has a history entry that cannot be read (%s)", history.Unreadable[i].Err)
+	}
+	_, _ = fmt.Fprintf(w, "NOTICE: revision %d %s, so `teachart rollback` cannot return to it\n", current.Revision, reason)
 }

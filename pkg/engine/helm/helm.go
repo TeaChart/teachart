@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sirupsen/logrus"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/values"
@@ -166,8 +167,9 @@ func WriteFiles(tempDir string, files []release.File) error {
 		if statErr != nil {
 			continue
 		}
+		// Only the owner may change the mode, but others may be able to write the file.
 		if err := syncExecutable(path, existing.Mode().Perm(), file.Mode.Perm()); err != nil {
-			return err
+			logrus.Warnf("cannot make %s executable: %s", path, err)
 		}
 	}
 	return nil

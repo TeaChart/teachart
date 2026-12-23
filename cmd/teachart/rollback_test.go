@@ -819,6 +819,32 @@ func TestHistoryUnreadableEntry(t *testing.T) {
 			assert.Equal(t, content, string(got))
 		})
 	}
+	t.Run("current entry", func(t *testing.T) {
+		p := newTestProject(t).installed(chart, "v1")
+		p.upgrade("v2")
+		p.upgrade("v3")
+		require.NoError(t, os.WriteFile(p.entryPath(3), []byte("{bad"), 0600))
+
+		p.client.upErr = errUp
+		_, stderr, err := p.run(newUpgradeCmd, "--set", "message=v4")
+		p.client.upErr = nil
+		require.ErrorIs(t, err, errUp)
+		assert.ErrorContains(t, err, errUp.Error()+"\ncannot select a revision to roll back to: decode "+p.entryPath(3))
+		assert.ErrorContains(t, err, "`teachart history`")
+		assert.ErrorContains(t, err, "`teachart rollback REVISION`")
+		assert.NotContains(t, err.Error(), "there is no revision to roll back to")
+		assert.Contains(t, stderr, "NOTICE: revision 3 has a history entry that cannot be read")
+		assert.NotContains(t, stderr, "has no history")
+		assert.Equal(t, release.StatusFailed, p.entry(4).Status)
+		assert.Equal(t, 3, p.record().Revision)
+		out, _ := p.root("status")
+		assert.Contains(t, out, "Latest operation: revision 4 failed\n")
+
+		assert.ErrorContains(t, p.requireUnchanged(newRollbackCmd), "teachart history")
+		p.mustRun(newRollbackCmd, "2")
+		p.requireMessage("v2")
+		assert.Equal(t, 5, p.record().Revision)
+	})
 	t.Run("status", func(t *testing.T) {
 		p := newTestProject(t).installed(chart, "v1")
 		require.NoError(t, os.RemoveAll(release.HistoryPath(p.path())))
