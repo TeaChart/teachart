@@ -17,7 +17,8 @@ import (
 
 const maxDependencyDepth = 10
 
-type GitFetcher func(remote, version string) (string, error)
+// GitFetcher returns a checkout that stays valid until cleanup is called. cleanup is nil on error.
+type GitFetcher func(remote, version string) (dir string, cleanup func(), err error)
 
 type Dependencies struct {
 	Source   Source
@@ -126,7 +127,10 @@ func vendoredDirs(ch *chart.Chart, baseDir string) map[*byte]string {
 }
 
 func (d Dependencies) resolve(ch *chart.Chart, dep *chart.Dependency, baseDir string, depth int) (*chart.Chart, error) {
-	sub, dir, err := d.fetchDependency(dep, lockedVersion(ch, dep), baseDir)
+	sub, dir, cleanup, err := d.fetchDependency(dep, lockedVersion(ch, dep), baseDir)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -190,44 +194,43 @@ func satisfies(constraint, version string) bool {
 	return c.Check(v)
 }
 
-func (d Dependencies) fetchDependency(dep *chart.Dependency, version, baseDir string) (*chart.Chart, string, error) {
+// fetchDependency can return a cleanup together with an error.
+func (d Dependencies) fetchDependency(dep *chart.Dependency, version, baseDir string) (sub *chart.Chart, dir string, cleanup func(), err error) {
 	repository := strings.TrimSpace(dep.Repository)
 	s := d.Source
 	scheme, err := repositoryScheme(repository, d.teachart, d.FetchGit != nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
 	switch scheme {
 	case "git+https", "git+ssh", "git+file":
-		dir, err := d.FetchGit(strings.TrimPrefix(repository, "git+"), version)
+		dir, cleanup, err = d.FetchGit(strings.TrimPrefix(repository, "git+"), version)
 		if err != nil {
-			return nil, "", err
+			return nil, "", cleanup, err
 		}
-		sub, err := loader.Load(dir)
-		return sub, dir, err
+		sub, err = loader.Load(dir)
+		return sub, dir, cleanup, err
 	case "file":
 		if baseDir == "" {
-			return nil, "", fmt.Errorf("local dependency %q cannot be resolved without a chart directory", repository)
+			return nil, "", nil, fmt.Errorf("local dependency %q cannot be resolved without a chart directory", repository)
 		}
-		subPath := filepath.Join(baseDir, filepath.FromSlash(strings.TrimPrefix(repository, "file://")))
-		sub, err := loader.Load(subPath)
-		if err != nil {
-			return nil, "", err
-		}
-		return sub, subPath, nil
+		dir = filepath.Join(baseDir, filepath.FromSlash(strings.TrimPrefix(repository, "file://")))
+		sub, err = loader.Load(dir)
+		return sub, dir, nil, err
 	case "oci":
-		return fetchRemoteDependency(func() (string, error) {
+		sub, err = fetchRemoteDependency(func() (string, error) {
 			ref := strings.TrimSuffix(repository, "/") + "/" + dep.Name
 			username, password := credentialsForHost(repository, s)
 			return locateFromOCI(ref, version, username, password)
 		})
 	default:
-		return fetchRemoteDependency(func() (string, error) {
+		sub, err = fetchRemoteDependency(func() (string, error) {
 			username, password := credentialsForHost(repository, s)
 			return locateFromRepo(repository, dep.Name, version, username, password)
 		})
 	}
+	return sub, "", nil, err
 }
 
 func repositoryScheme(repository string, teachart, allowGit bool) (string, error) {
@@ -259,16 +262,12 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
 }
 
-func fetchRemoteDependency(locate func() (string, error)) (*chart.Chart, string, error) {
+func fetchRemoteDependency(locate func() (string, error)) (*chart.Chart, error) {
 	located, err := locate()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	sub, err := loader.Load(located)
-	if err != nil {
-		return nil, "", err
-	}
-	return sub, "", nil
+	return loader.Load(located)
 }
 
 // credentialsForHost only hands the user's credentials to the host they were given for.

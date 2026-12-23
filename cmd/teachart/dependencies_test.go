@@ -3,16 +3,22 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
 )
+
+const subMetadata = "name: sub\nversion: 0.1.0\n"
 
 func writeDependency(t *testing.T, parent, repository, tag string) {
 	t.Helper()
@@ -20,21 +26,30 @@ func writeDependency(t *testing.T, parent, repository, tag string) {
 	require.NoError(t, os.WriteFile(filepath.Join(parent, "Chart.yaml"), []byte(data), 0644))
 }
 
+func (f *repoFixture) addVersion(tag, chart string) {
+	f.t.Helper()
+	require.NoError(f.t, os.MkdirAll(filepath.Join(f.dir, "templates"), 0755))
+	data := fmt.Sprintf("services:\n  sub-%s:\n    image: busybox\n", tag)
+	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, "templates/sub.yaml"), []byte(data), 0644))
+	f.git("add", "templates")
+	f.commit(chart)
+	f.git("tag", tag)
+}
+
+func (f *repoFixture) addLeaf() {
+	f.t.Helper()
+	require.NoError(f.t, os.MkdirAll(filepath.Join(f.dir, "leaf/templates"), 0755))
+	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, "leaf/Chart.yaml"), []byte("name: leaf\nversion: 1.0.0\n"), 0644))
+	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, "leaf/templates/leaf.yaml"), []byte("services:\n  leaf-svc:\n    image: nginx\n"), 0644))
+	f.git("add", "leaf")
+}
+
 func TestGitDependency(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	parent := newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
 	t.Chdir(t.TempDir())
-	const metadata = "name: sub\nversion: 0.1.0\n"
-	addVersion := func(tag, chart string) {
-		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "templates"), 0755))
-		data := fmt.Sprintf("services:\n  sub-%s:\n    image: busybox\n", tag)
-		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "templates/sub.yaml"), []byte(data), 0644))
-		f.git("add", "templates")
-		f.commit(chart)
-		f.git("tag", tag)
-	}
-	addVersion("v1", metadata)
-	addVersion("v2", metadata)
+	f.addVersion("v1", subMetadata)
+	f.addVersion("v2", subMetadata)
 	render := func(tag string) (string, error) {
 		writeDependency(t, parent, "git+"+f.url, tag)
 		out, _, err := runTeachart(t, "template", "--dir", parent, "--save")
@@ -70,11 +85,8 @@ dependencies:
 		require.NoError(t, err)
 		require.Contains(t, out, "sub-v2:")
 	}
-	require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "leaf/templates"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "leaf/Chart.yaml"), []byte("name: leaf\nversion: 1.0.0\n"), 0644))
-	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "leaf/templates/leaf.yaml"), []byte("services:\n  leaf-svc:\n    image: nginx\n"), 0644))
-	f.git("add", "leaf")
-	addVersion("release", metadata+"dependencies:\n  - name: leaf\n    repository: file://leaf\n")
+	f.addLeaf()
+	f.addVersion("release", subMetadata+"dependencies:\n  - name: leaf\n    repository: file://leaf\n")
 	out, err = render("latest")
 	require.NoError(t, err)
 	require.Contains(t, out, "leaf-svc:")
@@ -82,7 +94,7 @@ dependencies:
 	out, _, err = runTeachart(t, "lint", parent)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "sub-release:")
-	addVersion("v4", "apiVersion: v1\n"+metadata)
+	f.addVersion("v4", "apiVersion: v1\n"+subMetadata)
 	_, err = render("v4")
 	require.ErrorContains(t, err, "teachart charts can only depend on teachart charts")
 	for _, tag := range []string{"v1", "v2", "release", "v4"} {
@@ -94,6 +106,106 @@ dependencies:
 		require.ErrorContains(t, err, tag)
 		require.NotContains(t, out, "sub-v4:")
 	}
+}
+
+func TestGitDependencyParallel(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.addVersion("v1", subMetadata)
+	f.addVersion("v2", subMetadata)
+	parents := map[string]string{}
+	for _, tag := range []string{"v1", "v2"} {
+		parents[tag] = newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
+		writeDependency(t, parents[tag], "git+"+f.url, tag)
+	}
+	cache, err := f.global.DependencyCacheDir()
+	require.NoError(t, err)
+	require.NoDirExists(t, cache)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Chdir(t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+
+	type process struct {
+		tag, other     string
+		cmd            *exec.Cmd
+		stdout, stderr bytes.Buffer
+		err            error
+	}
+	for round := range 15 {
+		processes := []*process{{tag: "v1", other: "v2"}, {tag: "v2", other: "v1"}, {tag: "v1", other: "v2"}, {tag: "v2", other: "v1"}}
+		for _, p := range processes {
+			p.cmd = exec.CommandContext(ctx, exe, "template", "--dir", parents[p.tag])
+			p.cmd.Env = append(os.Environ(), commandProcessEnv+"=1")
+			p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
+			// A killed process can leave a git child that keeps the output pipes open.
+			p.cmd.WaitDelay = 5 * time.Second
+			p.err = p.cmd.Start()
+		}
+		for _, p := range processes {
+			if p.err == nil {
+				p.err = p.cmd.Wait()
+			}
+		}
+		for i, p := range processes {
+			out, stderr := p.stdout.String(), p.stderr.String()
+			require.NoError(t, p.err, "round %d, process %d, %s: %s", round, i, p.tag, stderr)
+			require.Contains(t, out, "sub-"+p.tag+":", "round %d, process %d: %s", round, i, stderr)
+			require.NotContains(t, out, "sub-"+p.other+":", "round %d, process %d: %s", round, i, stderr)
+		}
+	}
+}
+
+func TestGitDependencyNestedSameRepo(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.addVersion("v1", subMetadata)
+	f.addLeaf()
+	f.addVersion("v2", subMetadata+fmt.Sprintf(`dependencies:
+  - name: sub
+    alias: previous
+    repository: git+%s
+    version: v1
+  - name: leaf
+    repository: file://leaf
+`, f.url))
+	parent := newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
+	writeDependency(t, parent, "git+"+f.url, "v2")
+	t.Chdir(t.TempDir())
+	out, _, err := runTeachart(t, "template", "--dir", parent)
+	require.NoError(t, err)
+	for _, service := range []string{"sub-v2:", "sub-v1:", "leaf-svc:"} {
+		require.Contains(t, out, service)
+	}
+}
+
+func TestGitDependencyCleanup(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.addVersion("v1", subMetadata)
+	f.addVersion("v2", subMetadata+"dependencies:\n  - name: leaf\n    repository: file://leaf\n")
+	parent := newLintChart(t, "compose.yaml", "services:\n  parent:\n    image: nginx\n")
+	t.Chdir(t.TempDir())
+	temp := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	require.Equal(t, temp, os.TempDir())
+	requireNoCopy := func() {
+		t.Helper()
+		entries, err := os.ReadDir(temp)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	}
+
+	writeDependency(t, parent, "git+"+f.url, "v1")
+	out, _, err := runTeachart(t, "template", "--dir", parent)
+	require.NoError(t, err)
+	require.Contains(t, out, "sub-v1:")
+	requireNoCopy()
+
+	writeDependency(t, parent, "git+"+f.url, "v2")
+	_, _, err = runTeachart(t, "template", "--dir", parent)
+	require.ErrorContains(t, err, `cannot resolve dependency "leaf" of chart "sub"`)
+	requireNoCopy()
 }
 
 func TestGitDependencyDefaultBranch(t *testing.T) {
