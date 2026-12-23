@@ -102,6 +102,16 @@ func TestNestedAndAttachedQuotes(t *testing.T) {
 	assert.NotContains(t, mask(t, "compose.yaml", compose, true), "hunter2x")
 }
 
+func TestEscapedQuotesDoNotCloseTheString(t *testing.T) {
+	for content, want := range map[string]string{
+		`{"error":"Invalid token \"%s\".","host":"db1","port":5432,"level":"info"}`: `{"error":"Invalid token \"***\".","host":"db1","port":5432,"level":"info"}`,
+		`messages = {"bad": "Wrong password \"x\"!", "host": "db1"}`:                `messages = {"bad": "Wrong password \"***\"!", "host": "db1"}`,
+	} {
+		assert.Equal(t, want, mask(t, "a.txt", content, false))
+		assert.Equal(t, "x: |\n  "+want+"\n", mask(t, "a.yaml", "x: |\n  "+content+"\n", false))
+	}
+}
+
 func TestCastsAreNotKeys(t *testing.T) {
 	for content, want := range map[string]string{
 		`VALUES ('smtp_password', 'x1'::text)`:                     `VALUES ('smtp_password', '***'::text)`,

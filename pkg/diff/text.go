@@ -251,9 +251,13 @@ func (s *textScan) findQuotedArguments() {
 		if strings.Contains(s.text[m[3]:start], ",") && (startsWithSeparator(rest) || s.isNameList(m[2], start, rest)) {
 			continue
 		}
-		closes := s.layout.quotes[start] == s.text[end-1]
+		closes := end-start == 1 && s.layout.quotes[start] == s.text[start]
 		if closes && (end == len(s.text) || strings.IndexByte(" \t\r\n,;:)}]", s.text[end]) >= 0) {
 			continue
+		}
+		// In a message such as "Wrong password \"x\"!", the mark ends the sentence.
+		if end-start == 2 && rest != "" && strings.IndexByte(".!?", rest[0]) >= 0 {
+			rest = rest[1:]
 		}
 		if closing < 0 || !endsString(rest, s.layout.quotes[start]) && rest[0] != ':' {
 			limit := s.wordLimit(start)
