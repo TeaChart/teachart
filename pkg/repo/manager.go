@@ -186,7 +186,8 @@ func isDir(path string) bool {
 }
 
 func (m *Manager) notFound(name string) error {
-	if backup, _, err := m.findBackup(name); err == nil && backup {
+	exists, err := repoExists(filepath.Join(m.rootDir, name))
+	if backup, _, backupErr := m.findBackup(name); err == nil && !exists && backupErr == nil && backup {
 		return fmt.Errorf("%w: %s (an interrupted replacement can be restored with `repo add %s URL`)", ErrRepoNotFound, name, name)
 	}
 	if err := m.LegacyErr(); err != nil {
