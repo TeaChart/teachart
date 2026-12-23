@@ -62,7 +62,6 @@ func (g *GlobalOptions) GetTempDir() string {
 	return filepath.Join(g.GetProjectDir(), g.TempDirName)
 }
 
-// RepoRootDir returns the folder of the current user where new repos are saved
 func (g *GlobalOptions) RepoRootDir() (string, error) {
 	dir, err := userDir("XDG_DATA_HOME", ".local/share", "Library/Application Support")
 	if err != nil {
@@ -71,7 +70,7 @@ func (g *GlobalOptions) RepoRootDir() (string, error) {
 	return filepath.Join(dir, app.DefaultUserDir, app.DefaultRepoDir), nil
 }
 
-// LegacyRepoRootDir returns the folder next to the executable, empty if it is unknown
+// LegacyRepoRootDir returns an empty path if the folder of the executable is unknown
 func (g *GlobalOptions) LegacyRepoRootDir() string {
 	path, err := os.Executable()
 	if err != nil || g.reposDirName == "" {
@@ -80,7 +79,6 @@ func (g *GlobalOptions) LegacyRepoRootDir() string {
 	return filepath.Join(filepath.Dir(path), g.reposDirName)
 }
 
-// DependencyCacheDir returns the folder of the current user where Git dependencies are cached
 func (g *GlobalOptions) DependencyCacheDir() (string, error) {
 	dir, err := userDir("XDG_CACHE_HOME", ".cache", "Library/Caches")
 	if err != nil {

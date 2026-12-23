@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -345,6 +346,97 @@ func TestLegacyRepoNotWritable(t *testing.T) {
 	f.success("add", "a", f.url, "--force")
 	require.NoError(t, f.checkout("a", "", ""))
 	require.Equal(t, "name: after", f.chart("a"))
+}
+
+func TestLegacyRepoReadOnlyWorktreeDirectory(t *testing.T) {
+	requirePermissions(t)
+	f := newRepoFixture(t, "main")
+	f.commit("name: before")
+	path := f.addLegacy("demo")
+	ignored := filepath.Join(path, "ignored")
+	require.NoError(t, os.Mkdir(ignored, 0755))
+	makeReadOnly(t, ignored)
+	id := f.commit("name: after")
+	_, errOut, err := f.runSplit("update", "demo")
+	require.NoError(t, err)
+	require.Empty(t, errOut)
+	require.Equal(t, id, f.git("-C", path, "rev-parse", "refs/remotes/origin/main"))
+	require.ErrorContains(t, f.checkout("demo", "", ""), "`repo add demo URL --force`")
+	require.Equal(t, "name: before", readChart(t, path))
+}
+
+func TestLegacyRepoInterruptedReplacement(t *testing.T) {
+	setup := func(t *testing.T) (f *repoFixture, path, backup string) {
+		t.Helper()
+		f = newRepoFixture(t, "main")
+		f.commit("name: legacy")
+		path = f.addLegacy("demo")
+		f.commit("name: new")
+		f.success("add", "demo", f.url, "--force")
+		backup = filepath.Join(f.root, ".old-.tmp-demo-123")
+		require.NoError(t, os.Mkdir(backup, 0700))
+		require.NoError(t, os.Rename(filepath.Join(f.root, "demo"), filepath.Join(backup, "repo")))
+		return f, path, backup
+	}
+	t.Run("read", func(t *testing.T) {
+		f, path, _ := setup(t)
+		legacy, current := snapshot(t, f.legacy), snapshot(t, f.root)
+		out, errOut, err := f.runSplit("list")
+		require.NoError(t, err)
+		require.Equal(t, noRepositories+"\n", out)
+		require.Contains(t, errOut, "WARNING: legacy repo "+path+" is not used")
+		for _, args := range [][]string{{"update"}, {"update", "demo"}} {
+			_, errOut, err = f.runSplit(args...)
+			require.EqualError(t, err, "failed to update repos: demo")
+			require.Contains(t, errOut, "can be restored with `repo add demo URL`")
+		}
+		require.ErrorContains(t, f.checkout("demo", "", ""), "use `repo add`")
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+		require.Equal(t, current, snapshot(t, f.root))
+	})
+	t.Run("add", func(t *testing.T) {
+		f, _, backup := setup(t)
+		legacy := snapshot(t, f.legacy)
+		_, err := f.run("add", "demo", f.url)
+		require.EqualError(t, err, "repo `demo` already exists. use --force/-f to overwrite the repo.")
+		require.Equal(t, "name: new", f.chart("demo"))
+		require.NoDirExists(t, backup)
+		require.NoError(t, f.checkout("demo", "", ""))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+	})
+	t.Run("failed force add", func(t *testing.T) {
+		f, _, _ := setup(t)
+		legacy := snapshot(t, f.legacy)
+		_, err := f.run("add", "demo", f.url+"/missing", "--force")
+		require.Error(t, err)
+		require.Equal(t, "name: new", f.chart("demo"))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+	})
+	t.Run("remove", func(t *testing.T) {
+		f, path, backup := setup(t)
+		legacy := snapshot(t, f.legacy)
+		out, errOut, err := f.runSplit("remove", "demo")
+		require.NoError(t, err)
+		require.Equal(t, "repo demo removed\n", out)
+		require.Equal(t, "legacy repo "+path+" is active again\n", errOut)
+		require.NoDirExists(t, backup)
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+		require.NoError(t, f.checkout("demo", "", ""))
+		f.success("remove", "demo")
+		require.NoDirExists(t, path)
+	})
+	t.Run("running", func(t *testing.T) {
+		f, _, backup := setup(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(f.root, ".old-.tmp-demo-0", "repo"), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(backup, ".teachart-owner"), []byte(strconv.Itoa(os.Getpid())), 0600))
+		legacy, current := snapshot(t, f.legacy), snapshot(t, f.root)
+		for _, args := range [][]string{{"add", "demo", f.url}, {"remove", "demo"}} {
+			_, err := f.run(args...)
+			require.ErrorContains(t, err, "is being replaced")
+		}
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+		require.Equal(t, current, snapshot(t, f.root))
+	})
 }
 
 func TestLegacyRepoRemoteErrorHasNoHint(t *testing.T) {
