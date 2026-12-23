@@ -23,6 +23,9 @@ const previewHelp = `The changes are relative to the files saved for the current
 ` + "`helm upgrade --dry-run`" + `, which prints the full output, only differences are
 printed. Use ` + "`teachart template`" + ` to see the full content.
 
+Fetching the chart may update the chart cache or repository checkout outside the
+project directory.
+
 Secrets are masked unless --show-secrets is set. Masking relies on names and
 origins and cannot find every secret, so check the output before sharing it.`
 
@@ -35,8 +38,8 @@ func newDiffCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 		Use:   "diff",
 		Short: "Preview how an upgrade would change the generated files",
 		Long: `Print how ` + "`teachart upgrade`" + ` with the same flags would change the generated
-files, without changing files or containers. The output is the same as that of
-` + "`teachart upgrade --dry-run`" + `.
+files, without changing the project directory or containers. The output is the
+same as that of ` + "`teachart upgrade --dry-run`" + `.
 
 ` + previewHelp,
 		Args: cobra.NoArgs,

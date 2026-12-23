@@ -178,6 +178,8 @@ func TestDiffHelp(t *testing.T) {
 		assert.Contains(t, out, "cannot find every secret, so check the output before sharing it")
 		assert.Contains(t, out, "Unlike `helm upgrade --dry-run`, which prints the full output, only differences are printed")
 		assert.Contains(t, out, "`teachart template`")
+		assert.Contains(t, out, "without changing the project directory or containers")
+		assert.Contains(t, out, "Fetching the chart may update the chart cache or repository checkout outside the project directory.")
 	}
 	assert.Contains(t, upgradeHelp, "Only the syntax of deployment flags such as --pull or --scale is checked. They have no effect on the preview")
 	assert.Regexp(t, `--dry-run(\[=true\|false\])? [^-]*Deployment flags have no effect`, upgradeHelp)
