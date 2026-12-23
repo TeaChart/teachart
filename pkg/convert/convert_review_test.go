@@ -160,23 +160,34 @@ volumes: [{name: cache, emptyDir: {medium: Memory}}]`
 }
 
 func TestConvertClaimTemplateSubPath(t *testing.T) {
-	const skipped = " in StatefulSet db: the whole volume is mounted instead"
+	const (
+		skipped  = " in StatefulSet db: the whole volume is mounted instead"
+		existing = ". The existing volume may keep its data at the root, see the README for how to move it to the subPath"
+	)
+	previous := map[string]string{"data": "default/StatefulSet/db/0/data", "data-db-1": "default/StatefulSet/db/1/data"}
 	for name, tc := range map[string]struct{ mounts, warning string }{
 		"none": {"[{name: data, mountPath: /data}]", ""},
-		"one":  {"[{name: data, mountPath: /data, subPath: pg}]", "skipped subPath pg of volume claim template data" + skipped},
-		"same": {"[{name: data, mountPath: /data, subPath: pg}, {name: data, mountPath: /alias, subPath: pg/}]", "skipped subPath pg of volume claim template data" + skipped},
+		"one":  {"[{name: data, mountPath: /data, subPath: pg}]", "skipped subPath pg of volume claim template data" + skipped + existing},
+		"same": {"[{name: data, mountPath: /data, subPath: pg}, {name: data, mountPath: /alias, subPath: pg/}]", "skipped subPath pg of volume claim template data" + skipped + existing},
 		"different": {
 			"[{name: data, mountPath: /conf, subPath: conf}, {name: data, mountPath: /data, subPath: pg}]",
-			"skipped subPath conf, pg of volume claim template data" + skipped + ", so these paths share the same files",
+			"skipped subPath conf, pg of volume claim template data" + skipped + ", so these paths share the same files" + existing,
 		},
 		"whole and subPath": {
 			"[{name: data, mountPath: /all}, {name: data, mountPath: /data, subPath: pg}]",
-			"skipped subPath pg of volume claim template data" + skipped + ", so this path shares the same files with the other mounts of the claim",
+			"skipped subPath pg of volume claim template data" + skipped + ", so this path shares the same files with the other mounts of the claim" + existing,
+		},
+		"absolute": {"[{name: data, mountPath: /data, subPath: /pg}]", "skipped subPath /pg of volume claim template data" + skipped + existing},
+		"subPathExpr": {
+			"[{name: data, mountPath: /data, subPathExpr: $(POD)}]", "skipped subPath $(POD) of volume claim template data" + skipped,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
-				"containers: [{name: db, image: postgres, volumeMounts: "+tc.mounts+"}]"))
+			r, err := Convert([]Input{{Name: "all.yaml", Content: workloadManifest("apps/v1", "StatefulSet", "db", "replicas: 2\nserviceName: db\nvolumeClaimTemplates: [{metadata: {name: data}}]",
+				"containers: [{name: db, image: postgres, volumeMounts: "+tc.mounts+"}]")}}, Options{ProjectName: "demo", PreviousVolumeOwners: previous})
+			require.NoError(t, err)
+			assert.Equal(t, previous, r.VolumeOwners)
+			assert.Empty(t, r.SubPathVolumes)
 			for service, source := range map[string]string{"db-0": "data", "db-1": "data-db-1"} {
 				for _, mount := range r.Project.Services[service].Volumes {
 					assert.Equal(t, source, mount.Source)

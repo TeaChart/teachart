@@ -115,6 +115,7 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 	opts.services = r.Services
 	if r.Chart.DetectedType == string(helmchart.TypeHelm) {
 		opts.helm.previousVolumeOwners = r.VolumeOwners
+		opts.helm.previousSubPathVolumes = r.SubPathVolumes
 	}
 	if len(services) > 0 {
 		opts.services = uniqueServices(services)

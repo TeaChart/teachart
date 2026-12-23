@@ -34,7 +34,7 @@ func TestStatefulSetScaleRoundTrip(t *testing.T) {
 			first = "cache-0"
 			require.Equal(t, "data-cache-1", project.Services["cache-1"].Volumes[0].Source)
 		}
-		require.Len(t, project.Volumes, replicas)
+		require.Len(t, project.Volumes, replicas+1)
 		require.Equal(t, "data", project.Services[first].Volumes[0].Source)
 		require.Equal(t, "demo_data", project.Volumes["data"].Name)
 

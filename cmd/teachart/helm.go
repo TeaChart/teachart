@@ -30,8 +30,9 @@ type helmOptions struct {
 	// linked skips the check for symlink support, which writes to outputDir or the system temp directory.
 	linked bool
 	// recordedSource is the source in the release record, empty unless upgrading.
-	recordedSource       string
-	previousVolumeOwners map[string]string
+	recordedSource         string
+	previousVolumeOwners   map[string]string
+	previousSubPathVolumes map[string][]string
 
 	chartType   string
 	namespace   string
@@ -254,11 +255,12 @@ func convertHelmChart(chart *resolvedChart, global *options.GlobalOptions, h *he
 		return nil, nil, err
 	}
 	result, err := convert.Convert(manifestInputs(rendered), convert.Options{
-		ProjectName:          global.GetProjectName(),
-		Namespace:            h.namespace,
-		PublishAll:           h.publishAll,
-		PreviousVolumeOwners: h.previousVolumeOwners,
-		NoSymlinks:           !h.linked && !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
+		ProjectName:            global.GetProjectName(),
+		Namespace:              h.namespace,
+		PublishAll:             h.publishAll,
+		PreviousVolumeOwners:   h.previousVolumeOwners,
+		PreviousSubPathVolumes: h.previousSubPathVolumes,
+		NoSymlinks:             !h.linked && !convert.SymlinksSupported(cmp.Or(h.outputDir, os.TempDir())),
 	})
 	if err != nil {
 		return nil, nil, err

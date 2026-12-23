@@ -37,7 +37,9 @@ type Release struct {
 	Services          []string                   `json:"services"`
 	ServiceIdentities map[string]ServiceIdentity `json:"serviceIdentities,omitempty"`
 	VolumeOwners      map[string]string          `json:"volumeOwners,omitempty"`
-	Values            map[string]interface{}     `json:"values"`
+	// SubPathVolumes maps volumes of volume claim templates to all subPaths they have been mounted by.
+	SubPathVolumes map[string][]string    `json:"subPathVolumes,omitempty"`
+	Values         map[string]interface{} `json:"values"`
 }
 
 type ServiceIdentity struct {

@@ -97,6 +97,7 @@ func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, rev
 	entry.Release.UpdatedAt = now
 	if isHelmRelease(&target.Release) {
 		entry.Release.VolumeOwners = mergeVolumeOwners(target.Release.VolumeOwners, current.VolumeOwners)
+		entry.Release.SubPathVolumes = mergeSubPathVolumes(&target.Release, current, entry.Release.VolumeOwners)
 	}
 	started, err := startRevision(ctx, cmd, opts, history, current, &entry)
 	if err != nil {
@@ -166,6 +167,26 @@ func mergeVolumeOwners(target, current map[string]string) map[string]string {
 		if _, taken := merged[name]; !taken && !owned[current[name]] {
 			merged[name] = current[name]
 		}
+	}
+	return merged
+}
+
+// mergeSubPathVolumes merges the subPaths of the volumes that both releases mount by subPath, and adds
+// the volumes that mergeVolumeOwners adds. Other volumes of the target stay whole, because its files
+// mount them that way.
+func mergeSubPathVolumes(target, current *release.Release, owners map[string]string) map[string][]string {
+	merged := maps.Clone(target.SubPathVolumes)
+	if merged == nil {
+		merged = map[string][]string{}
+	}
+	for name, subPaths := range current.SubPathVolumes {
+		_, inTarget := target.VolumeOwners[name]
+		if owners[name] != current.VolumeOwners[name] || inTarget && len(merged[name]) == 0 {
+			continue
+		}
+		union := slices.Concat(merged[name], subPaths)
+		slices.Sort(union)
+		merged[name] = slices.Compact(union)
 	}
 	return merged
 }

@@ -394,6 +394,19 @@ func (t *tree) maskExpanded(values map[string][]string) {
 	}
 }
 
+// shellQuote stands for a single quote inside a single-quoted shell string.
+const shellQuote = `'\''`
+
+// withShellQuoted adds the forms that values have in generated scripts, such as those of health checks.
+func withShellQuoted(values []string) []string {
+	for _, value := range values {
+		if strings.Contains(value, "'") {
+			values = append(values, strings.ReplaceAll(value, "'", shellQuote))
+		}
+	}
+	return values
+}
+
 // escapeVariants covers the forms of a value in Compose, where $ is escaped once in most places and
 // twice in the environment kept for Kubernetes.
 func escapeVariants(values []string) []string {
@@ -403,6 +416,7 @@ func escapeVariants(values []string) []string {
 		escaped := strings.ReplaceAll(value, "$", "$$")
 		variants = append(variants, value, plain, strings.ReplaceAll(plain, "$$", "$"), escaped, strings.ReplaceAll(escaped, "$", "$$"))
 	}
+	variants = withShellQuoted(variants)
 	slices.Sort(variants)
 	return slices.DeleteFunc(slices.Compact(variants), func(value string) bool { return strings.TrimSpace(value) == "" })
 }

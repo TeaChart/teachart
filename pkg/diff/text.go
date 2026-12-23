@@ -539,7 +539,8 @@ func endsString(rest string, enclosing byte) bool {
 	return rest == "" || rest[0] == enclosing || strings.IndexByte(" \t\r\n,;)}]\\&|<>/", rest[0]) >= 0
 }
 
-// closingQuote returns the position of the first quote that is neither escaped nor doubled, or -1.
+// closingQuote returns the position of the first quote that is neither escaped nor doubled, nor part of
+// shellQuote, or -1.
 func closingQuote(text string, pos int, quote string) int {
 	for from := pos; ; {
 		length := strings.Index(text[from:], quote)
@@ -555,6 +556,8 @@ func closingQuote(text string, pos int, quote string) int {
 			from = after
 		case quote == `'` && end > pos && strings.HasPrefix(text[after:], quote):
 			from = after + 1
+		case quote == `'` && strings.HasPrefix(text[end:], shellQuote):
+			from = end + len(shellQuote)
 		default:
 			return end
 		}

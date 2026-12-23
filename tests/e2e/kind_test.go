@@ -61,13 +61,19 @@ func diagnostics(t *testing.T, ns string) {
 	}
 }
 
-func install(t *testing.T, release string, input ...string) string {
+func buildCLI(t *testing.T, dir string) string {
 	t.Helper()
-	dir := t.TempDir()
 	cli := filepath.Join(dir, "teachart")
 	build := exec.Command("go", "build", "-o", cli, ".")
 	build.Dir = "../.."
 	run(t, build)
+	return cli
+}
+
+func install(t *testing.T, release string, input ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	cli := buildCLI(t, dir)
 	chart := filepath.Join(dir, "chart")
 	run(t, exec.Command(cli, append([]string{"convert", "-p", release, "-o", chart}, input...)...))
 	run(t, exec.Command("helm", "lint", chart))

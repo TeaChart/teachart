@@ -129,6 +129,28 @@ secrets:
 	assert.NotContains(t, merged, "x1")
 }
 
+func TestMaskProbeHeaders(t *testing.T) {
+	const content = `services:
+  web:
+    environment: {API_KEY: "copy'd-hunter44"}
+    healthcheck:
+      test:
+        - CMD
+        - |-
+          run curl -H 'Accept: */*' -H 'X-Auth-Token: it'\''s-hunter22' -H 'X-Api-Key: '\''b'\''' -H 'X-Copy: copy'\''d-hunter44' http://a'/x?token=q'\''hunter33'
+          exit 1
+    x-kubernetes:
+      livenessProbe:
+        httpGet:
+          httpHeaders:
+            - {name: X-Auth-Token, value: "it's-hunter22"}
+            - {name: X-Api-Key, value: "'b'"}
+`
+	masked := mask(t, "compose.yaml", content, true)
+	assert.Contains(t, masked, `run curl -H 'Accept: */*' -H 'X-Auth-Token: ***' -H 'X-Api-Key: ***' -H 'X-Copy: ***' http://a'/x?token=***'`+"\n          exit 1\n")
+	assert.NotContains(t, masked, "hunter")
+}
+
 func TestMaskText(t *testing.T) {
 	tests := []struct{ name, content, want string }{
 		{"ini", "log_level=info\ndb_password=old-pass\n", "log_level=info\ndb_password=***\n"},

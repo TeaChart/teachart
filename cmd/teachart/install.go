@@ -42,6 +42,7 @@ type installOptions struct {
 	recordedSelection *release.Release
 	serviceIdentities map[string]release.ServiceIdentity
 	volumeOwners      map[string]string
+	subPathVolumes    map[string][]string
 	resetValues       bool
 	dryRun            bool
 	showSecrets       bool
@@ -366,6 +367,7 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 	}
 	if chart.DetectedType == string(helmchart.TypeHelm) {
 		r.VolumeOwners = opts.volumeOwners
+		r.SubPathVolumes = opts.subPathVolumes
 		r.ServiceIdentities = selectedIdentities(r.Services, previous, opts.serviceIdentities)
 	}
 	return r
@@ -439,6 +441,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions)
 		}
 	}
 	opts.volumeOwners = result.VolumeOwners
+	opts.subPathVolumes = result.SubPathVolumes
 	opts.serviceIdentities = identities
 
 	output, err := result.OutputFiles()

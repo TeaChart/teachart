@@ -1,0 +1,28 @@
+# Build probe-server:test as described in ../probe-server/README.md.
+http:
+  enabled: true
+  image: probe-server:test
+  replicas: 2
+  # /error always returns 500.
+  path: /healthz
+
+tcp:
+  enabled: true
+  image: probe-server:test
+
+# Two Deployments, files-first and files-second, that share the claim shared-files.
+files:
+  enabled: true
+  image: alpine:3.25.1
+  size: 16Mi
+  first:
+    subPath: first
+  second:
+    subPath: second
+
+# A StatefulSet, database, with a volume claim template.
+database:
+  enabled: true
+  image: alpine:3.25.1
+  size: 16Mi
+  subPath: pgdata

@@ -433,14 +433,15 @@ teachart lint ./mychart -p demo
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | 警告を表示してスキップ |
 | initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
-| image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
+| image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (exec) | `healthcheck` |
+| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`。「ヘルスチェック」を参照。`grpc` は警告を表示してスキップ |
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
 | ボリュームとしてマウントする ConfigMap | `files/` 配下のディレクトリ全体を元のパスに読み取り専用でマウントし、Kubernetes が作成するシンボリックリンクも再現。`subPath` があれば該当キーのみを Compose の `configs` でマウント。例外は下記を参照 |
 | ボリュームとしてマウントする Secret | デコードして ConfigMap と同じ方法でマウントし、`subPath` があれば Compose の `secrets` を使う。項目ごとの `mode` が `defaultMode` に優先する。ホスト上のファイルにはそのモードを使い、両方とも未指定なら `0600` を使う。ホスト上でのみ所有者の読み取り権限を確保し、いずれかの実行ビットが立っていれば所有者に実行権限も付与する |
 | PersistentVolumeClaim, StatefulSet `volumeClaimTemplates` | 単独の PVC には PVC 名を使った名前付きボリュームを作成。StatefulSet の序数 0 は単一レプリカ時の名前 `<claim>`（使用済みなら `<claim>-<set>`）を維持し、後続のレプリカは `<claim>-<set>-<ordinal>` を使用。さらに重複する場合は末尾に `-1`、`-2` などを付ける |
+| 両方の種類の PVC の `subPath` | `nocopy` 付きの `volume.subpath`。「PVC のサブディレクトリ」を参照 |
 | `emptyDir` | ディスク上のボリュームは複数箇所にマウントする場合や権限設定用ヘルパーと共有する場合は単一の名前付きボリューム、それ以外は匿名ボリューム。`emptyDir` のすべてのマウントが `subPath` を使い、互いに入れ子でない場合は、`subPath` ごとに独立した `emptyDir` として扱う。`medium: Memory` は Pod 内で複数回マウントしない限り tmpfs を使用。スケーリング時の制限は下記を参照 |
 | hostPath | 同じパスをバインドマウント |
 | すべてのワークロード | 同じデフォルトネットワークに参加 |
@@ -454,6 +455,9 @@ teachart は一度だけ実行する Compose サービス `<service>-volume-perm
 Pod に `fsGroup` が設定されている場合は、各 PVC ボリュームの所有グループをそのグループに変更し、`chmod g+rwxs` も実行します。変更するのはボリュームのルートだけで、既存のファイルや `hostPath` は変更しません。
 コンテナは `group_add` でそのグループに参加します。Docker が権限をイメージ内のディレクトリの権限に戻すのを防ぐため、これらのボリュームは `nocopy` でマウントします。
 Pod 内の全コンテナはヘルパーの正常終了を待ってから起動します。ヘルパーには `x-kubernetes.composeOnly: true` が設定されます。
+
+PVC を `subPath` でマウントする Pod にも、ユーザーに関係なくこのヘルパーを追加します。Docker はサブディレクトリを自動作成しないため、足りないものをヘルパーが作成します。新しいディレクトリのモードは `0777` です。
+Pod に `fsGroup` が設定され、非 root で動くコンテナがある場合は、代わりにそのグループの所有とし、`g+rwxs` を付けます。既存のファイルやディレクトリの所有者とモードは変更しません。
 
 ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` のような相対リンクが含まれます。出力をコピーするときは、`cp -r` や `tar` などでリンクを保持してください。
 開発者モードも管理者権限もない Windows など、ホストでシンボリックリンクを作成できない場合、teachart は警告を表示し、`configs` または `secrets` としてファイルを 1 つずつマウントします。この場合、リンクを必要とするプログラムは動作しない可能性があります。
@@ -472,6 +476,85 @@ Job、初期化コンテナを持つワークロード、レプリカ数が 0 �
 Compose が同じサービスを複数のレプリカに拡張する場合、各レプリカは個別の匿名ボリュームまたは tmpfs を使います。
 コンテナ間で共有できない場合や、非 root ユーザー向けに匿名ボリュームの書き込み権限を調整できない場合は通知します。
 別々のサービスに分割したレプリカにはそれぞれヘルパーを使えます。
+
+#### ヘルスチェック
+
+`httpGet` と `tcpSocket` の生存確認プローブはアプリケーションコンテナの中で実行しますが、イメージに `curl` やシェルは必要ありません。
+一度だけ実行するサービス `teachart-probe`（名前が重複する場合は末尾に番号を付加）が、`curlimages/curl:8.17.0` から `curl`、`busybox` とそのライブラリを小さな名前付きボリュームにコピーします。
+これらのプローブを持つサービスは、このボリュームを `/.teachart-probe` に読み取り専用でマウントし、コピーの完了を待って起動します。該当するプローブがないプロジェクトには、このサービスを追加しません。
+
+- 既定の接続先は `127.0.0.1` ではなく、コンテナ自身の IP アドレスです。Kubernetes が Pod IP に接続するのと同じです。プローブに `host` があれば、ループバックアドレスであってもその値を使います。
+- Compose では Pod の各コンテナが個別の IP アドレスを持ちます。そのため、`host` のないプローブのポートを Pod 内の別のコンテナだけが宣言している場合は、警告を表示してスキップします。
+- `httpGet` ではステータスコード 200～399 を正常とみなします。リダイレクトには従わず、レスポンスボディが終わらなくても失敗にはなりません。HTTPS 証明書は検証しません。
+- `tcpSocket` では接続できれば正常とみなします。
+- 各レプリカは自分自身を検査します。コンテナのプロキシ変数や `LD_*` 変数は検査に影響しません。
+- **Kubernetes と異なり、ヘルスチェックに失敗しても Docker はコンテナを再起動しません。** コンテナは `unhealthy` と表示され、`--wait` が失敗するだけです。
+
+| Compose | `httpGet` と `tcpSocket` での値 |
+|---|---|
+| `interval` | `periodSeconds`（既定値 10 秒） |
+| `retries` | `failureThreshold`（既定値 3） |
+| `timeout` | リクエスト自体の制限時間である `timeoutSeconds`（既定値 1 秒）に、Docker が検査を起動するための 5 秒を加えた値 |
+| `start_period` | `initialDelaySeconds`。`startupProbe` があれば、その `initialDelaySeconds` と `periodSeconds` × `failureThreshold` も加算 |
+
+`exec` プローブでは `timeout` は `timeoutSeconds` のままで、`startupProbe` があっても `start_period` は延びません。
+
+#### PVC のサブディレクトリ
+
+単独の PVC や `volumeClaimTemplates` のボリュームで `subPath` を使うと、ボリューム内の該当するサブディレクトリをマウントします。同じボリュームから複数のサブディレクトリをマウントすることも、サブディレクトリとボリューム全体を併用することもできます。
+
+PVC の `subPath` を使うチャートには **Docker Engine 26.0 以降**が必要です。変換後のプロジェクトを `docker compose` で直接実行する場合は、**Docker Compose 2.26.0 以降**も必要です。
+Compose 2.25.0 はエラーを出さずにサブディレクトリの指定を無視し、ボリューム全体をマウントするため、データが誤った場所に書き込まれます。
+`teachart install` は内蔵の Compose を使うので、インストール済みの Compose のバージョンは影響しません。その他のチャートに新しい要件はありません。
+
+以前のバージョンの teachart は、`subPath` のある `volumeClaimTemplates` でもボリューム全体をマウントしていたため、データはボリュームのルートにあります。teachart がデータを自動で移動することはありません。
+
+- `teachart upgrade` は、このような既存のインストールではボリューム全体のマウントを続け、警告を表示します。`--strict` を付けると失敗します。
+- ボリュームにデータがあるのに、このリリースが現在使用しているサブディレクトリも以前使用していたサブディレクトリも一つもない場合、`teachart install` や `teachart upgrade` は失敗します。アンインストールしたプロジェクトのボリュームが残っていると起こることがあり、そのサービスが後のアップグレードで初めて起動する場合も同様です。アプリケーションは起動せず、`teachart logs` にボリューム名とサブディレクトリが表示されます。
+
+データをサブディレクトリに移すには、次の手順に従います。例ではプロジェクト名を `demo`、クレーム名を `data`、`subPath` を `pgdata` としています。同じクレームの複数の `subPath` がボリューム全体を共有していた場合は、ファイルを各サブディレクトリに手作業で振り分けてください。
+
+1. プロジェクトを停止し、ボリューム名を調べます。設定値を含むインストール記録はアンインストール時に削除されるため、コピーしておきます。
+   インストールに失敗した場合は、まだ記録がないので `cp` コマンドは不要です。
+
+   ``` bash
+   docker compose -p demo stop
+   docker volume ls --filter label=com.docker.compose.project=demo
+   cp .teachart/teachart-release.json demo-release.json
+   ```
+
+2. ボリュームをバックアップします。
+
+   ``` bash
+   docker run --rm -v demo_data:/volume:ro -v "$PWD":/backup alpine:3.25.1 tar -czf /backup/demo_data.tar.gz -C /volume .
+   ```
+
+3. データを移動します。`DIR` には `subPath` の値を指定します。`a/b` のような入れ子のパスも使えます。サブディレクトリがすでに存在する場合は、何も変更せずに停止します。新しいディレクトリにはボリュームのルートと同じ所有者とモードを設定し、最後に結果を一覧表示します。
+
+   ``` bash
+   docker run --rm -v demo_data:/volume -w /volume -e DIR=pgdata alpine:3.25.1 sh -euc '
+     if [ -e "$DIR" ]; then echo "$DIR already exists"; exit 1; fi
+     new=.teachart-moving/$DIR
+     mkdir -p "$new"
+     chown "$(stat -c %u:%g .)" "$new"
+     chmod "$(stat -c %a .)" "$new"
+     for item in ./* ./.[!.]* ./..?*; do
+       case "$item" in ./.teachart-moving|./lost+found) continue ;; esac
+       if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$new"/; fi
+     done
+     mv ".teachart-moving/$(ls -A .teachart-moving)" .
+     rmdir .teachart-moving
+     ls -la . "$DIR"'
+   ```
+
+   移動に失敗するとコマンドは停止し、移動済みのデータはボリューム内の `.teachart-moving` に残ります。表示された原因を解消してから同じコマンドを再実行すると、続きから処理します。成功するまで手順 4 に進まないでください。
+
+4. `--volumes` を**付けずに**アンインストールします。付けるとデータが削除されます。その後、同じバージョンのチャートと同じ設定値で再インストールします。
+
+   ``` bash
+   teachart uninstall -p demo
+   teachart install ./mychart -p demo -f values.yaml
+   ```
 
 #### レプリカと環境変数
 
@@ -582,6 +665,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
+| 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
@@ -595,6 +679,8 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
+
+プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` などの新しいフィールドを認識できず、エラーになります。
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
 ハッシュには、ワークロード名、NUL バイト一つ、コンテナ名を順に連結して計算した SHA-256 の先頭 12 桁の 16 進数を使います。
@@ -636,6 +722,7 @@ make test-e2e-kind
 ポート転送でデモを確認し、最後に名前空間を削除します。管理者ログインとランナーの状態も確認するには、事前に [TeaChart/gitea](https://github.com/TeaChart/gitea)
 のチェックアウト先の絶対パスを環境変数 `TEACHART_GITEA_CHART_DIR` に設定してください。未設定なら Gitea のテストをスキップします。
 ツールやコンテキストがない場合もスキップします。既定の `make test` には kind のテストは含まれません。
+ヘルスチェックのテスト（`TestProbe…`）は Docker だけを使い、クラスターは不要です。Docker がなければ失敗します。
 
 | ターゲット | 実行内容 |
 |---|---|
@@ -665,13 +752,15 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 固定ホストポート | StatefulSet では序数 0 のレプリカだけが Service のポートを公開。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
 | DaemonSet、大規模な StatefulSet | 通知。DaemonSet は 1 レプリカ、StatefulSet は全レプリカを起動（10 を超えると CPU とメモリの使用量について通知） |
 | ワークロード名の重複 | 通知し、種類を小文字にして末尾に追加。それでも重複すればエラー |
-| `httpGet`、`tcpSocket`、`grpc` | exec 以外の生存確認プローブはスキップ。この 3 種の生存確認・準備確認・起動プローブを `x-kubernetes` に保存。Compose は exec を含む準備確認・起動プローブを警告なしで無視 |
+| `grpc` の生存確認プローブ | スキップ。`httpGet` と `tcpSocket` は変換するが、指定した名前のポートがコンテナにない場合や、`host` がなくポートを Pod 内の別のコンテナだけが宣言している場合はスキップ |
+| 準備確認・起動プローブ | Compose では警告なしで無視。ただし `startupProbe` は `httpGet` と `tcpSocket` の生存確認プローブの `start_period` を延ばす。`httpGet`、`tcpSocket`、`grpc` のプローブは Helm への逆変換用に `x-kubernetes` に保存 |
 | `spec.nodeName` などその他の downward API フィールドや `resourceFieldRef` | Compose では変数をスキップ。Helm に戻すために元の参照を `x-kubernetes.container.env` に保存 |
 | `runAsUser` のない `runAsGroup` | グループをスキップ |
 | レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
 | 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
-| 単独の PVC ボリュームの `subPath`、または ConfigMap/Secret のキーに一致しない `subPath` | マウントをスキップ |
-| `volumeClaimTemplates` ボリュームの `subPath` | `subPath` を無視してボリューム全体をマウントし、警告を表示。同じクレームの異なる `subPath` は同じファイルを共有する |
+| ConfigMap/Secret のキーに一致しない `subPath`、または絶対パスか `..` を含む PVC の `subPath` | マウントをスキップ |
+| 以前のバージョンでインストールした `volumeClaimTemplates` ボリュームの `subPath` | `subPath` をスキップし、ボリューム全体をマウント。データの移動方法は「PVC のサブディレクトリ」を参照 |
+| PVC の `subPathExpr` | 式をスキップし、ボリューム全体をマウント |
 | `emptyDir` 全体と `subPath` の両方をマウントする場合、または `a` と `a/b` のように `subPath` が入れ子の場合 | 別々のボリュームではファイルを共有できないため、`subPath` のマウントをスキップ。`emptyDir` の `subPathExpr` もスキップ |
 | 複数レプリカの Deployment のコンテナが共有する `emptyDir` | 通知。Compose ではレプリカ内だけで共有できないため、各サービスが個別のマウントを使用 |
 | 複数レプリカの Deployment で非 root コンテナが使う `emptyDir` | 通知。Compose はレプリカごとの匿名ボリュームの書き込み権限を調整しない |
@@ -686,7 +775,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all` と `--kube-version` は通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
-| 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリュームや `podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
+| 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
 | `group_add` | `x-kubernetes.podSecurityContext` にないグループをそれぞれスキップ |
 | `depends_on.<service>.restart: true` または `required: false` | 依存先が initContainer になる場合も各オプションをスキップ |
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |

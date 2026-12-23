@@ -63,6 +63,14 @@ func TestComposeOnlyDependsOn(t *testing.T) {
 	}
 }
 
+func TestComposeOnlyHealthcheck(t *testing.T) {
+	w, err := DecodeService("web", map[string]any{Key: map[string]any{"composeOnlyHealthcheck": true}})
+	require.NoError(t, err)
+	require.True(t, w.ComposeOnlyHealthcheck)
+	_, err = DecodeService("web", map[string]any{Key: map[string]any{"composeOnlyHealthcheck": "true"}})
+	require.ErrorContains(t, err, "services.web.x-kubernetes.composeOnlyHealthcheck")
+}
+
 func TestPodIdentity(t *testing.T) {
 	for field, invalid := range map[string][]any{"pod": {true, 1, nil}, "index": {"1", -1, 1.5, nil}} {
 		for _, value := range invalid {

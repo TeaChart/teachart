@@ -75,7 +75,7 @@ func (c *converter) convertWorkloads() error {
 		}
 	}
 	for _, w := range c.workloads {
-		if w.nonRoot && len(w.sharedVolumes)+len(w.fsGroupVolumes) > 0 {
+		if w.nonRoot && len(w.sharedVolumes)+len(w.fsGroupVolumes) > 0 || len(w.claimSubPaths) > 0 {
 			c.addVolumePermissions(w)
 		}
 	}
@@ -83,6 +83,7 @@ func (c *converter) convertWorkloads() error {
 		return err
 	}
 	c.waitForHealthyWorkloads()
+	c.addProbeTools()
 	return nil
 }
 
@@ -210,8 +211,8 @@ func (c *converter) convertWorkload(w *workload) error {
 	w.fsGroupVolumes = map[string]bool{}
 	w.nonRoot = needsVolumePermissions(w.pod)
 	w.splitVolumes = splitEmptyDirs(w.pod)
+	w.claimSubPaths = map[string][]string{}
 	mounts := w.countVolumeMounts()
-	c.warnClaimSubPaths(w)
 	if w.stateful != nil {
 		w.claimVolumes = map[string]string{}
 		for _, claim := range w.stateful.Spec.VolumeClaimTemplates {
@@ -222,6 +223,7 @@ func (c *converter) convertWorkload(w *workload) error {
 			w.claimVolumes[claim.Name] = name
 			c.volumes[name] = claimVolume(claim.Spec)
 		}
+		c.warnClaimSubPaths(w)
 	}
 	var initServices []string
 	for _, n := range names {
@@ -315,7 +317,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 	}
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
-	c.applyLivenessProbe(svc, ctr)
+	c.applyLivenessProbe(svc, w.pod, ctr)
 	if err := c.applyVolumes(svc, w, ctr, mounts); err != nil {
 		return nil, err
 	}
@@ -336,6 +338,9 @@ func (c *converter) applySecurity(svc *types.ServiceConfig, w *workload, ctr cor
 		}
 		if ctx.Privileged != nil && *ctx.Privileged {
 			svc.Privileged = true
+		}
+		if ctx.ReadOnlyRootFilesystem != nil && *ctx.ReadOnlyRootFilesystem {
+			svc.ReadOnly = true
 		}
 		if caps := ctx.Capabilities; caps != nil {
 			for _, capability := range caps.Add {
@@ -394,25 +399,27 @@ func resourceFrom(list corev1.ResourceList) *types.Resource {
 	return &res
 }
 
-func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Container) {
+func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container) {
 	probe := ctr.LivenessProbe
 	if probe == nil {
 		return
 	}
-	if probe.Exec == nil {
+	switch {
+	case probe.Exec != nil:
+		svc.HealthCheck = healthCheck(probe, append(types.HealthCheckTest{"CMD"}, probe.Exec.Command...))
+	case probe.HTTPGet != nil || probe.TCPSocket != nil:
+		c.applyNetworkProbe(svc, pod, ctr)
+	default:
 		kind := "unsupported"
-		switch {
-		case probe.HTTPGet != nil:
-			kind = "httpGet"
-		case probe.TCPSocket != nil:
-			kind = "tcpSocket"
-		case probe.GRPC != nil:
+		if probe.GRPC != nil {
 			kind = "grpc"
 		}
-		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: only exec probes are converted", kind, svc.Name)
-		return
+		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: only exec, httpGet and tcpSocket probes are converted", kind, svc.Name)
 	}
-	check := &types.HealthCheckConfig{Test: append(types.HealthCheckTest{"CMD"}, probe.Exec.Command...)}
+}
+
+func healthCheck(probe *corev1.Probe, test types.HealthCheckTest) *types.HealthCheckConfig {
+	check := &types.HealthCheckConfig{Test: test}
 	check.Interval = durationPtr(defaultInt32(probe.PeriodSeconds, defaultProbePeriodSeconds))
 	check.Timeout = durationPtr(defaultInt32(probe.TimeoutSeconds, defaultProbeTimeoutSeconds))
 	retries := uint64(defaultInt32(probe.FailureThreshold, defaultProbeFailureThreshold))
@@ -420,7 +427,7 @@ func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, ctr corev1.Cont
 	if probe.InitialDelaySeconds > 0 {
 		check.StartPeriod = durationPtr(probe.InitialDelaySeconds)
 	}
-	svc.HealthCheck = check
+	return check
 }
 
 func defaultInt32(value, fallback int32) int32 {

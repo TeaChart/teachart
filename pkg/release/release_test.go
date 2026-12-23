@@ -67,12 +67,14 @@ func TestReleaseHelmMetadata(t *testing.T) {
 		"api":               {Workload: "team/Deployment/api", Container: "server"},
 	}
 	r.VolumeOwners = map[string]string{"data": "team/StatefulSet/db/0/data"}
+	r.SubPathVolumes = map[string][]string{"data": {"a/b", "pg"}}
 	require.NoError(t, Write(dir, r))
 	got, err := Read(dir)
 	require.NoError(t, err)
 	require.Equal(t, 1, got.SchemaVersion)
 	require.Equal(t, r.ServiceIdentities, got.ServiceIdentities)
 	require.Equal(t, r.VolumeOwners, got.VolumeOwners)
+	require.Equal(t, r.SubPathVolumes, got.SubPathVolumes)
 }
 
 func TestReleaseNumberRoundTrip(t *testing.T) {
@@ -105,6 +107,7 @@ func TestReadOptionalValues(t *testing.T) {
 		require.Nil(t, r.Values)
 		require.Nil(t, r.ServiceIdentities)
 		require.Nil(t, r.VolumeOwners)
+		require.Nil(t, r.SubPathVolumes)
 	}
 }
 

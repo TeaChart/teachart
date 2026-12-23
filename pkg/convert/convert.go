@@ -35,6 +35,8 @@ type Options struct {
 	PublishAll bool
 	// PreviousVolumeOwners maps Compose volume names to owner keys from the previous release.
 	PreviousVolumeOwners map[string]string
+	// PreviousSubPathVolumes is Result.SubPathVolumes of the previous release.
+	PreviousSubPathVolumes map[string][]string
 	// NoSymlinks mounts ConfigMap and Secret directories file by file, without the links kubelet creates.
 	NoSymlinks bool
 }
@@ -74,7 +76,10 @@ type Result struct {
 	Files    []File
 	Warnings []Warning
 	// VolumeOwners retains previous names even when their volumes are absent from Project.
-	VolumeOwners      map[string]string
+	VolumeOwners map[string]string
+	// SubPathVolumes maps volumes of volume claim templates to all clean subPaths they have been mounted
+	// by. Like VolumeOwners, it retains previous entries.
+	SubPathVolumes    map[string][]string
 	ServiceIdentities map[string]ServiceIdentity
 	// SecretEnv lists, per Compose service, the environment variables for which any entry takes its
 	// value from a Secret, also if a later entry overwrites it.
@@ -108,6 +113,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		Files:             c.sortedFiles(),
 		Warnings:          c.warnings,
 		VolumeOwners:      c.volumeOwners(),
+		SubPathVolumes:    c.subPathVolumes,
 		ServiceIdentities: c.serviceIdentities,
 		SecretEnv:         c.secretEnvNames(),
 	}
