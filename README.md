@@ -879,7 +879,9 @@ make test
 
 #### Release
 
-Tag the commit with `vX.Y.Z` and push the tag. A tag containing `-`, such as `v0.1.0-rc.1`, creates a pre-release. GitHub generates the release notes.
+Before tagging, merge `.github/release-notes/vX.Y.Z.md`, whose content starts with the level-2 heading `Highlights`. The file name must match the tag, and pre-releases need a file too. The release fails if it is missing.
+
+Then tag the commit with `vX.Y.Z` and push the tag. A tag containing `-`, such as `v0.1.0-rc.1`, creates a pre-release. GitHub still generates the list of pull requests in the release notes.
 
 ``` bash
 git tag v0.1.0-rc.1
