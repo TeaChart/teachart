@@ -915,7 +915,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
-| 異なる名前空間の ConfigMap、Secret、PVC | CronJob が使うこれらのリソースや Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap、Secret、PVC と重複する場合、内容が同じものは一つのリソースにまとめる。内容が異なる場合、または PVC のいずれかがチャートに含まれない場合、変換はエラーで終了 |
+| 異なる名前空間の ConfigMap、Secret、PVC | CronJob が使う ConfigMap や Secret、または Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap や Secret と重複する場合、内容が同じものは一つのリソースにまとめ、内容が異なれば変換はエラーで終了。CronJob が使う PVC はデータが異なる可能性があるためまとめない。その名前空間で別の PVC と名前が重複する場合、変換はエラーで終了 |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |

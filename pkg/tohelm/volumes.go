@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -21,7 +20,6 @@ import (
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
 	core "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 type podVolumes struct {
@@ -86,10 +84,8 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 	}
 	name := cmp.Or(v.ClaimName, dns(key))
 	other, ok := b.claims[name]
-	named := b.claimNames[name]
-	if named == "" && ok && other != source ||
-		named != "" && "volume:"+named != source && (!strings.HasPrefix(source, "volume:") || !sameClaim(v, b.volumes[named])) {
-		return "", fmt.Errorf("multiple volumes map to PVC %s", name)
+	if named := b.claimNames[name]; ok && other != source || named != "" && "volume:"+named != source {
+		return "", fmt.Errorf("multiple volumes map to PVC %s; claims from different namespaces cannot have the same name in one chart", name)
 	}
 	volumeName := p.allocate(name)
 	p.claims[source] = volumeName
@@ -138,10 +134,7 @@ func (b *builder) checkClaimNames() error {
 			continue
 		}
 		if other := b.claimNames[name]; other != "" {
-			if !sameClaim(b.volumes[other], b.volumes[key]) {
-				return fmt.Errorf("volumes %s and %s both map to PVC %s, but have different settings; claims from different namespaces cannot have the same name in one chart", other, key, name)
-			}
-			continue
+			return fmt.Errorf("volumes %s and %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", other, key, name)
 		}
 		b.claimNames[name] = key
 	}
@@ -157,31 +150,13 @@ func (b *builder) checkClaimNames() error {
 		for _, template := range s.VolumeClaimTemplates {
 			for ordinal := range max(s.Replicas, s.Ordinal+1) {
 				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
-				if volume := b.claimNames[name]; volume != "" && !b.preservesClaim(name, template["spec"]) {
-					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s, but have different settings; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
+				if volume := b.claimNames[name]; volume != "" {
+					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
 				}
 			}
 		}
 	}
 	return nil
-}
-
-// sameClaim is false for claims that the chart does not contain, whose settings are unknown.
-func sameClaim(a, b xkube.Volume) bool {
-	a.ClaimName, b.ClaimName = "", ""
-	return a.Size != "" && reflect.DeepEqual(a, b)
-}
-
-// preservesClaim reports whether the manifests have a claim with this name and an equal spec.
-func (b *builder) preservesClaim(name string, spec any) bool {
-	var want core.PersistentVolumeClaim
-	if !decodeManifest(object{"spec": spec}, &want) {
-		return false
-	}
-	return slices.ContainsFunc(b.top.Manifests, func(m map[string]any) bool {
-		var claim core.PersistentVolumeClaim
-		return m["kind"] == "PersistentVolumeClaim" && decodeManifest(m, &claim) && claim.Name == name && equality.Semantic.DeepEqual(claim.Spec, want.Spec)
-	})
 }
 
 func readFile(name string) ([]byte, error) {

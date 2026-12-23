@@ -36,8 +36,8 @@ func namespacedDeployment(namespace, name, volume string) string {
 	return namespacedDoc(namespace, "apps/v1", "Deployment", name, "spec: {template: {metadata: {labels: {app: "+name+"}}, spec: {"+namespacedPod(volume)+"}}}")
 }
 
-func namespacedClaim(namespace, name, size string) string {
-	return namespacedDoc(namespace, "v1", "PersistentVolumeClaim", name, "spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: "+size+"}}}")
+func namespacedClaim(namespace, name string) string {
+	return namespacedDoc(namespace, "v1", "PersistentVolumeClaim", name, "spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}")
 }
 
 func namespacedStatefulSet(namespace string) string {
@@ -81,15 +81,19 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 			"duplicate generated resource /Secret/token"},
 		"same CronJob name": {[]string{namespacedCronJob("", "one", "emptyDir: {}"), namespacedCronJob("other", "one", "emptyDir: {}")},
 			"duplicate generated resource batch/CronJob/one"},
-		"PVC of two CronJobs": {[]string{namespacedClaim("", "data", "1Gi"), namespacedClaim("other", "data", "2Gi"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+		"PVC of two CronJobs": {[]string{namespacedClaim("", "data"), namespacedClaim("other", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
 			"map to PVC data"},
-		"PVC of two CronJobs, one not in the chart": {[]string{namespacedClaim("", "data", "1Gi"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+		"PVC of two CronJobs, different spec": {[]string{namespacedClaim("", "data"), strings.Replace(namespacedClaim("other", "data"), "1Gi", "2Gi", 1), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of a workload with its own CronJob": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedCronJob("", "one", claim), namespacedClaim("other", "data"), namespacedCronJob("other", "two", claim)},
+			"map to PVC data"},
+		"PVC of two CronJobs, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
 			"map to PVC data"},
 		"PVC of two CronJobs, none in the chart": {[]string{namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", claim)},
 			"map to PVC data"},
-		"PVC of a CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data", "1Gi"), namespacedDeployment("", "web", claim), namespacedCronJob("other", "two", claim)},
+		"PVC of a CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedCronJob("other", "two", claim)},
 			"map to PVC data"},
-		"PVC of a StatefulSet": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1", "2Gi"), namespacedCronJob("other", "two", setClaim)},
+		"PVC of a StatefulSet": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), namespacedCronJob("other", "two", setClaim)},
 			"and StatefulSet db both map to PVC data-db-1"},
 		"PVC of a StatefulSet, not in the chart": {[]string{namespacedStatefulSet("other"), namespacedCronJob("", "two", setClaim)},
 			"and StatefulSet db both map to PVC data-db-1"},
@@ -102,7 +106,7 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 	}
 
 	t.Run("PVCs of a CronJob and a workload", func(t *testing.T) {
-		docs := []string{namespacedClaim("", "data", "1Gi"), namespacedDeployment("", "web", claim), namespacedClaim("other", "data", "2Gi"), namespacedCronJob("other", "two", claim)}
+		docs := []string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedClaim("other", "data"), namespacedCronJob("other", "two", claim)}
 		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
 			// The first claim gets the volume name data. The workload can use another PVC, the CronJob cannot.
 			if strings.HasSuffix(t.Name(), "in_order") {
@@ -125,13 +129,20 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 		})
 	})
 	t.Run("different names", func(t *testing.T) {
-		docs := []string{namespacedClaim("", "data", "1Gi"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", "persistentVolumeClaim: {claimName: more}"), namespacedStatefulSet("")}
+		docs := []string{namespacedClaim("", "data"), namespacedCronJob("", "one", claim), namespacedCronJob("other", "two", "persistentVolumeClaim: {claimName: more}"), namespacedStatefulSet("")}
 		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
 			require.NoError(t, err)
 			rendered := render(t, r)
 			for _, name := range []string{"one", "two"} {
 				require.NotEmpty(t, decode[batch.CronJob](t, rendered, "CronJob/"+name).Spec.Schedule)
 			}
+		})
+	})
+	t.Run("PVC of two CronJobs in one namespace", func(t *testing.T) {
+		docs := []string{namespacedClaim("other", "data"), namespacedCronJob("other", "one", claim), namespacedCronJob("other", "two", claim)}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{"CronJob/one", "CronJob/two", "PersistentVolumeClaim/data"}, slices.Collect(maps.Keys(render(t, r))))
 		})
 	})
 }
@@ -212,8 +223,7 @@ func TestEqualResourcesOfDifferentNamespaces(t *testing.T) {
 	labelled := func(doc string) string {
 		return strings.Replace(doc, "metadata: {", "metadata: {labels: {team: a}, ", 1)
 	}
-	const claim, settings, token = "persistentVolumeClaim: {claimName: data}", "configMap: {name: settings}", "secret: {secretName: token}"
-	equalClaims := []string{namespacedClaim("", "data", "1Gi"), namespacedClaim("other", "data", "1024Mi")}
+	const settings, token = "configMap: {name: settings}", "secret: {secretName: token}"
 	for name, tc := range map[string]struct {
 		docs   []string
 		volume string
@@ -225,8 +235,6 @@ func TestEqualResourcesOfDifferentNamespaces(t *testing.T) {
 		"immutable":        {[]string{configMap("", "data: {a: x}"), configMap("other", "data: {a: x}\nimmutable: true")}, settings, "ConfigMap/settings", false},
 		"Secret":           {[]string{secret("", "data: {a: eA==}"), secret("other", "type: Opaque\nstringData: {a: x}")}, token, "Secret/token", true},
 		"Secret type":      {[]string{secret("", "data: {a: eA==}"), secret("other", "type: example.com/a\ndata: {a: eA==}")}, token, "Secret/token", false},
-		"PVC":              {equalClaims, claim, "PersistentVolumeClaim/data", true},
-		"PVC labels":       {[]string{equalClaims[0], labelled(equalClaims[1])}, claim, "PersistentVolumeClaim/data", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			docs := append(slices.Clone(tc.docs), namespacedCronJob("", "one", tc.volume), namespacedCronJob("other", "two", tc.volume))
@@ -240,25 +248,6 @@ func TestEqualResourcesOfDifferentNamespaces(t *testing.T) {
 			})
 		})
 	}
-
-	t.Run("PVC of a workload", func(t *testing.T) {
-		for name, extra := range map[string]string{"": "", "with its own CronJob": namespacedCronJob("", "one", claim)} {
-			docs := append(slices.Clone(equalClaims), namespacedDeployment("", "web", claim), namespacedCronJob("other", "two", claim), extra)
-			t.Run(name, func(t *testing.T) {
-				convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
-					require.NoError(t, err)
-					require.Contains(t, render(t, r), "PersistentVolumeClaim/data")
-				})
-			})
-		}
-	})
-	t.Run("PVC of a StatefulSet", func(t *testing.T) {
-		docs := []string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1", "1Gi"), namespacedCronJob("other", "two", "persistentVolumeClaim: {claimName: data-db-1}")}
-		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
-			require.NoError(t, err)
-			require.ElementsMatch(t, []string{"StatefulSet/db", "CronJob/two", "PersistentVolumeClaim/data-db-1"}, slices.Collect(maps.Keys(render(t, r))))
-		})
-	})
 }
 
 func TestEqualIngressSecretsOfDifferentNamespaces(t *testing.T) {
