@@ -85,6 +85,8 @@ func TestNestedAndAttachedQuotes(t *testing.T) {
 		`sh -c 'mysqladmin password 'hunter2x''`,
 		`sh -c "mysqladmin password "ab"hunter2x"`,
 		`sh -c 'login --password ${X:-'hunter2x'}'`,
+		`sh -c "x(\"DB_PASSWORD\", \")hunter2x\")"`,
+		`sh -c "conf set \"DB_PASSWORD\" \")hunter2x\""`,
 		`ok ? password "hunter2x" : null`,
 		`INSERT INTO s VALUES ('smtp_password', 'it''s hunter2x');`,
 		`INSERT INTO s VALUES ('mode','a'),('smtp_password','hunter2x'),('x','y');`,

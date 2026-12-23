@@ -251,7 +251,8 @@ func (s *textScan) findQuotedArguments() {
 		if strings.Contains(s.text[m[3]:start], ",") && (startsWithSeparator(rest) || s.isNameList(m[2], start, rest)) {
 			continue
 		}
-		closes := s.layout.quotes[start] == s.text[end-1]
+		closes := s.layout.quotes[start] == s.text[end-1] &&
+			(end-start == 1 || strings.Trim(s.text[m[3]:start], " \t") == "")
 		if closes && (end == len(s.text) || strings.IndexByte(" \t\r\n,;:)}]", s.text[end]) >= 0) {
 			continue
 		}
