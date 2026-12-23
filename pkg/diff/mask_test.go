@@ -73,6 +73,10 @@ func TestMaskYAML(t *testing.T) {
 			"credentials", "credentials:\n  username: orders-api\n  password: hunter-22\na: orders-api\nb: hunter-22\n",
 			"credentials:\n  username: '***'\n  password: '***'\na: orders-api\nb: '***'\n",
 		},
+		{
+			"named credentials", "credentials:\n  - name: DB_PASSWORD\n    value: hunter-22\nargs: x hunter-22\n",
+			"credentials:\n  - name: '***'\n    value: '***'\nargs: x ***\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -160,6 +164,19 @@ func TestMaskText(t *testing.T) {
 		{"list in a call", "require([\"password\", \"username\"])\n", "require([\"password\", \"username\"])\n"},
 		{"spaced call", "define( 'DB_PASSWORD', 'x1' );\n", "define( 'DB_PASSWORD', '***' );\n"},
 		{"flag in a list", "CMD [\"run\", \"--password\", \"x1\"]\n", "CMD [\"run\", \"--password\", \"***\"]\n"},
+		{"assigned list", "fields = 'token', 'log-level-1'\n", "fields = 'token', 'log-level-1'\n"},
+		{"longer list", "{\"password\", \"username\", \"mail\"}\n", "{\"password\", \"username\", \"mail\"}\n"},
+		{
+			"SQL rows", "INSERT INTO settings (name, value) VALUES ('smtp_password', 'hunter-22'),\n('mode', 'a)b'),\n('smtp_password', 'hunter-22');\n",
+			"INSERT INTO settings (name, value) VALUES ('smtp_password', '***'),\n('mode', 'a)b'),\n('smtp_password', '***');\n",
+		},
+		{"SQL columns", "(1, 'a)b', 'smtp_password', 'hunter-22');\n", "(1, 'a)b', 'smtp_password', '***');\n"},
+		{"Erlang tuple", "{password, \"hunter-22\"}\n", "{password, \"***\"}\n"},
+		{"C initializer", "{ \"Password\", \"hunter-22\" },\n", "{ \"Password\", \"***\" },\n"},
+		{"JavaScript map", "new Map([[\"password\", \"hunter-22\"]])\n", "new Map([[\"password\", \"***\"]])\n"},
+		{"Ruby call", "ENV.fetch \"DB_PASSWORD\", \"hunter-22\"\n", "ENV.fetch \"DB_PASSWORD\", \"***\"\n"},
+		{"directive with a copy", "requirepass hunter-22\nuser app on >hunter-22 ~*\n", "requirepass ***\nuser app on >*** ~*\n"},
+		{"directive with a word", "requirepass redis\nuser redis on\n", "requirepass ***\nuser redis on\n"},
 		{"guess with a copy", "login u password orders-api\nimage = orders-api\n", "login u password ***\nimage = orders-api\n"},
 		{"URL token", "a=https://x1@host/x\nb=https://x2:x-oauth-basic@host\n", "a=https://***@host/x\nb=https://***:***@host\n"},
 		{"URL login", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n", "a=ssh://me@host\nb=https://git@host\nc=git@host:x\n"},

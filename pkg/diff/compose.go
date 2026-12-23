@@ -103,8 +103,9 @@ func (t *tree) hide(n *yaml.Node, guess bool) {
 			t.hideFrom(n, 0, guess)
 		}
 	case yaml.MappingNode:
+		name, named := namedValue(n)
 		for _, p := range pairs(n) {
-			t.hide(p.value, !sensitiveName(p.key))
+			t.hide(p.value, !sensitiveName(p.key) && (p.value != named || !sensitiveName(name)))
 		}
 	case yaml.SequenceNode:
 		for _, item := range n.Content {

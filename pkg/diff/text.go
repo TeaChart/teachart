@@ -55,7 +55,7 @@ var (
 	privateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`)
 	assignKey   = regexp.MustCompile(`(\\?["'])?(\w[\w.\-\[\]]*)(\\?["'])?\]?[ \t]*(=>|:=|=|:)`)
 	quotedArg   = regexp.MustCompile(`(\w[\w.\-]*)(?:\\?["'])?\]?(?:[ \t]*,\s*|[ \t]+)(\\?["'\x60])`)
-	callPrefix  = regexp.MustCompile(`(?i)(?:\w|\bdefine[ \t]+)$`)
+	wordBefore  = regexp.MustCompile(`\w(?:[ \t]+[:@$])?[ \t]*$`)
 	quotedFlag  = regexp.MustCompile(`["']--?$`)
 	identified  = regexp.MustCompile(`(?i)\bidentified(?:\s+(?:with|via)\s+(?:\\?'[^'\n]*'|\\?"[^"\n]*"|[^\s'"]+))?\s+(?:by|as|using)\s+`)
 	loginWord   = regexp.MustCompile(`(?i)\b(?:machine|login|account|default)[ \t]`)
@@ -209,16 +209,14 @@ func (s *textScan) findNameValues() {
 	}
 }
 
-// findQuotedArguments handles define('PASSWORD', 'x'), PASSWORD 'x' and similar. In a list, a comma
-// separates a name from the next name, unless the name is a flag.
+// findQuotedArguments handles define('PASSWORD', 'x'), PASSWORD 'x' and similar.
 func (s *textScan) findQuotedArguments() {
 	for _, m := range quotedArg.FindAllStringSubmatchIndex(s.text, -1) {
 		name, start, end := s.text[m[2]:m[3]], m[4], m[5]
 		if !sensitiveName(name) {
 			continue
 		}
-		before := s.text[:m[2]]
-		if strings.Contains(s.text[m[3]:start], ",") && !inCall(before) && !quotedFlag.MatchString(before[lineStart(before, len(before)):]) {
+		if strings.Contains(s.text[m[3]:start], ",") && s.isNameList(m[2], start, s.text[start:end]) {
 			continue
 		}
 		closes := openQuote(s.text[lineStart(s.text, start):start]) == s.text[end-1]
@@ -229,21 +227,66 @@ func (s *textScan) findQuotedArguments() {
 	}
 }
 
-// inCall reports whether the innermost open bracket at the end of text starts the arguments of a call.
-func inCall(text string) bool {
+// isNameList reports whether the comma between the name at name and the quoted string at value seems to
+// separate two names, as in ["password", "username"], instead of a name and its value.
+func (s *textScan) isNameList(name, value int, quote string) bool {
+	line := lineStart(s.text, name)
+	if quotedFlag.MatchString(s.text[line:name]) {
+		return false
+	}
+	if open := openQuote(s.text[line:name]); open != 0 {
+		name = line + strings.LastIndexByte(s.text[line:name], open)
+	}
+	if wordBefore.MatchString(s.text[line:name]) {
+		return false
+	}
+	bracket := enclosingBracket(s.text, name)
+	if bracket < 0 {
+		return true
+	}
+	if s.text[bracket] == '(' {
+		return false
+	}
+	if s.text[bracket] == '[' {
+		if outer := enclosingBracket(s.text, bracket); outer < 0 || s.text[outer] != '[' {
+			return true
+		}
+	}
+	return strings.Contains(s.text[bracket:name], ",") || hasNextElement(s.text, value+len(quote), quote)
+}
+
+// hasNextElement reports whether another element follows the quoted string whose text starts at pos.
+func hasNextElement(text string, pos int, quote string) bool {
+	end := closingQuote(text, pos, quote)
+	if end < 0 {
+		return false
+	}
+	rest, found := strings.CutPrefix(strings.TrimLeft(text[end+len(quote):], " \t\r\n"), ",")
+	rest = strings.TrimLeft(rest, " \t\r\n")
+	return found && rest != "" && strings.IndexByte("]}", rest[0]) < 0
+}
+
+// enclosingBracket returns the position of the innermost bracket that is open at pos in the same
+// statement, or -1.
+func enclosingBracket(text string, pos int) int {
 	depth := 0
-	for i := len(text) - 1; i >= 0 && text[i] != ';'; i-- {
-		switch text[i] {
+	for i := pos - 1; i >= 0 && text[i] != ';'; i-- {
+		switch c := text[i]; c {
+		case '"', '\'':
+			line := lineStart(text, i)
+			if opening := strings.LastIndexByte(text[line:i], c); opening >= 0 {
+				i = line + opening
+			}
 		case ')', ']', '}':
 			depth++
 		case '(', '[', '{':
 			if depth == 0 {
-				return text[i] == '(' && callPrefix.MatchString(text[lineStart(text, i):i])
+				return i
 			}
 			depth--
 		}
 	}
-	return false
+	return -1
 }
 
 // findLogins handles SQL accounts and .netrc entries.
@@ -298,7 +341,7 @@ func (s *textScan) findDirectives() {
 		if from, to, ok := quotedValue(s.text, start, 0); ok {
 			start, end = from, to
 		}
-		s.add(span{start, end, name, true})
+		s.add(span{start: start, end: end, item: name})
 	}
 }
 
