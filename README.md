@@ -31,16 +31,24 @@ TeaChart does for Docker Compose what Helm does for Kubernetes. A Compose file d
 
 With Compose, you might use an override file to switch databases. With the same `gitea` chart, choose between two `values.yaml` files.
 
-For a bundled PostgreSQL service, use this setting.
+Both files must set `gitea.admin.password`. For a bundled PostgreSQL service, also set `postgresql.auth.password`. Replace the placeholders with your own passwords, preferably using only letters and digits.
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: true
+  auth:
+    password: YOUR_DATABASE_PASSWORD
 ```
 
-For external PostgreSQL, use the database section of `gitea.config` to specify the database type, host (for example, `db.example.org:5432`), database name and credentials. The following setting only disables the bundled service.
+For external PostgreSQL, use the database section of `gitea.config` to specify the database type, host (for example, `db.example.org:5432`), database name and credentials. The following settings only set the admin password and disable the bundled service.
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: false
 ```
@@ -441,6 +449,7 @@ Unknown references stay literal. `$$` means a literal dollar sign.
 ### Convert compose to Helm
 
 Run one of these examples from the repository root. The last example uses a local TeaChart checkout and values file.
+In that example, `local.yaml` must set `gitea.admin.password` and, unless `postgresql.enabled` is `false`, `postgresql.auth.password`.
 
 ``` bash
 teachart convert tests/data/compose -p demo

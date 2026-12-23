@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,15 +37,21 @@ func TestInstallAndUninstall(t *testing.T) {
 	c, err := NewRootCmd(ctx, options.NewGlobalOptions(app.DefaultRepoDir))
 	assert.NoError(t, err)
 
+	adminPassword, dbPassword := rand.Text(), rand.Text()
 	tests := [][]string{
 		{"repo", "add", "test", "https://github.com/TeaChart/gitea"},
-		{"--project-directory", projectDir, "install", "test"},
+		{"--project-directory", projectDir, "install", "test",
+			"--set", "gitea.admin.password=" + adminPassword, "--set", "postgresql.auth.password=" + dbPassword},
 		{"--project-directory", projectDir, "uninstall", "--volumes"},
 		{"repo", "remove", "test"},
 	}
 
+	// Compose errors can quote rendered values.
+	redact := strings.NewReplacer(adminPassword, "[redacted]", dbPassword, "[redacted]")
 	for _, tt := range tests {
 		c.SetArgs(tt)
-		assert.NoError(t, c.Execute())
+		if err := c.Execute(); err != nil {
+			t.Error(redact.Replace(err.Error()))
+		}
 	}
 }

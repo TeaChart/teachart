@@ -31,16 +31,24 @@ Docker Compose にとっての TeaChart は、Kubernetes にとっての Helm �
 
 Compose でデータベースを切り替える方法の一つは、上書き用のファイルを用意することです。同じ `gitea` チャートを使う場合は、2 つの `values.yaml` を使い分けます。
 
-付属の PostgreSQL サービスを使う場合は、次のように設定します。
+どちらのファイルでも `gitea.admin.password` の設定が必要です。付属の PostgreSQL サービスを使う場合は、`postgresql.auth.password` も設定します。プレースホルダーは自分のパスワードに置き換えてください。英数字だけを使うことをおすすめします。
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: true
+  auth:
+    password: YOUR_DATABASE_PASSWORD
 ```
 
-外部の PostgreSQL を使う場合は、`gitea.config` のデータベース設定に種類、ホスト（例 `db.example.org:5432`）、データベース名、認証情報を指定します。次の設定は付属のサービスを無効にするだけです。
+外部の PostgreSQL を使う場合は、`gitea.config` のデータベース設定に種類、ホスト（例 `db.example.org:5432`）、データベース名、認証情報を指定します。次の設定は、管理者パスワードを指定し、付属のサービスを無効にするだけです。
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: false
 ```
@@ -438,6 +446,7 @@ teachart は `envFrom` を読み込んだ後、`env` 内の `$(VAR)` を宣言�
 ### Compose を Helm に変換する
 
 リポジトリのルートで以下の例のいずれかを実行します。最後の例ではローカルにチェックアウトした TeaChart チャートと values ファイルを使います。
+この例の `local.yaml` では `gitea.admin.password` を必ず設定してください。`postgresql.enabled` が `false` でない限り、`postgresql.auth.password` も必要です。
 
 ``` bash
 teachart convert tests/data/compose -p demo

@@ -31,16 +31,24 @@ TeaChart 之于 Docker Compose，就像 Helm 之于 Kubernetes。Compose 文件�
 
 用 Compose 切换数据库时，可以另写一份覆盖文件。用同一个 `gitea` chart 时，只需在两份 `values.yaml` 之间选择。
 
-要使用内置 PostgreSQL 服务，请启用以下设置。
+两份文件都必须设置 `gitea.admin.password`。使用内置 PostgreSQL 服务时，还要设置 `postgresql.auth.password`。请把占位符换成自己的密码，建议只用字母和数字。
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: true
+  auth:
+    password: YOUR_DATABASE_PASSWORD
 ```
 
-要使用外部 PostgreSQL，请在 `gitea.config` 的数据库配置中填写数据库类型、主机地址（如 `db.example.org:5432`）、数据库名和登录凭据。以下设置只负责关闭内置服务。
+要使用外部 PostgreSQL，请在 `gitea.config` 的数据库配置中填写数据库类型、主机地址（如 `db.example.org:5432`）、数据库名和登录凭据。以下设置只负责指定管理员密码和关闭内置服务。
 
 ```yaml
+gitea:
+  admin:
+    password: YOUR_ADMIN_PASSWORD
 postgresql:
   enabled: false
 ```
@@ -435,6 +443,7 @@ teachart 先加载 `envFrom`，再按声明顺序展开 `env` 中的 `$(VAR)`，
 ### 将 Compose 转换为 Helm chart
 
 在仓库根目录选择一个示例运行。最后一个示例使用本地检出的 TeaChart chart 和 values 文件。
+其中的 `local.yaml` 必须设置 `gitea.admin.password`。除非 `postgresql.enabled` 为 `false`，还必须设置 `postgresql.auth.password`。
 
 ``` bash
 teachart convert tests/data/compose -p demo
