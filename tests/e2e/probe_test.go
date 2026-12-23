@@ -28,22 +28,34 @@ const (
 	serviceName = "com.docker.compose.service"
 )
 
-type probeProject struct {
+type composeProject struct {
 	name  string
 	dir   string
 	cli   string
 	chart string
 }
 
-func newProbeProject(t *testing.T, containers ...corev1.Container) *probeProject {
+func newComposeProject(t *testing.T, chart string) *composeProject {
 	t.Helper()
 	dir := t.TempDir()
-	p := &probeProject{
-		name:  "teachart-probes-" + strings.ToLower(rand.Text()[:10]),
+	p := &composeProject{
+		name:  "teachart-e2e-" + strings.ToLower(rand.Text()[:10]),
 		dir:   dir,
 		cli:   buildCLI(t, dir),
-		chart: filepath.Join(dir, "chart"),
+		chart: chart,
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			p.diagnostics(t)
+		}
+		run(t, p.teachart("uninstall", "--volumes", "--timeout", "1"))
+	})
+	return p
+}
+
+func newProbeProject(t *testing.T, containers ...corev1.Container) *composeProject {
+	t.Helper()
+	p := newComposeProject(t, filepath.Join(t.TempDir(), "chart"))
 	writeFile(t, filepath.Join(p.chart, "Chart.yaml"), []byte("apiVersion: v2\nname: probes\nversion: 0.1.0\n"))
 	for _, ctr := range containers {
 		labels := map[string]string{"app": ctr.Name}
@@ -63,12 +75,6 @@ func newProbeProject(t *testing.T, containers ...corev1.Container) *probeProject
 		}
 		writeFile(t, filepath.Join(p.chart, "templates", ctr.Name+".yaml"), manifest)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			p.diagnostics(t)
-		}
-		run(t, p.teachart("uninstall", "--volumes", "--timeout", "1"))
-	})
 	return p
 }
 
@@ -95,7 +101,7 @@ func buildProbeImage(t *testing.T, base string) string {
 	return image
 }
 
-func (p *probeProject) teachart(args ...string) *exec.Cmd {
+func (p *composeProject) teachart(args ...string) *exec.Cmd {
 	cmd := exec.Command(p.cli, append(args, "-p", p.name)...)
 	cmd.Dir = p.dir
 	return cmd
@@ -111,8 +117,9 @@ type healthCheck struct {
 type containerState struct {
 	Name  string
 	State struct {
-		Status string
-		Health *struct {
+		Status    string
+		StartedAt time.Time
+		Health    *struct {
 			Status        string
 			FailingStreak int
 			Log           []healthCheck
@@ -131,7 +138,7 @@ func (c containerState) health() string {
 	return c.State.Health.Status
 }
 
-func (p *probeProject) containers(filters ...string) ([]containerState, error) {
+func (p *composeProject) containers(filters ...string) ([]containerState, error) {
 	args := []string{"ps", "--all", "--quiet", "--filter", "label=" + projectName + "=" + p.name}
 	for _, filter := range filters {
 		args = append(args, "--filter", filter)
@@ -148,7 +155,7 @@ func (p *probeProject) containers(filters ...string) ([]containerState, error) {
 	return states, json.Unmarshal(out, &states)
 }
 
-func (p *probeProject) container(t *testing.T, service string) containerState {
+func (p *composeProject) container(t *testing.T, service string) containerState {
 	t.Helper()
 	states, err := p.containers("label=" + serviceName + "=" + service)
 	if err != nil {
@@ -160,7 +167,7 @@ func (p *probeProject) container(t *testing.T, service string) containerState {
 	return states[0]
 }
 
-func (p *probeProject) diagnostics(t *testing.T) {
+func (p *composeProject) diagnostics(t *testing.T) {
 	t.Helper()
 	states, err := p.containers()
 	if err != nil {
@@ -174,7 +181,7 @@ func (p *probeProject) diagnostics(t *testing.T) {
 }
 
 // waitForHealth fails as soon as the container reaches the opposite result.
-func (p *probeProject) waitForHealth(t *testing.T, service, want string, observe func(containerState)) containerState {
+func (p *composeProject) waitForHealth(t *testing.T, service, want string, observe func(containerState)) containerState {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
