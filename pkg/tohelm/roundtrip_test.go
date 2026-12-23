@@ -1371,17 +1371,21 @@ spec: {containers: [{name: cache, image: valkey}]}
 	}
 }
 
+func testCertificate(t *testing.T) (certificate, private []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"a.test"}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
 func TestIngressRoundTrip(t *testing.T) {
 	eachLayout(t, func(t *testing.T, noSymlinks bool) {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		require.NoError(t, err)
-		template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"a.test"}}
-		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-		require.NoError(t, err)
-		keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-		require.NoError(t, err)
-		certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-		private := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+		certificate, private := testCertificate(t)
 		secret := func(name, kind, extra string, crt []byte) string {
 			return fmt.Sprintf("---\napiVersion: v1\nkind: Secret\nmetadata: {name: %s%s}\ntype: %s\ndata: {tls.crt: %s, tls.key: %s}\n",
 				name, extra, kind, base64.StdEncoding.EncodeToString(crt), base64.StdEncoding.EncodeToString(private))

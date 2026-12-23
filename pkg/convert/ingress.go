@@ -112,18 +112,25 @@ func isUsableIngress(ingress networkingv1.Ingress) bool {
 	})
 }
 
+func (c *converter) proxiedIngresses() []networkingv1.Ingress {
+	if !slices.ContainsFunc(c.ingresses, isUsableIngress) {
+		return nil
+	}
+	// A rule without paths still configures its host, for example with restrictions.
+	return slices.DeleteFunc(slices.Clone(c.ingresses), func(ingress networkingv1.Ingress) bool {
+		return ingress.Spec.DefaultBackend == nil && len(ingress.Spec.Rules) == 0
+	})
+}
+
 func (c *converter) addIngressProxy() error {
 	if !c.opts.Ingress {
 		return nil
 	}
-	if !slices.ContainsFunc(c.ingresses, isUsableIngress) {
+	ingresses := c.proxiedIngresses()
+	if len(ingresses) == 0 {
 		c.warn(WarningNotice, "--ingress has no effect: the chart has no usable %s Ingress", networkingv1.SchemeGroupVersion)
 		return nil
 	}
-	// A rule without paths still configures its host, for example with restrictions.
-	ingresses := slices.DeleteFunc(c.ingresses, func(ingress networkingv1.Ingress) bool {
-		return ingress.Spec.DefaultBackend == nil && len(ingress.Spec.Rules) == 0
-	})
 	slices.SortStableFunc(ingresses, func(a, b networkingv1.Ingress) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
@@ -469,7 +476,7 @@ func (p *ingressProxy) addService() error {
 				svc.Secrets = append(svc.Secrets, types.ServiceSecretConfig{Source: dir + "-" + cert.files[key], Target: path.Join(ingressSecretsDir, cert.files[key])})
 			}
 		}
-		if !cert.secret.saved && len(cert.files) > 0 {
+		if len(cert.files) > 0 || !cert.secret.saved {
 			saved = append(saved, cert.metadata(dir))
 		}
 	}

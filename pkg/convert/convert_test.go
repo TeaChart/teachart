@@ -272,16 +272,16 @@ services:
 `,
 		},
 		{
-			name: "cronjob is skipped",
+			name: "cronjob with an unsupported schedule is skipped",
 			manifest: `apiVersion: batch/v1
 kind: CronJob
 metadata: {name: nightly}
 spec:
-  schedule: "0 0 * * *"
+  schedule: "@every 1h"
   jobTemplate: {spec: {template: {spec: {containers: [{name: c, image: x}]}}}}
 `,
 			want:         "services: {}",
-			wantWarnings: []string{"skip: skipped 1 CronJob resource(s): nightly"},
+			wantWarnings: []string{`skip: skipped CronJob nightly: schedule "@every 1h" is not supported: @every has no fixed times`},
 		},
 		{
 			name: "init containers become services the main container depends on",

@@ -56,6 +56,7 @@ type workload struct {
 	pod            corev1.PodSpec
 	isJob          bool
 	preInstall     bool
+	cronJob        *cronJob
 
 	// mainServices are in the order of pod.Containers.
 	mainServices []string
@@ -72,6 +73,7 @@ type converter struct {
 	opts Options
 
 	workloads  []*workload
+	cronJobs   []*cronJob
 	k8sService []serviceInput
 	manifests  []object
 	claims     map[string]corev1.PersistentVolumeClaimSpec
@@ -81,6 +83,8 @@ type converter struct {
 	ingresses  []networkingv1.Ingress
 	// ingressSecrets are keyed by namespace/name and include hooks.
 	ingressSecrets map[string]ingressSecret
+	// references are keyed by claimOwner, or by configMapKey and secretKey, both alone and after a namespace.
+	references map[string]object
 
 	services          map[string]*types.ServiceConfig
 	volumes           types.Volumes
@@ -110,6 +114,7 @@ func newConverter(opts Options) *converter {
 		configMaps:        map[string]corev1.ConfigMap{},
 		secrets:           map[string]corev1.Secret{},
 		ingressSecrets:    map[string]ingressSecret{},
+		references:        map[string]object{},
 		services:          map[string]*types.ServiceConfig{},
 		volumes:           types.Volumes{},
 		configs:           types.Configs{},
@@ -229,6 +234,8 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		c.configMaps[cm.Name] = cm
+		c.references[configMapKey(cm.Name)] = obj
+		c.references[c.objectNamespace(obj)+"/"+configMapKey(cm.Name)] = obj
 	case "Secret":
 		var secret corev1.Secret
 		if err := obj.decode(&secret); err != nil {
@@ -236,6 +243,8 @@ func (c *converter) collect(obj object) error {
 		}
 		c.secrets[secret.Name] = secret
 		c.collectTLSSecret(secret, false)
+		c.references[secretKey(secret.Name)] = obj
+		c.references[c.objectNamespace(obj)+"/"+secretKey(secret.Name)] = obj
 	case "Service":
 		var svc corev1.Service
 		if err := obj.decode(&svc); err != nil {
@@ -254,6 +263,7 @@ func (c *converter) collect(obj object) error {
 		}
 		owner := c.reservePVC(pvc.Namespace, pvc.Name)
 		c.claims[owner] = pvc.Spec
+		c.references[owner] = obj
 	case "Deployment":
 		var d appsv1.Deployment
 		if err := obj.decode(&d); err != nil {
@@ -286,6 +296,8 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		w = &workload{podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true, preInstall: preInstall}
+	case "CronJob":
+		return c.collectCronJob(obj)
 	case "Pod":
 		var pod corev1.Pod
 		if err := obj.decode(&pod); err != nil {
@@ -305,10 +317,7 @@ func (c *converter) collect(obj object) error {
 			}
 		}
 		w.kind, w.name = obj.kind, obj.meta.Name
-		w.namespace = obj.meta.Namespace
-		if w.namespace == "" {
-			w.namespace = c.namespace()
-		}
+		w.namespace = c.objectNamespace(obj)
 		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name
 		w.rawSpec, _ = obj.raw["spec"].(map[string]any)
 		c.workloads = append(c.workloads, w)
@@ -321,6 +330,13 @@ func (c *converter) namespace() string {
 		return defaultNamespace
 	}
 	return c.opts.Namespace
+}
+
+func (c *converter) objectNamespace(obj object) string {
+	if obj.meta.Namespace == "" {
+		return c.namespace()
+	}
+	return obj.meta.Namespace
 }
 
 func (c *converter) project() *types.Project {
@@ -359,6 +375,11 @@ func (c *converter) sortedFiles() []File {
 func (c *converter) addPreInstallDependencies() {
 	var preInstallServices []string
 	excluded := map[string]bool{c.probeService: true}
+	for _, job := range c.cronJobs {
+		for _, name := range job.workload.allServices {
+			excluded[name] = true
+		}
+	}
 	for _, w := range c.workloads {
 		if !w.preInstall {
 			continue

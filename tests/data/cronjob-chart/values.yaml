@@ -1,0 +1,10 @@
+image: alpine:3.25.1
+schedule: "30 3 29 2 *"
+timeZone: Asia/Shanghai
+config: config-ok
+secret: fake-secret-ok
+
+persistence:
+  size: 16Mi
+  # helm install --wait needs a class that binds a claim before any pod uses it.
+  storageClass: teachart-rwx

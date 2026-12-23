@@ -1,0 +1,14 @@
+{{- range list "shared-data" "nightly-data" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ . }}
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: {{ $.Values.persistence.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ $.Values.persistence.size }}
+{{- end }}

@@ -1,0 +1,51 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  timeZone: {{ .Values.timeZone | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: nightly
+              image: {{ .Values.image | quote }}
+              command:
+                - sh
+                - -euc
+                - |
+                  until [ -s /shared/message ]; do sleep 1; done
+                  echo private-ok > /private/message
+                  echo "config=$CONFIG"
+                  echo "secret=$(cat /secret/message)"
+                  echo "shared=$(cat /shared/message)"
+                  echo "private=$(cat /private/message)"
+              env:
+                - name: CONFIG
+                  valueFrom:
+                    configMapKeyRef:
+                      name: nightly-config
+                      key: message
+              volumeMounts:
+                - name: secret
+                  mountPath: /secret
+                  readOnly: true
+                - name: shared
+                  mountPath: /shared
+                - name: private
+                  mountPath: /private
+          volumes:
+            - name: secret
+              secret:
+                secretName: nightly-secret
+            - name: shared
+              persistentVolumeClaim:
+                claimName: shared-data
+            - name: private
+              persistentVolumeClaim:
+                claimName: nightly-data

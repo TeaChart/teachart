@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -81,9 +82,10 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 	if name := p.claims[source]; name != "" {
 		return name, nil
 	}
-	name := dns(key)
-	if other, ok := b.claims[name]; ok && other != source {
-		return "", fmt.Errorf("multiple volumes map to PVC %s", name)
+	name := cmp.Or(v.ClaimName, dns(key))
+	other, ok := b.claims[name]
+	if named := b.claimNames[name]; ok && other != source || named != "" && "volume:"+named != source {
+		return "", fmt.Errorf("multiple volumes map to PVC %s; claims from different namespaces cannot have the same name in one chart", name)
 	}
 	volumeName := p.allocate(name)
 	p.claims[source] = volumeName
@@ -122,6 +124,41 @@ spec:
 
 const maxFile = 1 << 20
 
+// checkClaimNames maps the claims that manifests refer to by name to their volumes, which may be mounted
+// only by services outside the chart.
+func (b *builder) checkClaimNames() error {
+	b.claimNames = map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(b.volumes)) {
+		name := b.volumes[key].ClaimName
+		if name == "" {
+			continue
+		}
+		if other := b.claimNames[name]; other != "" {
+			return fmt.Errorf("volumes %s and %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", other, key, name)
+		}
+		b.claimNames[name] = key
+	}
+	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
+		ext, err := xkube.DecodeService(key, b.project.Services[key].Extensions)
+		if err != nil {
+			return err
+		}
+		s := ext.StatefulSet
+		if s == nil {
+			continue
+		}
+		for _, template := range s.VolumeClaimTemplates {
+			for ordinal := range max(s.Replicas, s.Ordinal+1) {
+				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+				if volume := b.claimNames[name]; volume != "" {
+					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func readFile(name string) ([]byte, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -145,8 +182,13 @@ func fileMode(name string, mode *types.FileMode) int {
 	return 0444
 }
 
-func (p *podVolumes) nextName() string {
-	return p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
+func (b *builder) nextName(p *podVolumes) string {
+	for {
+		name := p.allocate(fmt.Sprintf("%s-file-%d", p.owner.name, len(p.list)+1))
+		if !b.preserved[name] {
+			return name
+		}
+	}
 }
 
 type mountedFile struct {
@@ -196,7 +238,7 @@ func (b *builder) fileObject(p *podVolumes, name string, files map[string]mounte
 // files mounts one file by subPath, or a directory as one volume. Files from ConfigMaps and Secrets
 // in the same directory need a projected volume, because kubelet cannot mount files into a read-only one.
 func (b *builder) files(p *podVolumes, mount object, files map[string]mountedFile, dir bool) error {
-	name := p.nextName()
+	name := b.nextName(p)
 	configs, secrets := map[string]mountedFile{}, map[string]mountedFile{}
 	modes := map[types.FileMode]bool{}
 	for file, content := range files {
@@ -324,7 +366,7 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 			return b.files(p, mount, files, true)
 		}
 	} else if !inside(b.project.WorkingDir, file) {
-		name := p.nextName()
+		name := b.nextName(p)
 		mount["name"] = name
 		mount["readOnly"] = true
 		p.list = append(p.list, object{"name": name, "hostPath": object{"path": slash(file)}})

@@ -97,6 +97,8 @@ type TLSSecret struct {
 	// Type is kubernetes.io/tls if empty.
 	Type string            `json:"type,omitempty"`
 	Data map[string]string `json:"data"`
+	// Manifest is set if the Secret is also in the manifests. Data then has only the keys that the proxy uses.
+	Manifest bool `json:"manifest,omitempty"`
 }
 
 type StatefulSet struct {
@@ -114,6 +116,8 @@ type Volume struct {
 	AccessModes      []string `json:"accessModes,omitempty"`
 	Size             string   `json:"size,omitempty"`
 	StorageClassName *string  `json:"storageClassName,omitempty"`
+	// ClaimName is set if a preserved manifest refers to the claim.
+	ClaimName string `json:"claimName,omitempty"`
 }
 
 func typePath(path string, raw any, field string) string {
@@ -355,7 +359,7 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		if len(validation.IsDNS1123Subdomain(secret.Name)) != 0 {
 			return w, fmt.Errorf("%s.name: expected a DNS name", field)
 		}
-		if len(secret.Data) == 0 {
+		if secret.Data == nil {
 			return w, fmt.Errorf("%s.data: required", field)
 		}
 		for key, source := range secret.Data {

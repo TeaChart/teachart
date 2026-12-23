@@ -10,7 +10,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const kubeKey = "x-kubernetes"
+const (
+	kubeKey     = "x-kubernetes"
+	lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
+)
 
 type pair struct {
 	key   string
@@ -130,6 +133,19 @@ func (t *tree) hideFrom(n *yaml.Node, offset int, guess bool) {
 	}
 }
 
+// hideWhole masks n like hide with guess set, but also the ${VAR} placeholders, which are literal text
+// in a Secret.
+func (t *tree) hideWhole(n *yaml.Node) {
+	eachScalar(n, map[*yaml.Node]bool{}, func(n *yaml.Node) {
+		if n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "" {
+			return
+		}
+		s := t.scalars[n]
+		s.guess = s.guess || !s.whole
+		s.whole = true
+	})
+}
+
 func (t *tree) walk(n *yaml.Node) {
 	n = resolve(n)
 	if n == nil || t.walked[n] {
@@ -143,8 +159,9 @@ func (t *tree) walk(n *yaml.Node) {
 		t.hide(value, false)
 	}
 	if kind := lookup(n, "kind"); kind != nil && kind.Value == "Secret" {
-		t.hide(lookup(n, "data"), true)
-		t.hide(lookup(n, "stringData"), true)
+		t.hideWhole(lookup(n, "data"))
+		t.hideWhole(lookup(n, "stringData"))
+		t.hideWhole(lookup(lookup(lookup(n, "metadata"), "annotations"), lastApplied))
 	}
 	list := items(n)
 	for i, item := range list {
