@@ -76,7 +76,7 @@ Put the resulting executable on your `PATH` and run `teachart version --short` t
 
 #### Add and update Git repositories
 
-TeaChart manages Git repositories with `go-git`. Choose a valid directory name for `REPO_NAME`. Use `--force` (`-f`) to overwrite an existing repository.
+TeaChart manages Git repositories with `go-git`. Choose a valid directory name for `REPO_NAME`. Use `--force` (`-f`) to overwrite a repository in the [new location](#where-repositories-are-stored).
 
 ``` bash
 teachart repo add REPO_NAME https://github.com/xxx/xxx
@@ -109,9 +109,10 @@ Repositories and the cache for [Git dependencies](#teachart-dependencies) are st
 
 On Linux, relative paths in these XDG variables are ignored. A repository added with `sudo` belongs to root, and ordinary users do not see it.
 
-Older versions stored repositories in `repos` next to the executable. Those repositories keep working there and are not moved. If one has the same name as a repository you add or remove, these rules apply.
+Older versions stored repositories in `repos` next to the executable. Those repositories keep working there and are not moved. These rules apply when a name is used in both locations.
 
-- `repo add` fails without `--force`. With `--force`, it adds the repository to the new location and keeps the old one. TeaChart then uses the new one.
+- `repo add` fails without `--force` if the old location has a repository with that name. With `--force`, it adds the repository to the new location and keeps the old one. TeaChart then uses the new one.
+- `repo list` and `repo update` list and update only the new one, and print a warning with the path of the unused old one.
 - `repo remove` removes the repository in use. After the new one is removed, the old one becomes active again.
 
 If you cannot write to the old location, run `teachart repo add NAME URL --force` to add the repository to your own directory.
