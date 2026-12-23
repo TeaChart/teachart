@@ -127,9 +127,9 @@ If you cannot write to the old location, run `teachart repo add NAME URL --force
 
 #### Inspect and install a chart
 
-Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs`, `upgrade`, `history` and `rollback`.
+Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs`, `diff`, `upgrade`, `history` and `rollback`.
 `show chart` prints `Chart.yaml` and `show values` prints the default `values.yaml`. Edit a copy and pass it to `install` with `--values` (`-f`), or override individual values with `--set`.
-For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show`, `template`, `lint`, `convert`, `install` and `upgrade`. Supply authentication flags again when needed.
+For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show`, `template`, `lint`, `convert`, `install`, `diff` and `upgrade`. Supply authentication flags again when needed.
 
 ``` bash
 teachart show chart REPO_NAME --version v1.2.3
@@ -184,7 +184,7 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade and rollback.
+`upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade and rollback. Add `--dry-run` to [preview the changes](#preview-an-upgrade) without upgrading.
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -198,6 +198,43 @@ teachart uninstall
 ```
 
 You can use `-h` flag to check more optional flags which are not mentioned here.
+
+#### Preview an upgrade
+
+`teachart diff` and `teachart upgrade --dry-run` show how an upgrade would change the generated files. Both give the same result:
+
+``` bash
+teachart diff --version 1.1.0 --set logLevel=debug
+teachart upgrade --version 1.1.0 --set logLevel=debug --dry-run
+```
+
+``` text
+Comparing revision 3 (demo 1.0.0) with demo 1.1.0
+
+--- compose.yaml (revision 3)
++++ compose.yaml (upgrade)
+@@ -4,5 +4,5 @@
+     environment:
+-      DB_PASSWORD: '*** (old)'
+-      LOG_LEVEL: info
++      DB_PASSWORD: '*** (new)'
++      LOG_LEVEL: debug
+
+files/secret-web/token.txt: changed (content hidden)
+```
+
+The preview compares all generated files of the installed revision, as saved in the history, with a new render. It does not write to the project directory or need Docker. The exit code is `0` whether or not there are differences.
+
+`diff` accepts the `upgrade` flags that affect rendering, but no service names or container flags. With `upgrade --dry-run`, these are checked but do not affect the preview: `upgrade SERVICE... --dry-run` still shows all files.
+
+Secrets are masked by default. Use `--show-secrets` to show them (on `upgrade`, only together with `--dry-run`). Masking relies on names and origins and **cannot find every secret**, so check the output before sharing it.
+
+Also note:
+
+- For projects installed by a TeaChart version without the history feature, there is nothing to compare with until the next successful upgrade. Until then, use `teachart template` to see the new output.
+- `helm upgrade --dry-run` prints the full rendered output, while TeaChart prints the differences. Use `teachart template` for the full output.
+- Fetching a chart may use the network and update the chart cache or repository checkout outside the project directory.
+- The real upgrade can differ from the preview if templates use random values or the current time, or if the chart source changes in between.
 
 #### History and rollback
 
@@ -275,7 +312,8 @@ Run `teachart <command> -h` for all flags.
 | `teachart status` | Show the current project's chart, version and service states |
 | `teachart list` (`ls`) | List projects deployed by teachart on this machine |
 | `teachart logs [SERVICE...]` | Show Compose logs for all or selected services |
-| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values |
+| `teachart diff` | Preview how an upgrade would change the generated files |
+| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values (`--dry-run` only previews the changes) |
 | `teachart history` | List the revisions of the current project |
 | `teachart rollback [REVISION]` | Return to an earlier successful revision |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | Remove the project or selected services |
