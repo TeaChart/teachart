@@ -90,7 +90,7 @@ func (opts *installOptions) applyRelease(flags *pflag.FlagSet, services []string
 		opts.Dir = r.Chart.Ref
 	}
 	opts.URL = repoURL
-	opts.helm.expectedSource = r.Chart.Source
+	opts.helm.recordedSource = r.Chart.Source
 	opts.helm.chartType = r.Chart.ChartType
 	switch {
 	case flags.Changed("commit"):
