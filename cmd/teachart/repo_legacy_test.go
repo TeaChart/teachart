@@ -21,7 +21,9 @@ func (f *repoFixture) addLegacy(name string) string {
 	f.t.Helper()
 	_, err := repo.NewManager(f.legacy, "").Add(f.t.Context(), name, f.url, repo.AddOptions{})
 	require.NoError(f.t, err)
-	return filepath.Join(f.legacy, name)
+	path := filepath.Join(f.legacy, name)
+	require.DirExists(f.t, path)
+	return path
 }
 
 func (f *repoFixture) runSplit(args ...string) (stdout, stderr string, err error) {
@@ -40,27 +42,6 @@ func readChart(t *testing.T, dir string) string {
 	data, err := os.ReadFile(filepath.Join(dir, "Chart.yaml"))
 	require.NoError(t, err)
 	return string(data)
-}
-
-func snapshotRepos(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files := make(map[string]string)
-	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		var data []byte
-		if info.Mode().IsRegular() {
-			data, err = os.ReadFile(path)
-		}
-		files[path] = info.Mode().String() + "\n" + string(data)
-		return err
-	}))
-	return files
 }
 
 func requirePermissions(t *testing.T) {
@@ -142,13 +123,13 @@ func TestLegacyRepoAddConflict(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	f.commit("name: legacy")
 	path := f.addLegacy("demo")
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 	for _, url := range []string{f.url, f.url + "/missing"} {
 		_, err := f.run("add", "demo", url)
 		require.EqualError(t, err, "repo `demo` already exists in the legacy location "+path+
 			". use --force/-f to add it to the new location and keep the legacy repo")
 	}
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 	require.NoDirExists(t, f.root)
 }
 
@@ -156,7 +137,7 @@ func TestLegacyRepoForceAdd(t *testing.T) {
 	f := newRepoFixture(t, "main")
 	f.commit("name: legacy")
 	path := f.addLegacy("demo")
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 	f.commit("name: new")
 	out, errOut, err := f.runSplit("add", "demo", f.url, "--force")
 	require.NoError(t, err)
@@ -169,7 +150,7 @@ func TestLegacyRepoForceAdd(t *testing.T) {
 	f.success("update", "demo")
 	require.NoError(t, f.checkout("demo", "", ""))
 	require.Equal(t, "name: newer", f.chart("demo"))
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 	_, err = f.run("add", "demo", f.url)
 	require.EqualError(t, err, "repo `demo` already exists. use --force/-f to overwrite the repo.")
 }
@@ -180,7 +161,7 @@ func TestLegacyRepoSameName(t *testing.T) {
 	path := f.addLegacy("demo")
 	f.success("add", "demo", f.url, "--force")
 	f.success("add", "other", f.url)
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 	id := f.commit("name: updated")
 	warning := "WARNING: legacy repo " + path + " is not used, a repo with the same name exists in the new location\n"
 
@@ -199,7 +180,7 @@ func TestLegacyRepoSameName(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, errOut)
 	require.Equal(t, id, f.git("-C", filepath.Join(f.root, "demo"), "rev-parse", "refs/remotes/origin/main"))
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 }
 
 func TestLegacyRepoRemove(t *testing.T) {
@@ -211,14 +192,14 @@ func TestLegacyRepoRemove(t *testing.T) {
 	for _, name := range siblings {
 		require.NoError(t, os.MkdirAll(filepath.Join(f.legacy, name, "repo"), 0755))
 	}
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 
 	out, errOut, err := f.runSplit("remove", "demo")
 	require.NoError(t, err)
 	require.Equal(t, "repo demo removed\n", out)
 	require.Equal(t, "legacy repo "+path+" is active again\n", errOut)
 	require.NoDirExists(t, filepath.Join(f.root, "demo"))
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 
 	out, errOut, err = f.runSplit("remove", "demo")
 	require.NoError(t, err)
@@ -326,7 +307,7 @@ func TestLegacyRepoNotWritable(t *testing.T) {
 	f.success("add", "z", f.url)
 	makeReadOnly(t, path)
 	makeReadOnly(t, filepath.Join(partial, ".git", "refs"))
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 	id := f.commit("name: after")
 
 	out, errOut, err := f.runSplit("update")
@@ -341,7 +322,7 @@ func TestLegacyRepoNotWritable(t *testing.T) {
 		require.ErrorContains(t, err, hint)
 		require.ErrorIs(t, err, os.ErrPermission)
 	}
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 
 	f.success("add", "a", f.url, "--force")
 	require.NoError(t, f.checkout("a", "", ""))
@@ -380,7 +361,7 @@ func TestLegacyRepoInterruptedReplacement(t *testing.T) {
 	}
 	t.Run("read", func(t *testing.T) {
 		f, path, _ := setup(t)
-		legacy, current := snapshotRepos(t, f.legacy), snapshotRepos(t, f.root)
+		legacy, current := snapshot(t, f.legacy), snapshot(t, f.root)
 		out, errOut, err := f.runSplit("list")
 		require.NoError(t, err)
 		require.Equal(t, noRepositories+"\n", out)
@@ -391,36 +372,36 @@ func TestLegacyRepoInterruptedReplacement(t *testing.T) {
 			require.Contains(t, errOut, "can be restored with `repo add demo URL`")
 		}
 		require.ErrorContains(t, f.checkout("demo", "", ""), "use `repo add`")
-		require.Equal(t, legacy, snapshotRepos(t, f.legacy))
-		require.Equal(t, current, snapshotRepos(t, f.root))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+		require.Equal(t, current, snapshot(t, f.root))
 	})
 	t.Run("add", func(t *testing.T) {
 		f, _, backup := setup(t)
-		legacy := snapshotRepos(t, f.legacy)
+		legacy := snapshot(t, f.legacy)
 		_, err := f.run("add", "demo", f.url)
 		require.EqualError(t, err, "repo `demo` already exists. use --force/-f to overwrite the repo.")
 		require.Equal(t, "name: new", f.chart("demo"))
 		require.NoDirExists(t, backup)
 		require.NoError(t, f.checkout("demo", "", ""))
-		require.Equal(t, legacy, snapshotRepos(t, f.legacy))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
 	})
 	t.Run("failed force add", func(t *testing.T) {
 		f, _, _ := setup(t)
-		legacy := snapshotRepos(t, f.legacy)
+		legacy := snapshot(t, f.legacy)
 		_, err := f.run("add", "demo", f.url+"/missing", "--force")
 		require.Error(t, err)
 		require.Equal(t, "name: new", f.chart("demo"))
-		require.Equal(t, legacy, snapshotRepos(t, f.legacy))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
 	})
 	t.Run("remove", func(t *testing.T) {
 		f, path, backup := setup(t)
-		legacy := snapshotRepos(t, f.legacy)
+		legacy := snapshot(t, f.legacy)
 		out, errOut, err := f.runSplit("remove", "demo")
 		require.NoError(t, err)
 		require.Equal(t, "repo demo removed\n", out)
 		require.Equal(t, "legacy repo "+path+" is active again\n", errOut)
 		require.NoDirExists(t, backup)
-		require.Equal(t, legacy, snapshotRepos(t, f.legacy))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
 		require.NoError(t, f.checkout("demo", "", ""))
 		f.success("remove", "demo")
 		require.NoDirExists(t, path)
@@ -429,13 +410,13 @@ func TestLegacyRepoInterruptedReplacement(t *testing.T) {
 		f, _, backup := setup(t)
 		require.NoError(t, os.MkdirAll(filepath.Join(f.root, ".old-.tmp-demo-0", "repo"), 0700))
 		require.NoError(t, os.WriteFile(filepath.Join(backup, ".teachart-owner"), []byte(strconv.Itoa(os.Getpid())), 0600))
-		legacy, current := snapshotRepos(t, f.legacy), snapshotRepos(t, f.root)
+		legacy, current := snapshot(t, f.legacy), snapshot(t, f.root)
 		for _, args := range [][]string{{"add", "demo", f.url}, {"remove", "demo"}} {
 			_, err := f.run(args...)
 			require.ErrorContains(t, err, "is being replaced")
 		}
-		require.Equal(t, legacy, snapshotRepos(t, f.legacy))
-		require.Equal(t, current, snapshotRepos(t, f.root))
+		require.Equal(t, legacy, snapshot(t, f.legacy))
+		require.Equal(t, current, snapshot(t, f.root))
 	})
 }
 
@@ -476,7 +457,8 @@ func TestLegacyRepoFailedForceAdd(t *testing.T) {
 	f.addLegacy("both")
 	f.addLegacy("old")
 	f.success("add", "both", f.url, "--force")
-	legacy, current := snapshotRepos(t, f.legacy), snapshotRepos(t, f.root)
+	require.DirExists(t, filepath.Join(f.root, "both"))
+	legacy, current := snapshot(t, f.legacy), snapshot(t, f.root)
 	f.git("rm", "Chart.yaml")
 	f.commit("")
 	for _, name := range []string{"both", "old"} {
@@ -485,8 +467,8 @@ func TestLegacyRepoFailedForceAdd(t *testing.T) {
 		_, err = f.run("add", name, f.url, "--force")
 		require.ErrorIs(t, err, repo.ErrNotChart)
 	}
-	require.Equal(t, legacy, snapshotRepos(t, f.legacy))
-	require.Equal(t, current, snapshotRepos(t, f.root))
+	require.Equal(t, legacy, snapshot(t, f.legacy))
+	require.Equal(t, current, snapshot(t, f.root))
 }
 
 func TestLegacyRepoKeepsBackups(t *testing.T) {
@@ -496,13 +478,13 @@ func TestLegacyRepoKeepsBackups(t *testing.T) {
 	backup := filepath.Join(f.legacy, ".old-.tmp-demo-123")
 	require.NoError(t, os.Mkdir(backup, 0755))
 	require.NoError(t, os.Rename(path, filepath.Join(backup, "repo")))
-	before := snapshotRepos(t, f.legacy)
+	before := snapshot(t, f.legacy)
 	f.success("add", "demo", f.url)
 	f.success("add", "demo", f.url, "--force")
 	f.success("list")
 	f.success("update")
 	f.success("remove", "demo")
-	require.Equal(t, before, snapshotRepos(t, f.legacy))
+	require.Equal(t, before, snapshot(t, f.legacy))
 }
 
 func TestRepoDirectoryCreation(t *testing.T) {
@@ -619,10 +601,10 @@ func TestLegacyRepoRevisions(t *testing.T) {
 
 	third := commit("third")
 	f.success("add", "demo", f.url, "--force")
-	legacy := snapshotRepos(t, f.legacy)
+	legacy := snapshot(t, f.legacy)
 	p.mustRun(newUpgradeCmd)
 	require.Equal(t, third, p.record().Chart.ResolvedCommit)
-	require.Equal(t, legacy, snapshotRepos(t, f.legacy))
+	require.Equal(t, legacy, snapshot(t, f.legacy))
 
 	f.success("remove", "demo")
 	f.success("remove", "demo")
