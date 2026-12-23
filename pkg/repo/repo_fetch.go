@@ -19,8 +19,47 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 )
 
-func (c *Client) remoteMain() plumbing.ReferenceName {
-	return plumbing.NewRemoteReferenceName(c.remoteName, "main")
+const (
+	mainBranch = "main"
+
+	allTags config.RefSpec = "+refs/tags/*:refs/tags/*"
+)
+
+func (c *Client) remoteRef(branch string) plumbing.ReferenceName {
+	return plumbing.NewRemoteReferenceName(c.remoteName, branch)
+}
+
+func (c *Client) recordedBranch() (plumbing.ReferenceName, error) {
+	ref, err := c.gitRepo.Storer.Reference(plumbing.NewRemoteHEADReferenceName(c.remoteName))
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return c.remoteRef(mainBranch), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(ref.Target().String(), c.remoteRef("").String()) {
+		return c.remoteRef(mainBranch), nil
+	}
+	return ref.Target(), nil
+}
+
+func advertisedBranch(refs []*plumbing.Reference) string {
+	var head plumbing.ReferenceName
+	branches := make(map[plumbing.ReferenceName]bool)
+	for _, ref := range refs {
+		if ref.Name() == plumbing.HEAD {
+			head = ref.Target()
+		} else if ref.Name().IsBranch() {
+			branches[ref.Name()] = true
+		}
+	}
+	if branches[head] {
+		return head.Short()
+	}
+	if branches[plumbing.NewBranchReferenceName(mainBranch)] {
+		return mainBranch
+	}
+	return ""
 }
 
 func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
@@ -34,19 +73,128 @@ func (c *Client) Sync(ctx context.Context, auth transport.AuthMethod) error {
 	if err := c.validateTags(refs); err != nil {
 		return err
 	}
-	main := config.RefSpec("+refs/heads/main:" + c.remoteMain().String())
-	const tags config.RefSpec = "+refs/tags/*:refs/tags/*"
-	err = c.fetch(ctx, auth, false, main, tags)
-	if errors.Is(err, git.NoMatchingRefSpecError{}) {
-		err = c.fetch(ctx, auth, false, tags)
-		if err == nil {
-			_, err = c.GetLatestTag()
-		}
+	if branch := advertisedBranch(refs); branch != "" {
+		return c.fetchDefaultBranch(ctx, auth, branch, allTags)
 	}
-	if errors.Is(err, transport.ErrEmptyRemoteRepository) || errors.Is(err, git.ErrTagNotFound) {
+	if err := c.fetch(ctx, auth, false, allTags); err != nil {
+		return err
+	}
+	_, err = c.GetLatestTag()
+	if errors.Is(err, git.ErrTagNotFound) {
 		return ErrNoVersion
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return c.gitRepo.Storer.RemoveReference(plumbing.NewRemoteHEADReferenceName(c.remoteName))
+}
+
+func (c *Client) fetchDefaultBranch(ctx context.Context, auth transport.AuthMethod, branch string, specs ...config.RefSpec) error {
+	// The old default branch can block the new ref's path, but must survive a failed fetch.
+	const fetched plumbing.ReferenceName = "refs/teachart/default-branch"
+	source := plumbing.NewBranchReferenceName(branch)
+	specs = append(specs, config.RefSpec("+"+source.String()+":"+fetched.String()))
+	store := c.gitRepo.Storer
+	defer func() { _ = store.RemoveReference(fetched) }()
+	if err := c.fetch(ctx, auth, false, specs...); err != nil {
+		return err
+	}
+	tip, err := store.Reference(fetched)
+	if err != nil {
+		return err
+	}
+	target := c.remoteRef(branch)
+	undo, err := c.replaceRef(plumbing.NewHashReference(target, tip.Hash()))
+	if err != nil {
+		return err
+	}
+	record := plumbing.NewSymbolicReference(plumbing.NewRemoteHEADReferenceName(c.remoteName), target)
+	if _, err := c.replaceRef(record); err != nil {
+		undo()
+		return err
+	}
+	return nil
+}
+
+// replaceRef also removes refs that cannot coexist with ref, such as release and release/1.0.
+// On error the previous refs are already restored; undo restores them after a success.
+func (c *Client) replaceRef(ref *plumbing.Reference) (undo func(), err error) {
+	store := c.gitRepo.Storer
+	previous, err := store.Reference(ref.Name())
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil, err
+	}
+	blocking, err := c.blockingRefs(ref.Name())
+	if err != nil {
+		return nil, err
+	}
+	undo = func() {
+		if previous != nil {
+			_ = store.SetReference(previous)
+		} else {
+			_ = store.RemoveReference(ref.Name())
+		}
+		for _, old := range blocking {
+			c.removeEmptyRefDirs(old.Name())
+			_ = store.SetReference(old)
+		}
+	}
+	for _, old := range blocking {
+		if err := store.RemoveReference(old.Name()); err != nil {
+			undo()
+			return nil, err
+		}
+	}
+	c.removeEmptyRefDirs(ref.Name())
+	if err := store.SetReference(ref); err != nil {
+		// A failed ref write may already have truncated the previous ref.
+		undo()
+		return nil, err
+	}
+	return undo, nil
+}
+
+func (c *Client) blockingRefs(name plumbing.ReferenceName) ([]*plumbing.Reference, error) {
+	dir := filepath.Join(c.path, ".git", "refs")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	key := func(name plumbing.ReferenceName) string { return name.String() + "/" }
+	if caseInsensitive(dir, entries) {
+		key = func(name plumbing.ReferenceName) string { return strings.ToLower(name.String()) + "/" }
+	}
+	refs, err := c.gitRepo.Storer.IterReferences()
+	if err != nil {
+		return nil, err
+	}
+	wanted := key(name)
+	var blocking []*plumbing.Reference
+	err = refs.ForEach(func(ref *plumbing.Reference) error {
+		existing := key(ref.Name())
+		if existing != wanted && (strings.HasPrefix(existing, wanted) || strings.HasPrefix(wanted, existing)) {
+			blocking = append(blocking, ref)
+		}
+		return nil
+	})
+	return blocking, err
+}
+
+func (c *Client) removeEmptyRefDirs(name plumbing.ReferenceName) {
+	removeEmptyDirs(filepath.Join(c.path, ".git", filepath.FromSlash(name.String())))
+}
+
+func removeEmptyDirs(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			removeEmptyDirs(filepath.Join(dir, entry.Name()))
+		}
+	}
+	_ = os.Remove(dir)
 }
 
 func (c *Client) validateTags(refs []*plumbing.Reference) error {
@@ -103,8 +251,11 @@ func (c *Client) advertisedRefs(ctx context.Context, auth transport.AuthMethod) 
 	return remote.ListContext(ctx, &git.ListOptions{Auth: auth})
 }
 
-func (c *Client) remoteLatestTag(ctx context.Context, auth transport.AuthMethod) (plumbing.ReferenceName, error) {
+func (c *Client) remoteDefaultVersion(ctx context.Context, auth transport.AuthMethod) (plumbing.ReferenceName, error) {
 	refs, err := c.advertisedRefs(ctx, auth)
+	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		return "", ErrNoVersion
+	}
 	if err != nil {
 		return "", err
 	}
@@ -117,15 +268,21 @@ func (c *Client) remoteLatestTag(ctx context.Context, auth transport.AuthMethod)
 			tags = append(tags, ref)
 		}
 	}
-	if len(tags) == 0 {
-		return "", git.ErrTagNotFound
+	if len(tags) > 0 {
+		if err := c.fetch(ctx, auth, false, allTags); err != nil {
+			return "", err
+		}
+		// Cached tags can outlive their remote refs.
+		name, err := c.latestFrom(storer.NewReferenceSliceIter(tags), plumbing.ZeroHash)
+		if !errors.Is(err, git.ErrTagNotFound) {
+			return plumbing.NewTagReferenceName(name), err
+		}
 	}
-	if err := c.fetch(ctx, auth, false, "+refs/tags/*:refs/tags/*"); err != nil {
-		return "", err
+	branch := advertisedBranch(refs)
+	if branch == "" {
+		return "", ErrNoVersion
 	}
-	// Cached tags can outlive their remote refs.
-	name, err := c.latestFrom(storer.NewReferenceSliceIter(tags), plumbing.ZeroHash)
-	return plumbing.NewTagReferenceName(name), err
+	return c.remoteRef(branch), c.fetchDefaultBranch(ctx, auth, branch)
 }
 
 func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, debug bool, ref plumbing.ReferenceName) error {
