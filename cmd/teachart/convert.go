@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/release"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
@@ -91,7 +92,7 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	if err := result.Write(target); err != nil {
 		return errors.Wrap(err, "Write compose project error")
 	}
-	if err := result.Prune(target); err != nil {
+	if err := result.Prune(target, release.FileName, release.HistoryDirName); err != nil {
 		return errors.Wrap(err, "Remove stale files error")
 	}
 

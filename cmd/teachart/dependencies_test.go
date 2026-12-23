@@ -121,12 +121,11 @@ func TestPrepareTeaChartDependencies(t *testing.T) {
 	opts.helm.chartType = "auto"
 	chart, err := resolveChart(t.Context(), g, opts.ChartOptions, opts.helm, nil, "", "")
 	require.NoError(t, err)
-	project := g.GetProjectOptions()
-	notes, err := prepareTeaChart(chart, opts, project)
+	project, err := prepareTeaChart(chart, opts)
 	require.NoError(t, err)
-	require.Equal(t, "Root notes", strings.TrimSpace(notes))
-	require.Len(t, project.ConfigPaths, 3)
-	require.Contains(t, project.ConfigPaths, filepath.Join(g.GetTempDir(), "charts/primary/services/sub.yaml"))
+	require.Equal(t, "Root notes", strings.TrimSpace(project.notes))
+	require.Len(t, project.composeFiles, 3)
+	require.Contains(t, project.composeFiles, "charts/primary/services/sub.yaml")
 	location, err := releaseChart(chart, opts)
 	require.NoError(t, err)
 	record := roundTripInstallRelease(t, opts, location, chart)
@@ -136,11 +135,8 @@ func TestPrepareTeaChartDependencies(t *testing.T) {
 	require.NoError(t, err)
 	updated.values, err = upgrade.userValues(updated.chartType, record)
 	require.NoError(t, err)
-	notes, err = prepareTeaChart(updated, upgrade, project)
+	project, err = prepareTeaChart(updated, upgrade)
 	require.NoError(t, err)
-	require.Equal(t, "Root notes", strings.TrimSpace(notes))
-	require.ElementsMatch(t, []string{
-		filepath.Join(g.GetTempDir(), "compose.yaml"),
-		filepath.Join(g.GetTempDir(), "charts/secondary/services/sub.yaml"),
-	}, project.ConfigPaths)
+	require.Equal(t, "Root notes", strings.TrimSpace(project.notes))
+	require.ElementsMatch(t, []string{"compose.yaml", "charts/secondary/services/sub.yaml"}, project.composeFiles)
 }

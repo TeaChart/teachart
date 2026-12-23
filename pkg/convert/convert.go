@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	composeFileName = "compose.yaml"
+	ComposeFileName = "compose.yaml"
 	filesDirName    = "files"
 )
 
@@ -165,13 +165,22 @@ func escapeDollars(node *yaml.Node) {
 	}
 }
 
+// OutputFiles returns everything Write creates, including compose.yaml.
+func (r *Result) OutputFiles() ([]File, error) {
+	content, err := r.MarshalYAML()
+	if err != nil {
+		return nil, err
+	}
+	return r.outputFiles(content), nil
+}
+
 // Write updates dir in place. What only an earlier result mounts stays until Prune.
 func (r *Result) Write(dir string) error {
-	content, err := r.MarshalYAML()
+	files, err := r.OutputFiles()
 	if err != nil {
 		return err
 	}
-	return WriteFiles(dir, r.outputFiles(content))
+	return WriteFiles(dir, files)
 }
 
 // Prune removes everything from dir except this result and the top-level names in keep. Containers
@@ -181,7 +190,7 @@ func (r *Result) Prune(dir string, keep ...string) error {
 }
 
 func (r *Result) outputFiles(compose []byte) []File {
-	return append([]File{{Path: composeFileName, Content: compose, Mode: 0o644}}, r.Files...)
+	return append([]File{{Path: ComposeFileName, Content: compose, Mode: 0o644}}, r.Files...)
 }
 
 func validate(content []byte) error {
@@ -191,7 +200,7 @@ func validate(content []byte) error {
 	}
 	details := types.ConfigDetails{
 		WorkingDir:  workingDir,
-		ConfigFiles: []types.ConfigFile{{Filename: composeFileName, Content: content}},
+		ConfigFiles: []types.ConfigFile{{Filename: ComposeFileName, Content: content}},
 		Environment: types.Mapping{},
 	}
 	if _, err := loader.LoadWithContext(context.Background(), details); err != nil {

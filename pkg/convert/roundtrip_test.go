@@ -17,7 +17,7 @@ func reloadCompose(t *testing.T, r *Result) *types.Project {
 	data, err := r.MarshalYAML()
 	require.NoError(t, err)
 	project, err := loader.LoadWithContext(t.Context(), types.ConfigDetails{
-		WorkingDir: t.TempDir(), ConfigFiles: []types.ConfigFile{{Filename: composeFileName, Content: data}},
+		WorkingDir: t.TempDir(), ConfigFiles: []types.ConfigFile{{Filename: ComposeFileName, Content: data}},
 		Environment: types.Mapping{},
 	})
 	require.NoError(t, err)

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -84,24 +83,51 @@ func Read(tempDir string) (*Release, error) {
 		return nil, err
 	}
 	var r Release
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(&r); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", path, err)
+	if err := decodeVersioned(path, data, SchemaVersion, &r); err != nil {
+		return nil, err
 	}
-	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-		return nil, fmt.Errorf("decode %s: unexpected trailing data", path)
-	}
-	if r.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf("unsupported schemaVersion %d in %s", r.SchemaVersion, path)
-	}
-	if err := r.validate(); err != nil {
-		return nil, fmt.Errorf("invalid release in %s: %w", path, err)
-	}
-	if _, err := normalizeNumbers(r.Values); err != nil {
-		return nil, fmt.Errorf("decode values in %s: %w", path, err)
+	if err := r.checkDecoded(path); err != nil {
+		return nil, err
 	}
 	return &r, nil
+}
+
+// decodeVersioned checks the schemaVersion before the other fields, whose types may differ in another
+// version.
+func decodeVersioned(path string, data []byte, version int, v any) error {
+	var header struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return fmt.Errorf("decode %s: %w", path, err)
+	}
+	if header.SchemaVersion != version {
+		return fmt.Errorf("unsupported schemaVersion %d in %s", header.SchemaVersion, path)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(v); err != nil {
+		return fmt.Errorf("decode %s: %w", path, err)
+	}
+	return nil
+}
+
+func (r *Release) checkDecoded(path string) error {
+	if r.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("unsupported release schemaVersion %d in %s", r.SchemaVersion, path)
+	}
+	if err := r.validate(); err != nil {
+		return fmt.Errorf("invalid release in %s: %w", path, err)
+	}
+	if _, err := normalizeNumbers(r.Values); err != nil {
+		// The number itself may be a secret.
+		var numErr *strconv.NumError
+		if errors.As(err, &numErr) {
+			err = numErr.Err
+		}
+		return fmt.Errorf("decode values in %s: %w", path, err)
+	}
+	return nil
 }
 
 func (r *Release) validate() error {
@@ -209,39 +235,49 @@ func encodeValues(values map[string]any) map[string]any {
 	return encoded
 }
 
+func (r *Release) encoded() Release {
+	record := *r
+	record.SchemaVersion = SchemaVersion
+	record.Values = encodeValues(r.Values)
+	return record
+}
+
 func Write(tempDir string, r *Release) error {
 	if r == nil {
 		return errors.New("cannot write a nil release")
 	}
-	record := *r
-	record.SchemaVersion = SchemaVersion
-	record.Values = encodeValues(r.Values)
 	if err := os.MkdirAll(tempDir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(tempDir, FileName+".*")
+	return writeJSON(Path(tempDir), r.encoded())
+}
+
+func writeJSON(path string, v any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
-	if err := json.NewEncoder(f).Encode(&record); err != nil {
+	if err := json.NewEncoder(f).Encode(v); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", Path(tempDir), err)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), Path(tempDir))
+	return os.Rename(f.Name(), path)
 }
 
+// Remove deletes the release record and the history, whose values and files may contain secrets.
 func Remove(tempDir string) error {
 	err := os.Remove(Path(tempDir))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		err = nil
 	}
-	return err
+	return errors.Join(err, os.RemoveAll(HistoryPath(tempDir)))
 }
 
+// CleanDir removes everything from dir except the release record and the history.
 func CleanDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -258,7 +294,7 @@ func CleanDir(dir string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() != FileName {
+		if entry.Name() != FileName && entry.Name() != HistoryDirName {
 			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
 				return err
 			}

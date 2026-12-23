@@ -96,7 +96,7 @@ teachart repo update
 
 #### 查看和安装 chart
 
-标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs` 和 `upgrade`。
+标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs`、`upgrade`、`history` 和 `rollback`。
 `show chart` 输出 `Chart.yaml`，`show values` 输出默认的 `values.yaml`。可以编辑副本，用 `--values`（`-f`）传给 `install`，也可以用 `--set` 覆盖个别值。
 对于 Git 仓库中的 chart，`show`、`template`、`lint`、`convert`、`install` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
 
@@ -117,7 +117,7 @@ teachart uninstall worker
 
 #### Compose 选项
 
-`install` 和 `upgrade` 的 `--pull` 可选 `always`、`missing`、`never` 或 `policy`（默认值，遵循各服务的 `pull_policy`）。`--quiet-pull` 隐藏拉取进度。重复使用 `--scale` 可分别指定副本数。`--wait` 等待服务进入运行或健康状态，`--wait-timeout` 以秒为单位设置等待时限。
+`install`、`upgrade` 和 `rollback` 的 `--pull` 可选 `always`、`missing`、`never` 或 `policy`（默认值，遵循各服务的 `pull_policy`）。`--quiet-pull` 隐藏拉取进度。重复使用 `--scale` 可分别指定副本数。`--wait` 等待服务进入运行或健康状态，`--wait-timeout` 以秒为单位设置等待时限。
 
 ``` bash
 teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
@@ -130,7 +130,7 @@ teachart install REPO_NAME --no-start --no-recreate
 teachart install REPO_NAME --force-recreate --always-recreate-deps --renew-anon-volumes
 ```
 
-在 `install`、`upgrade` 和 `uninstall` 中，`--timeout`（`-t`）以秒为单位设置容器停止超时，`--remove-orphans` 移除 Compose 文件中未定义的服务的容器。
+在 `install`、`upgrade`、`rollback` 和 `uninstall` 中，`--timeout`（`-t`）以秒为单位设置容器停止超时，`--remove-orphans` 移除 Compose 文件中未定义的服务的容器。
 卸载时，`--rmi local` 删除没有自定义标签的镜像（`all` 删除所有服务镜像）。`--volumes`（`-v`）会删除已声明的命名卷和挂载的匿名卷，**包括其中的数据**。`--clean-temp=false` 保留生成的文件。
 
 ``` bash
@@ -139,11 +139,11 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 
 #### 管理已安装的项目
 
-请保留临时目录（默认为工作目录下的 `.teachart`），其中存放着生成的 Docker Compose YAML 文件。
-`install` 成功后还会将安装记录保存到 `<临时目录>/teachart-release.json`（默认为 `.teachart/teachart-release.json`，权限为 `0600`）。
+请保留临时目录（默认为工作目录下的 `.teachart`），其中存放着生成的 Docker Compose YAML 文件、安装记录和历史版本。
+`install`、`upgrade` 或 `rollback` 每次成功后，都会将安装记录保存到 `<临时目录>/teachart-release.json`（默认为 `.teachart/teachart-release.json`，权限为 `0600`）。
 记录包含 chart、版本或提交以及你传入的 values，不会保存通过认证选项传入的仓库凭据。
 
-`status` 读取安装记录并显示当前 chart 和容器状态。`list`（`ls`）列出本机上的 TeaChart 项目。
+`status` 读取安装记录并显示当前 chart 和容器状态。如果最近一次操作失败或中断，还会显示对应的版本。`list`（`ls`）列出本机上的 TeaChart 项目。
 `logs` 显示全部或指定服务的日志。用 `--follow`（`-f`）持续查看输出，`--tail`（`-n`）限制每个容器的日志行数，`--since` 和 `--until` 指定时间范围。`--timestamps`（`-t`）显示时间戳，`--no-color` 禁用颜色，`--no-log-prefix` 隐藏容器前缀。
 
 ``` bash
@@ -153,20 +153,73 @@ teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
-`upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级时 `--remove-orphans` 默认为 `true`。
+`upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级和回滚时 `--remove-orphans` 默认为 `true`。
 
 ``` bash
 teachart upgrade --version 1.2.3
 teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-orphans=false
 ```
 
-完整卸载时会一并删除安装记录。
+完整卸载时会一并删除安装记录和历史版本，加上 `--clean-temp=false` 也不例外。按服务名卸载时，两者都会保留。
 
 ``` bash
 teachart uninstall
 ```
 
 使用 `-h` 可以查看这里没有列出的其他选项。
+
+#### 历史版本与回滚
+
+`history` 从新到旧列出 `install`、`upgrade` 和 `rollback` 产生的版本，不需要 Docker。
+
+``` bash
+teachart history
+```
+
+``` text
+REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  DESCRIPTION
+4         2026-12-23T10:30:00Z  deployed    demo   1.0.0          1.0          Rollback to 2
+3         2026-12-23T10:20:00Z  failed      demo   1.1.0          1.1          Upgrade
+2         2026-12-23T10:10:00Z  superseded  demo   1.0.0          1.0          Upgrade
+1         2026-12-23T10:00:00Z  superseded  demo   1.0.0          1.0          Install
+```
+
+| 状态 | 含义 |
+| --- | --- |
+| `deployed` | 当前版本 |
+| `superseded` | 曾经成功，已被之后的版本取代 |
+| `failed` | 操作失败 |
+| `pending` | 正在进行，或中途被中断 |
+
+`rollback` 恢复之前某个成功版本的文件并启动其中的服务。回滚不需要下载 chart，结果会保存为一个新版本。
+
+``` bash
+teachart rollback
+teachart rollback 2 --wait
+```
+
+不指定 `REVISION` 时，目标版本取决于最近一次操作：
+
+- 操作成功：回到上一个成功的版本。因此连续执行两次 `rollback` 会切换回来，要回到更早的版本请指定 `REVISION`。
+- 安装或升级失败、中断：回到最后一次成功部署的版本。
+- 回滚失败、中断：重试同一个目标版本。
+
+升级失败后不会自动回滚。安装记录仍为最后一次成功的版本，如果有可以回到的版本，错误信息会提示运行 `teachart rollback`。
+
+`rollback` 支持与 `upgrade` 相同的部署选项，但不支持 values、chart 版本和认证选项。
+
+历史版本保存在临时目录下的 `teachart-history` 中，最多保留 10 个。再次安装时，版本号会继续递增。
+其中包含你传入的 values 和生成的文件，因此**可能含有密码**。目录权限为 `0700`，文件权限为 `0600`。通过认证选项传入的仓库凭据不会保存。
+如果项目是用没有此功能的旧版 TeaChart 安装的，历史从下一次升级开始记录，无法回滚到那次升级之前的版本。
+
+回滚有以下限制：
+
+- 不恢复数据卷中的数据。
+- 不保存镜像。本地没有的镜像会重新拉取，`latest` 这类标签可能已指向更新的镜像。
+- 不保存 `--scale` 的值，需要重新传入。
+- TeaChart 自有格式的 chart 中的 `${VAR}` 使用当前环境变量的值。
+- 不恢复临时目录以外的文件。
+- 移动项目目录后，TeaChart 自有格式的 chart 无法回滚到移动之前的版本。
 
 #### 命令一览
 
@@ -192,6 +245,8 @@ teachart uninstall
 | `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
 | `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志 |
 | `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署 |
+| `teachart history` | 列出当前项目的历史版本 |
+| `teachart rollback [REVISION]` | 回到之前某个成功的版本 |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | 卸载整个项目或指定服务 |
 | `teachart version` | 显示版本信息 |
 | `teachart help [command]` | 查看指定命令的帮助 |
@@ -327,7 +382,7 @@ Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-
 ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/app.conf`。复制输出目录时需保留链接，例如使用 `cp -r` 或 `tar`。
 如果宿主机无法创建符号链接（例如 Windows 未启用开发者模式且没有管理员权限），teachart 会显示警告，并通过 `configs` 或 `secrets` 逐个挂载文件。此时依赖这些链接的程序可能无法工作。
 如果目录内还挂载了其他文件，该目录也会改为逐个文件挂载，并显示警告。
-执行 `install`、`upgrade` 或 `convert --force` 后，运行中的容器会像在 Kubernetes 中一样看到这些目录中已更改的文件；但只在启动时读取配置的程序，以及逐个挂载的文件，仍需重启容器才能生效。
+执行 `install`、`upgrade`、`rollback` 或 `convert --force` 后，运行中的容器会像在 Kubernetes 中一样看到这些目录中已更改的文件；但只在启动时读取配置的程序，以及逐个挂载的文件，仍需重启容器才能生效。
 执行 `convert --force` 后还需运行 `docker compose up -d`，因为挂载更改后目录名可能改变，而旧目录会立即被删除。
 
 与 Kubernetes 一样，失败的初始化容器会一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
@@ -773,7 +828,7 @@ teachart version --format yaml
 | `pkg/engine` | TeaChart 依赖管理、模板渲染和文件输出 |
 | `pkg/helmchart` | 检测 chart 类型，定位、加载和渲染标准 Helm chart |
 | `pkg/options` | 全局选项和 chart 选项 |
-| `pkg/release` | 已部署 chart 的安装记录 |
+| `pkg/release` | 已部署 chart 的安装记录和历史版本 |
 | `pkg/repo` | 用 `go-git` 管理 Git 仓库 |
 | `pkg/values` | 供模板使用的 TeaChart 元数据 |
 | `tests/data` | 测试数据 |

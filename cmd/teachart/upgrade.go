@@ -15,7 +15,10 @@ import (
 )
 
 func NewUpgradeCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
-	opts := newInstallOptions(globalOptions)
+	return newUpgradeCmd(ctx, newInstallOptions(globalOptions))
+}
+
+func newUpgradeCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upgrade [SERVICE...]",
 		Short: "Upgrade an installed chart",

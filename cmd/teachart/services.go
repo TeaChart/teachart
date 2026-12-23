@@ -1,16 +1,18 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 
-	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/release"
 )
 
-func selectedIdentities(names []string, previous *release.Release, current map[string]convert.ServiceIdentity) map[string]release.ServiceIdentity {
+var errNoSuchService = errors.New("no such service")
+
+func selectedIdentities(names []string, previous *release.Release, current map[string]release.ServiceIdentity) map[string]release.ServiceIdentity {
 	if len(names) == 0 {
 		return nil
 	}
@@ -24,39 +26,44 @@ func selectedIdentities(names []string, previous *release.Release, current map[s
 			}
 		}
 		if id, ok := current[name]; ok {
-			selected[name] = release.ServiceIdentity(id)
+			selected[name] = id
 		}
 	}
 	return selected
 }
 
-func sameService(old release.ServiceIdentity, current convert.ServiceIdentity) bool {
+func sameService(old, current release.ServiceIdentity) bool {
 	return old.Workload == current.Workload && old.Container == current.Container && old.Init == current.Init &&
 		(old.Ordinal == nil || current.Ordinal == nil || *old.Ordinal == *current.Ordinal)
 }
 
-func reconcileServices(w io.Writer, previous *release.Release, result *convert.Result) ([]string, error) {
-	recorded := previous.Services
-	names := result.Project.ServiceNames()
+func matchServices(r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
 	var selected []string
-	for _, name := range recorded {
+	for _, name := range r.Services {
 		before := len(selected)
-		if old, known := previous.ServiceIdentities[name]; known {
+		if old, known := r.ServiceIdentities[name]; known {
 			for _, candidate := range names {
-				if id, ok := result.ServiceIdentities[candidate]; ok && sameService(old, id) {
+				if id, ok := identities[candidate]; ok && sameService(old, id) {
 					selected = append(selected, candidate)
 				}
 			}
-		} else if _, exists := result.Project.Services[name]; exists {
+		} else if slices.Contains(names, name) {
 			selected = append(selected, name)
 		}
 		if len(selected) == before {
-			return nil, fmt.Errorf("no such service: %s", name)
+			return nil, fmt.Errorf("%w: %s", errNoSuchService, name)
 		}
 	}
-	selected = uniqueServices(selected)
-	if !slices.Equal(recorded, selected) {
-		_, _ = fmt.Fprintf(w, "NOTICE: remapped recorded service selection from %s to %s\n", strings.Join(recorded, ", "), strings.Join(selected, ", "))
+	return uniqueServices(selected), nil
+}
+
+func reconcileServices(w io.Writer, r *release.Release, names []string, identities map[string]release.ServiceIdentity) ([]string, error) {
+	selected, err := matchServices(r, names, identities)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(r.Services, selected) {
+		_, _ = fmt.Fprintf(w, "NOTICE: remapped recorded service selection from %s to %s\n", strings.Join(r.Services, ", "), strings.Join(selected, ", "))
 	}
 	return selected, nil
 }

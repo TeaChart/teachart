@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,10 +40,11 @@ type installOptions struct {
 	values            values.Options
 	services          []string
 	recordedSelection *release.Release
-	serviceIdentities map[string]convert.ServiceIdentity
+	serviceIdentities map[string]release.ServiceIdentity
 	volumeOwners      map[string]string
-	converted         *convert.Result
 	resetValues       bool
+
+	newClient func(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error)
 }
 
 type createOptions struct {
@@ -107,11 +107,17 @@ func newInstallOptions(globalOptions *options.GlobalOptions) *installOptions {
 		createOptions: &createOptions{},
 		startOptions:  &startOptions{},
 		helm:          &helmOptions{},
+		newClient: func(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error) {
+			return compose.NewClient(services, projectOptions)
+		},
 	}
 }
 
 func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
-	opts := newInstallOptions(globalOptions)
+	return newInstallCmd(ctx, newInstallOptions(globalOptions))
+}
+
+func newInstallCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install REPO_NAME [SERVICE...]",
 		Short: "Install a chart",
@@ -130,12 +136,16 @@ func NewInstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) *c
 }
 
 func addDeploymentFlags(cmd *cobra.Command, opts *installOptions) {
+	addValueFlags(cmd.Flags(), &opts.values)
+	addContainerFlags(cmd, opts)
+}
+
+func addContainerFlags(cmd *cobra.Command, opts *installOptions) {
 	cmd.PreRunE = compose_cmd.AdaptCmd(func(ctx context.Context, cmd *cobra.Command, args []string) error {
 		opts.timeChanged = cmd.Flags().Changed("timeout")
 		return validateFlags(opts)
 	})
 	flags := cmd.Flags()
-	addValueFlags(flags, &opts.values)
 	addCreateFlags(flags, opts.createOptions)
 	addStartFlags(flags, opts.startOptions)
 }
@@ -197,6 +207,26 @@ func renderedConfigPaths(renderEngine engine.RenderEngine, files map[string]stri
 }
 
 func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chartArgs []string, previous *release.Release) error {
+	now := time.Now()
+	tempDir, err := filepath.Abs(opts.GetTempDir())
+	if err != nil {
+		return err
+	}
+	history, err := release.LoadHistory(tempDir)
+	if err != nil {
+		return errors.Wrap(err, "Read release history error")
+	}
+	operation, current := release.OperationUpgrade, previous
+	var revision int
+	if previous == nil {
+		operation = release.OperationInstall
+		// install also replaces a record that cannot be read.
+		current, _ = release.Read(tempDir)
+		revision = history.NextInstallRevision(current)
+	} else {
+		revision = history.NextRevision(previous)
+	}
+
 	chart, err := resolveChart(ctx, opts.GlobalOptions, opts.ChartOptions, opts.helm, chartArgs, cmd.UseLine(), "Repo checkout failed")
 	if err != nil {
 		return err
@@ -209,12 +239,11 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	if err != nil {
 		return hintIfForced(chart, err)
 	}
-	projectOptions := opts.GetProjectOptions()
-	var notes string
+	var project *renderedProject
 	if chart.chartType == helmchart.TypeHelm {
-		notes, err = prepareHelm(cmd, chart, opts, projectOptions)
+		project, err = prepareHelm(cmd, chart, opts)
 	} else {
-		notes, err = prepareTeaChart(chart, opts, projectOptions)
+		project, err = prepareTeaChart(chart, opts)
 	}
 	if err != nil {
 		return err
@@ -222,15 +251,24 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 	location.Name = chart.metadata.Name
 	location.ChartVersion = chart.metadata.Version
 	location.AppVersion = chart.metadata.AppVersion
-	client, err := compose.NewClient(opts.services, projectOptions)
-	if err != nil {
-		return errors.Wrap(err, "Create compose client error")
+
+	if previous != nil {
+		noticeMissingHistory(cmd.ErrOrStderr(), history, previous)
 	}
-	if err := startRelease(ctx, cmd, client, opts, location, chart.values, previous); err != nil {
+	entry := &release.HistoryEntry{
+		Operation:         operation,
+		TempDir:           tempDir,
+		Release:           *opts.newRelease(location, chart.values, previous, revision, now),
+		ComposeFiles:      project.composeFiles,
+		Files:             project.files,
+		ServiceNames:      project.serviceNames,
+		ServiceIdentities: project.serviceIdentities,
+	}
+	if _, err := startRevision(ctx, cmd, opts, history, current, entry); err != nil {
 		return err
 	}
-	if notes != "" {
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), notes)
+	if project.notes != "" {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), project.notes)
 	}
 	return err
 }
@@ -238,44 +276,6 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 type composeClient interface {
 	Up(ctx context.Context, opts compose.UpOptions) error
 	ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error)
-}
-
-func startRelease(ctx context.Context, cmd *cobra.Command, client composeClient, opts *installOptions, location release.Chart, values map[string]any, previous *release.Release) error {
-	if err := composeUp(ctx, client, opts, location); err != nil {
-		return err
-	}
-	record := opts.newRelease(location, values, previous, time.Now())
-	if err := release.Write(opts.GetTempDir(), record); err != nil {
-		return errors.Wrap(err, "Write release record error")
-	}
-	if err := opts.pruneOutput(ctx, client); err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: stale files remain in %s: %s\n", opts.GetTempDir(), err)
-	}
-	return nil
-}
-
-// pruneOutput removes files of earlier releases unless a container that may still mount them was not
-// subject to recreation. The next full install or upgrade removes what is left.
-func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient) error {
-	if opts.converted == nil || opts.noRecreate || opts.noStart || len(opts.services) > 0 {
-		return nil
-	}
-	recreated, err := client.ContainerServices(ctx, false)
-	if err != nil {
-		return err
-	}
-	all, err := client.ContainerServices(ctx, true)
-	if err != nil {
-		return err
-	}
-	orphan := func(service string) bool {
-		_, exists := opts.converted.Project.Services[service]
-		return !exists
-	}
-	if len(all) != len(recreated) || slices.ContainsFunc(all, orphan) {
-		return nil
-	}
-	return opts.converted.Prune(opts.GetTempDir(), release.FileName)
 }
 
 func publicRepoURL(raw string) (string, error) {
@@ -329,11 +329,11 @@ func (opts *installOptions) userValues(kind helmchart.ChartType, previous *relea
 	return current, nil
 }
 
-func (opts *installOptions) newRelease(chart release.Chart, userValues map[string]interface{}, previous *release.Release, now time.Time) *release.Release {
+func (opts *installOptions) newRelease(chart release.Chart, userValues map[string]interface{}, previous *release.Release, revision int, now time.Time) *release.Release {
 	r := &release.Release{
 		SchemaVersion: release.SchemaVersion,
 		Project:       opts.GetProjectName(),
-		Revision:      1,
+		Revision:      revision,
 		InstalledAt:   now,
 		UpdatedAt:     now,
 		Chart:         chart,
@@ -347,7 +347,6 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 		Values:   userValues,
 	}
 	if previous != nil {
-		r.Revision = previous.Revision + 1
 		r.InstalledAt = previous.InstalledAt
 		r.Services = previous.Services
 	}
@@ -358,59 +357,93 @@ func (opts *installOptions) newRelease(chart release.Chart, userValues map[strin
 	return r
 }
 
-func prepareTeaChart(chart *resolvedChart, opts *installOptions, projectOptions *compose_cmd.ProjectOptions) (string, error) {
+type renderedProject struct {
+	files             []release.File
+	composeFiles      []string
+	serviceNames      []string
+	serviceIdentities map[string]release.ServiceIdentity
+	notes             string
+}
+
+func prepareTeaChart(chart *resolvedChart, opts *installOptions) (*renderedProject, error) {
 	tea := opts.GetTeaChart()
 	renderEngine, err := chart.teaChartEngine(tea, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	chart.metadata = tea.Metadata
-	files, err := renderEngine.RenderValues(chart.values, true)
+	rendered, err := renderEngine.RenderValues(chart.values, false)
 	if err != nil {
-		return "", hintIfForced(chart, errors.Wrap(err, "Render chart error"))
+		return nil, hintIfForced(chart, errors.Wrap(err, "Render chart error"))
+	}
+	files, err := renderEngine.Outputs(rendered)
+	if err != nil {
+		return nil, hintIfForced(chart, errors.Wrap(err, "Render chart error"))
 	}
 	if chart.forced {
-		if err := checkTeachartOutput(files); err != nil {
-			return "", err
+		if err := checkTeachartOutput(rendered); err != nil {
+			return nil, err
 		}
 	}
-	projectOptions.ConfigPaths, err = renderedConfigPaths(renderEngine, files)
+	paths, err := renderedConfigPaths(renderEngine, rendered)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	return files[path.Join(tea.Name, "templates", app.DefaultNotesFileName)], nil
+	composeFiles := make([]string, 0, len(paths))
+	for _, name := range paths {
+		rel, err := filepath.Rel(tea.TempDir, name)
+		if err != nil {
+			return nil, err
+		}
+		composeFiles = append(composeFiles, filepath.ToSlash(rel))
+	}
+	return &renderedProject{
+		files:        files,
+		composeFiles: composeFiles,
+		notes:        rendered[path.Join(tea.Name, "templates", app.DefaultNotesFileName)],
+	}, nil
 }
 
-func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions, projectOptions *compose_cmd.ProjectOptions) (string, error) {
+func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions) (*renderedProject, error) {
 	opts.helm.outputDir = opts.GetTempDir()
 	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	printWarnings(cmd.ErrOrStderr(), result)
+	names := result.Project.ServiceNames()
+	identities := make(map[string]release.ServiceIdentity, len(result.ServiceIdentities))
+	for name, id := range result.ServiceIdentities {
+		identities[name] = release.ServiceIdentity(id)
+	}
 	if opts.recordedSelection != nil {
-		opts.services, err = reconcileServices(cmd.ErrOrStderr(), opts.recordedSelection, result)
+		opts.services, err = reconcileServices(cmd.ErrOrStderr(), opts.recordedSelection, names, identities)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	opts.volumeOwners = result.VolumeOwners
-	opts.serviceIdentities = result.ServiceIdentities
-	opts.converted = result
+	opts.serviceIdentities = identities
 
-	tempDir := opts.GetTempDir()
-	if err := result.Write(tempDir); err != nil {
-		return "", errors.Wrap(err, "Write compose project error")
+	output, err := result.OutputFiles()
+	if err != nil {
+		return nil, err
 	}
-
-	// compose resolves the relative ./files/... paths against the project directory
-	projectOptions.ProjectDir = tempDir
-	projectOptions.ConfigPaths = []string{filepath.Join(tempDir, "compose.yaml")}
-	return rendered.Notes, nil
+	files := make([]release.File, 0, len(output))
+	for _, file := range output {
+		files = append(files, release.File(file))
+	}
+	return &renderedProject{
+		files:             files,
+		composeFiles:      []string{convert.ComposeFileName},
+		serviceNames:      names,
+		serviceIdentities: identities,
+		notes:             rendered.Notes,
+	}, nil
 }
 
-func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart) error {
+// composeUp returns the deployed services, which include the dependencies of selected ones.
+func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart) ([]string, error) {
 	create := api.CreateOptions{
 		RemoveOrphans:        opts.removeOrphans,
 		IgnoreOrphans:        opts.ignoreOrphans,
@@ -424,16 +457,18 @@ func composeUp(ctx context.Context, client composeClient, opts *installOptions, 
 		Wait:        opts.wait,
 		WaitTimeout: opts.GetWaitTimeOut(),
 	}
+	var services []string
 	if err := client.Up(ctx, compose.UpOptions{
 		Create:  create,
 		Start:   start,
 		NoStart: opts.noStart,
 		AdjustProject: func(project *types.Project) error {
+			services = project.ServiceNames()
 			compose.AddTeachartLabels(project, chart.Name, chart.ChartVersion)
 			return opts.adjustProject(project)
 		},
 	}); err != nil {
-		return errors.Wrap(err, "Execute docker compose up error")
+		return nil, errors.Wrap(err, "Execute docker compose up error")
 	}
-	return nil
+	return services, nil
 }
