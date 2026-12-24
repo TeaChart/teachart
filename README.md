@@ -154,6 +154,15 @@ For `install`, `upgrade` and `rollback`, `--pull` accepts `always`, `missing`, `
 teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
 ```
 
+When `--scale` names a main service converted from a Helm chart, the other containers of its pod follow:
+
+- Native sidecars get the same count. A regular init container at 0 is raised to 1 and runs once before the main service starts, even with several replicas. With the main service at 0, all of them are 0.
+- A value given explicitly for an init container or sidecar wins, including 0.
+- In a pod with several regular containers, name each one, as they do not follow each other. Sidecars take the highest count among them, and init containers run if any is above 0.
+- CronJobs and TeaChart charts have no following: only the named services change.
+
+`--scale` values are not saved. Pass them again on the next deployment.
+
 Use `--no-start` to create containers without starting them. `--no-recreate` keeps existing containers and conflicts with both `--force-recreate` (replace unchanged containers too) and `--always-recreate-deps` (replace dependencies). `--renew-anon-volumes` (`-V`) creates fresh anonymous volumes.
 
 ``` bash
@@ -486,8 +495,15 @@ Installing only selected services also starts the services that their init conta
 Except in CronJobs, a native sidecar (an init container with `restartPolicy: Always`) keeps running next to the main container. It uses `restart: always` whatever the pod's `restartPolicy` is,
 so Docker restarts it whenever it exits, without restarting the main container. The order of the init containers is kept: a sidecar waits for the regular init containers before it to succeed,
 and later init containers and the main container wait only until it has started, or until it is healthy if its `startupProbe` is converted, see "Health checks".
-It has as many replicas as the main container, including zero.
+It has as many replicas as the main container.
 Compose cannot stop a sidecar when the main container of a Job finishes. The sidecar keeps running until you stop it. teachart prints a notice, and `--strict` still passes. Services that wait for a `pre-install` Job wait only for its main container.
+
+With `replicas: 0`, init containers (such as migrations) and sidecars do not run either. Services that teachart generates for preparation (volume permissions, probe tools) may still run.
+To scale up from 0, use teachart's `--scale`, see "Compose options". If you use `docker compose` directly, list all services of the pod, otherwise Compose silently skips the init container. `teachart convert` prints the full command, for example:
+
+``` bash
+docker compose up -d --scale web=1 --scale web-init-migrate=1 --scale web-init-proxy=1
+```
 
 An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
 When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
