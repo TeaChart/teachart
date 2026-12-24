@@ -274,7 +274,7 @@ func (job *cronJob) environment(grace int64, perRun []string) map[string]string 
 	var sidecars []string
 	for i, ctr := range w.pod.InitContainers {
 		before = append(before, w.allServices[i])
-		if ctr.RestartPolicy != nil && *ctr.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+		if isNativeSidecar(ctr) {
 			sidecars = append(sidecars, w.allServices[i])
 		}
 	}

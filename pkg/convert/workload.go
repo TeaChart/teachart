@@ -41,6 +41,15 @@ func needsIdentity(ctr corev1.Container) bool {
 	return false
 }
 
+func isNativeSidecar(init corev1.Container) bool {
+	return init.RestartPolicy != nil && *init.RestartPolicy == corev1.ContainerRestartPolicyAlways
+}
+
+// runsSidecar excludes CronJobs, whose scheduler script starts and stops the sidecars.
+func (w *workload) runsSidecar(n serviceName) bool {
+	return n.init && w.cronJob == nil && isNativeSidecar(n.container)
+}
+
 func (c *converter) convertWorkloads() error {
 	workloads := c.workloads
 	c.workloads = nil
@@ -82,9 +91,21 @@ func (c *converter) convertWorkloads() error {
 	if err := c.assignPodIPs(); err != nil {
 		return err
 	}
+	c.markSidecarHealthchecks()
 	c.waitForHealthyWorkloads()
 	c.addProbeTools()
 	return c.convertCronJobs()
+}
+
+// markSidecarHealthchecks must run after assignPodIPs, which rebuilds the extensions of some services.
+func (c *converter) markSidecarHealthchecks() {
+	for _, w := range c.workloads {
+		for i, ctr := range w.pod.InitContainers {
+			if svc := c.services[w.allServices[i]]; isNativeSidecar(ctr) && svc.HealthCheck != nil {
+				svc.Extensions[kubeKey].(map[string]any)["composeOnlyHealthcheck"] = true
+			}
+		}
+	}
 }
 
 // waitForHealthyWorkloads avoids failed attempts of init containers that need another workload.
@@ -226,6 +247,7 @@ func (c *converter) convertWorkload(w *workload) error {
 		c.warnClaimSubPaths(w)
 	}
 	var initServices []string
+	initConditions := map[string]string{}
 	for _, n := range names {
 		svc, err := c.buildService(w, n, mounts)
 		if err != nil {
@@ -233,12 +255,25 @@ func (c *converter) convertWorkload(w *workload) error {
 		}
 		switch {
 		case n.init:
+			initConditions[n.name] = conditionCompleted
 			svc.Restart = restartOnFailure
 			if w.pod.RestartPolicy == corev1.RestartPolicyNever {
 				svc.Restart = restartNever
 			}
+			if w.runsSidecar(n) {
+				initConditions[n.name] = types.ServiceConditionStarted
+				if c.startupChecks[n.name] {
+					initConditions[n.name] = types.ServiceConditionHealthy
+				}
+				svc.Restart = restartAlways
+				applyReplicas(svc, w)
+				if w.isJob {
+					c.warn(WarningNotice, "service %s is a sidecar of Job %s and keeps running after the Job finishes; stop it manually", n.name, w.name)
+				}
+			}
 			if len(initServices) > 0 {
-				c.addDependency(svc, initServices[len(initServices)-1])
+				previous := initServices[len(initServices)-1]
+				addConditionalDependency(svc, previous, initConditions[previous])
 			}
 			initServices = append(initServices, n.name)
 		default:
@@ -250,14 +285,9 @@ func (c *converter) convertWorkload(w *workload) error {
 			}
 			svc.Restart = restartPolicy(w)
 			for _, init := range initServices {
-				c.addDependency(svc, init)
+				addConditionalDependency(svc, init, initConditions[init])
 			}
-			if w.replicas != nil {
-				if svc.Deploy == nil {
-					svc.Deploy = &types.DeployConfig{}
-				}
-				svc.Deploy.Replicas = intPtr(int(*w.replicas))
-			}
+			applyReplicas(svc, w)
 			w.mainServices = append(w.mainServices, n.name)
 		}
 		w.allServices = append(w.allServices, n.name)
@@ -269,6 +299,16 @@ func (c *converter) convertWorkload(w *workload) error {
 		c.serviceIdentities[n.name] = identity
 	}
 	return nil
+}
+
+func applyReplicas(svc *types.ServiceConfig, w *workload) {
+	if w.replicas == nil {
+		return
+	}
+	if svc.Deploy == nil {
+		svc.Deploy = &types.DeployConfig{}
+	}
+	svc.Deploy.Replicas = intPtr(int(*w.replicas))
 }
 
 func restartPolicy(w *workload) string {
@@ -318,7 +358,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
 	if w.cronJob == nil {
-		c.applyLivenessProbe(svc, w.pod, ctr)
+		c.applyHealthCheck(svc, w, n)
 	} else if ctr.LivenessProbe != nil {
 		c.warn(WarningNotice, "livenessProbe of service %s has no effect: Compose does not restart unhealthy tasks of a CronJob", svc.Name)
 	}
@@ -403,22 +443,32 @@ func resourceFrom(list corev1.ResourceList) *types.Resource {
 	return &res
 }
 
-func (c *converter) applyLivenessProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container) {
-	probe := ctr.LivenessProbe
-	if probe == nil {
+func (c *converter) applyHealthCheck(svc *types.ServiceConfig, w *workload, n serviceName) {
+	ctr := n.container
+	if w.runsSidecar(n) && ctr.StartupProbe != nil && c.applyProbe(svc, w.pod, ctr, ctr.StartupProbe, "startupProbe") {
+		c.startupChecks[svc.Name] = true
 		return
 	}
+	if ctr.LivenessProbe != nil {
+		c.applyProbe(svc, w.pod, ctr, ctr.LivenessProbe, "livenessProbe")
+	}
+}
+
+// applyProbe reports whether the probe became the healthcheck. If not, it has added a warning.
+func (c *converter) applyProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container, probe *corev1.Probe, field string) bool {
 	switch {
 	case probe.Exec != nil:
 		svc.HealthCheck = healthCheck(probe, append(types.HealthCheckTest{"CMD"}, probe.Exec.Command...))
+		return true
 	case probe.HTTPGet != nil || probe.TCPSocket != nil:
-		c.applyNetworkProbe(svc, pod, ctr)
+		return c.applyNetworkProbe(svc, pod, ctr, probe, field)
 	default:
 		kind := "unsupported"
 		if probe.GRPC != nil {
 			kind = "grpc"
 		}
-		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: only exec, httpGet and tcpSocket probes are converted", kind, svc.Name)
+		c.warn(WarningSkip, "skipped %s %s of service %s: only exec, httpGet and tcpSocket probes are converted", kind, field, svc.Name)
+		return false
 	}
 }
 

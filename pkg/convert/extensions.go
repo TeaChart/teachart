@@ -196,6 +196,10 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 		raw, _ = containers[n.index].(map[string]any)
 	}
 	container := containerMetadata(n.container, raw, inherited, literals)
+	sidecar := w.runsSidecar(n)
+	if sidecar {
+		container["sidecar"] = true
+	}
 	if !n.init {
 		container["pod"] = w.podID
 		container["index"] = n.index
@@ -206,7 +210,7 @@ func (w *workload) serviceExtensions(n serviceName, inherited []corev1.EnvVar, l
 	ext["container"] = container
 	for _, key := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
 		probe, _ := raw[key].(map[string]any)
-		if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil {
+		if probe["httpGet"] != nil || probe["tcpSocket"] != nil || probe["grpc"] != nil || sidecar && probe["exec"] != nil {
 			ext[key] = probe
 		}
 	}
