@@ -270,6 +270,8 @@ func (c *converter) convertWorkload(w *workload) error {
 				if w.isJob {
 					c.warn(WarningNotice, "service %s is a sidecar of Job %s and keeps running after the Job finishes; stop it manually", n.name, w.name)
 				}
+			} else if isZero(w.replicas) {
+				setReplicas(svc, 0)
 			}
 			if len(initServices) > 0 {
 				previous := initServices[len(initServices)-1]

@@ -198,6 +198,27 @@ func TestStatefulReplicaBoundary(t *testing.T) {
 	assert.Empty(t, ten.Warnings)
 }
 
+func TestZeroReplicaInitContainers(t *testing.T) {
+	for kind, spec := range map[string]string{
+		"Deployment":  "replicas: 0",
+		"ReplicaSet":  "replicas: 0",
+		"StatefulSet": "replicas: 0\nserviceName: web",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			r := convertManifest(t, workloadManifest("apps/v1", kind, "web", spec, "initContainers:\n"+prepareInit+proxySidecar+mainContainer))
+			assert.Empty(t, r.Warnings)
+			services := reloadCompose(t, r).Services
+			require.Len(t, services, 3)
+			for _, name := range []string{"web", "web-init-prepare", "web-init-proxy"} {
+				require.NotNil(t, services[name].Deploy, name)
+				assert.Equal(t, new(0), services[name].Deploy.Replicas, name)
+				assert.Equal(t, new(0), services[name].Scale, name)
+			}
+			assert.Equal(t, conditionCompleted, services["web"].DependsOn["web-init-prepare"].Condition)
+		})
+	}
+}
+
 func TestDownwardFieldsAndPublishAll(t *testing.T) {
 	const pod = `containers:
 - name: web

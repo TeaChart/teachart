@@ -154,6 +154,15 @@ teachart uninstall worker
 teachart install REPO_NAME --pull missing --quiet-pull --scale web=2 --scale worker=3 --wait --wait-timeout 90
 ```
 
+用 `--scale` 指定由 Helm chart 转换来的主服务时，同一 Pod 的其他容器会跟随调整：
+
+- 原生 sidecar 的副本数与主服务相同。副本数为 0 的普通初始化容器改为 1，在主服务启动前运行一次，主服务有多个副本时也只运行一次。主服务为 0 时，它们都为 0。
+- 单独为初始化容器或 sidecar 指定的值优先，包括 0。
+- 一个 Pod 有多个普通容器时，仍需分别指定，它们不会互相跟随。sidecar 取其中最大的副本数；只要有一个大于 0，初始化容器就会运行。
+- CronJob 和 TeaChart 自有格式的 chart 不会跟随，只调整指定的服务。
+
+不保存 `--scale` 的值，下次部署时需要重新传入。
+
 `--no-start` 只创建容器，不启动。`--no-recreate` 保留已有容器，不能与 `--force-recreate`（即使没有变化也重建容器）或 `--always-recreate-deps`（重建依赖容器）一起使用。`--renew-anon-volumes`（`-V`）重新创建匿名卷。
 
 ``` bash
@@ -480,8 +489,15 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 
 除 CronJob 外，原生 sidecar（`restartPolicy: Always` 的初始化容器）会与主容器同时运行。无论 Pod 的 `restartPolicy` 是什么，它都使用 `restart: always`，因此只要退出就会被 Docker 重启，主容器不会随之重启。
 初始化容器的顺序保持不变：sidecar 等待它前面的普通初始化容器成功结束；后续初始化容器和主容器只等它启动，如果它的 `startupProbe` 已转换，则等它变为健康，见“健康检查”。
-它的副本数与主容器相同，包括 0。
+它的副本数与主容器相同。
 Job 的主容器结束后，Compose 无法自动停止 sidecar，它会继续运行，直到你手动停止。teachart 会显示提示，`--strict` 仍会通过。等待 `pre-install` Job 的服务只等它的主容器。
+
+`replicas` 为 0 时，初始化容器（如数据库迁移）和 sidecar 也不运行。teachart 生成的准备服务（设置卷权限、提供探针工具）仍可能运行。
+从 0 扩容时，请使用 teachart 的 `--scale`，见“Compose 选项”。如果直接使用 `docker compose`，需要列出该 Pod 的所有服务，否则 Compose 会跳过初始化容器，且不提示。`teachart convert` 会显示完整命令，例如：
+
+``` bash
+docker compose up -d --scale web=1 --scale web-init-migrate=1 --scale web-init-proxy=1
+```
 
 未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
 由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。

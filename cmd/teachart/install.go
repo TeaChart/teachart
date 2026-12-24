@@ -186,7 +186,7 @@ func validateFlags(opts *installOptions) error {
 	return nil
 }
 
-func (c *createOptions) adjustProject(project *types.Project) error {
+func (c *createOptions) adjustProject(project *types.Project, identities map[string]release.ServiceIdentity) error {
 	for name := range c.replicas {
 		if _, ok := project.Services[name]; !ok {
 			return fmt.Errorf("invalid --scale: unknown service %q", name)
@@ -201,7 +201,56 @@ func (c *createOptions) adjustProject(project *types.Project) error {
 		}
 		project.Services[name] = service
 	}
+	c.scalePods(project, identities)
 	return nil
+}
+
+// scalePods expects the values of --scale to be applied already.
+func (c *createOptions) scalePods(project *types.Project, identities map[string]release.ServiceIdentity) {
+	type podKey struct {
+		workload string
+		ordinal  int
+	}
+	podOf := func(id release.ServiceIdentity) podKey {
+		if id.Ordinal == nil {
+			return podKey{id.Workload, -1}
+		}
+		return podKey{id.Workload, *id.Ordinal}
+	}
+	scales, named := map[podKey]int{}, map[podKey]bool{}
+	for name, id := range identities {
+		service, ok := project.Services[name]
+		if !ok {
+			// Regular containers outside the service selection may still run and need the shared sidecars.
+			service, ok = project.DisabledServices[name]
+		}
+		// The scheduler script of a CronJob starts the init containers itself.
+		if !ok || id.Init || strings.Contains(id.Workload, "/CronJob/") {
+			continue
+		}
+		pod := podOf(id)
+		scales[pod] = max(scales[pod], service.GetScale())
+		if _, ok := c.replicas[name]; ok {
+			named[pod] = true
+		}
+	}
+	for name, id := range identities {
+		service, ok := project.Services[name]
+		pod := podOf(id)
+		if _, explicit := c.replicas[name]; !ok || !id.Init || explicit || !named[pod] {
+			continue
+		}
+		scale := scales[pod]
+		// Among init containers, the converter gives only native sidecars this policy.
+		if service.Restart != types.RestartPolicyAlways && scale > 0 {
+			if service.GetScale() > 0 {
+				continue
+			}
+			scale = 1
+		}
+		service.SetScale(scale)
+		project.Services[name] = service
+	}
 }
 
 func renderedConfigPaths(renderEngine engine.RenderEngine, files map[string]string) ([]string, error) {
@@ -478,7 +527,7 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions)
 }
 
 // composeUp returns the deployed services, which include the dependencies of selected ones.
-func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart) ([]string, error) {
+func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart, identities map[string]release.ServiceIdentity) ([]string, error) {
 	create := api.CreateOptions{
 		RemoveOrphans:        opts.removeOrphans,
 		IgnoreOrphans:        opts.ignoreOrphans,
@@ -500,7 +549,7 @@ func composeUp(ctx context.Context, client composeClient, opts *installOptions, 
 		AdjustProject: func(project *types.Project) error {
 			services = project.ServiceNames()
 			compose.AddTeachartLabels(project, chart.Name, chart.ChartVersion)
-			return opts.adjustProject(project)
+			return opts.adjustProject(project, identities)
 		},
 	}); err != nil {
 		return nil, errors.Wrap(err, "Execute docker compose up error")

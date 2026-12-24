@@ -25,6 +25,7 @@ import (
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
+	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/repo"
 )
 
@@ -751,6 +752,47 @@ func TestRollbackServices(t *testing.T) {
 		p.mustRun(newRollbackCmd, "1")
 		assert.Equal(t, []string{"db"}, p.client.selected)
 	})
+}
+
+func TestRollbackScaleFollowsPod(t *testing.T) {
+	chart := writePackageChart(t, map[string]string{
+		"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		"templates/all.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      initContainers:
+        - {name: migrate, image: busybox}
+        - {name: proxy, image: busybox, restartPolicy: Always}
+      containers: [{name: web, image: nginx}]
+`,
+	})
+	p := newTestProject(t)
+	p.mustRun(newInstallCmd, "--dir", chart)
+	// Older versions of teachart recorded no scale for ordinary init containers.
+	p.editBaseline(func(entry *release.HistoryEntry) {
+		file := baselineFile(t, entry, convert.ComposeFileName)
+		var model map[string]any
+		require.NoError(t, yaml.Unmarshal(file.Content, &model))
+		migrate := model["services"].(map[string]any)["web-init-migrate"].(map[string]any)
+		delete(migrate, "scale")
+		delete(migrate, "deploy")
+		var err error
+		file.Content, err = yaml.Marshal(model)
+		require.NoError(t, err)
+	})
+	p.mustRun(newUpgradeCmd)
+
+	p.mustRun(newRollbackCmd)
+	assert.Equal(t, map[string]int{"web": 0, "web-init-migrate": 1, "web-init-proxy": 0}, serviceScales(p.client.project))
+
+	p.mustRun(newRollbackCmd, "1", "--scale", "web=2")
+	assert.Equal(t, map[string]int{"web": 2, "web-init-migrate": 1, "web-init-proxy": 2}, serviceScales(p.client.project))
 }
 
 func TestRollbackHelp(t *testing.T) {
