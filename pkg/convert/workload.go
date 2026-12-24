@@ -314,6 +314,7 @@ func setReplicas(svc *types.ServiceConfig, count int) {
 	svc.Deploy.Replicas = &count
 	if count == 0 {
 		// With only deploy.replicas 0, "up" of some Compose versions (seen in v5.3.1) fails for lack of a container.
+		// Remove this once the oldest supported Compose accepts deploy.replicas 0 alone.
 		svc.SetScale(0)
 	}
 }
