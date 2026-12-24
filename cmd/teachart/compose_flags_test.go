@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/app"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/release"
 )
 
 func TestUninstallDownOptions(t *testing.T) {
@@ -84,7 +86,7 @@ func TestInstallProjectOverrides(t *testing.T) {
 			"web":  {PullPolicy: "never", Deploy: &types.DeployConfig{Replicas: new(5)}},
 			"jobs": {PullPolicy: "always"},
 		}}
-		require.NoError(t, opts.adjustProject(project))
+		require.NoError(t, opts.adjustProject(project, nil))
 		web, jobs := project.Services["web"], project.Services["jobs"]
 		assert.Equal(t, 3, web.GetScale())
 		assert.Equal(t, 3, *web.Deploy.Replicas)
@@ -102,5 +104,137 @@ func TestInstallProjectOverrides(t *testing.T) {
 func TestInstallUnknownService(t *testing.T) {
 	opts, err := parseInstallFlags(t, []string{"--scale=web=2"})
 	require.NoError(t, err)
-	assert.ErrorContains(t, opts.adjustProject(&types.Project{}), `unknown service "web"`)
+	assert.ErrorContains(t, opts.adjustProject(&types.Project{}, nil), `unknown service "web"`)
+
+	identities := map[string]release.ServiceIdentity{"web": {Workload: "team/Deployment/web", Container: "web"}}
+	assert.ErrorContains(t, opts.adjustProject(&types.Project{}, identities), `unknown service "web"`)
+}
+
+func scaledService(scale int, restart string) types.ServiceConfig {
+	service := types.ServiceConfig{Restart: restart, Deploy: &types.DeployConfig{}}
+	service.SetScale(scale)
+	return service
+}
+
+func serviceScales(project *types.Project) map[string]int {
+	scales := make(map[string]int, len(project.Services))
+	for name, service := range project.Services {
+		scales[name] = service.GetScale()
+	}
+	return scales
+}
+
+func TestScaleFollowsPod(t *testing.T) {
+	identities := map[string]release.ServiceIdentity{
+		"web":               {Workload: "team/Deployment/web", Container: "web"},
+		"web-init-migrate":  {Workload: "team/Deployment/web", Container: "migrate", Init: true},
+		"web-init-proxy":    {Workload: "team/Deployment/web", Container: "proxy", Init: true},
+		"api":               {Workload: "team/Deployment/api", Container: "api"},
+		"api-init-migrate":  {Workload: "team/Deployment/api", Container: "migrate", Init: true},
+		"api-init-proxy":    {Workload: "team/Deployment/api", Container: "proxy", Init: true},
+		"idle-app":          {Workload: "team/Deployment/idle", Container: "app"},
+		"idle-worker":       {Workload: "team/Deployment/idle", Container: "worker"},
+		"idle-init-migrate": {Workload: "team/Deployment/idle", Container: "migrate", Init: true},
+		"idle-init-proxy":   {Workload: "team/Deployment/idle", Container: "proxy", Init: true},
+		"pair-app":          {Workload: "team/Deployment/pair", Container: "app"},
+		"pair-worker":       {Workload: "team/Deployment/pair", Container: "worker"},
+		"pair-init-migrate": {Workload: "team/Deployment/pair", Container: "migrate", Init: true},
+		"pair-init-proxy":   {Workload: "team/Deployment/pair", Container: "proxy", Init: true},
+		"db-0":              {Workload: "team/StatefulSet/db", Ordinal: new(0), Container: "db"},
+		"db-0-init-migrate": {Workload: "team/StatefulSet/db", Ordinal: new(0), Container: "migrate", Init: true},
+		"db-0-init-proxy":   {Workload: "team/StatefulSet/db", Ordinal: new(0), Container: "proxy", Init: true},
+		"db-1":              {Workload: "team/StatefulSet/db", Ordinal: new(1), Container: "db"},
+		"db-1-init-migrate": {Workload: "team/StatefulSet/db", Ordinal: new(1), Container: "migrate", Init: true},
+		"db-1-init-proxy":   {Workload: "team/StatefulSet/db", Ordinal: new(1), Container: "proxy", Init: true},
+	}
+	base := map[string]int{
+		"web": 0, "web-init-migrate": 0, "web-init-proxy": 0,
+		"api": 2, "api-init-migrate": 1, "api-init-proxy": 2,
+		"idle-app": 0, "idle-worker": 0, "idle-init-migrate": 0, "idle-init-proxy": 0,
+		"pair-app": 2, "pair-worker": 2, "pair-init-migrate": 1, "pair-init-proxy": 2,
+		"db-0": 1, "db-0-init-migrate": 1, "db-0-init-proxy": 1,
+		"db-1": 1, "db-1-init-migrate": 1, "db-1-init-proxy": 1,
+	}
+	newProject := func() *types.Project {
+		project := &types.Project{Services: types.Services{}}
+		for name, scale := range base {
+			restart := types.RestartPolicyAlways
+			if identities[name].Container == "migrate" {
+				restart = types.RestartPolicyOnFailure
+			}
+			project.Services[name] = scaledService(scale, restart)
+		}
+		return project
+	}
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		changed map[string]int
+	}{
+		{"no scale", nil, nil},
+		{"from 0 to 1", []string{"--scale=web=1"}, map[string]int{"web": 1, "web-init-migrate": 1, "web-init-proxy": 1}},
+		{"from 0 to 3", []string{"--scale=web=3"}, map[string]int{"web": 3, "web-init-migrate": 1, "web-init-proxy": 3}},
+		{"to 0", []string{"--scale=api=0"}, map[string]int{"api": 0, "api-init-migrate": 0, "api-init-proxy": 0}},
+		{"explicit last", []string{"--scale=web=2", "--scale=web-init-migrate=0", "--scale=web-init-proxy=1"}, map[string]int{"web": 2, "web-init-proxy": 1}},
+		{"explicit first", []string{"--scale=web-init-proxy=1", "--scale=web-init-migrate=0", "--scale=web=2"}, map[string]int{"web": 2, "web-init-proxy": 1}},
+		{"explicit sidecar 0", []string{"--scale=web=1", "--scale=web-init-proxy=0"}, map[string]int{"web": 1, "web-init-migrate": 1}},
+		{"explicit init with pod at 0", []string{"--scale=api-init-migrate=1", "--scale=api=0"}, map[string]int{"api": 0, "api-init-proxy": 0}},
+		{"only sidecar", []string{"--scale=api-init-proxy=1"}, map[string]int{"api-init-proxy": 1}},
+		{"only init", []string{"--scale=web-init-migrate=1"}, map[string]int{"web-init-migrate": 1}},
+		{"one of two containers from 0", []string{"--scale=idle-app=2"}, map[string]int{"idle-app": 2, "idle-init-migrate": 1, "idle-init-proxy": 2}},
+		{"one of two containers above the other", []string{"--scale=pair-app=3"}, map[string]int{"pair-app": 3, "pair-init-proxy": 3}},
+		{"one of two containers below the other", []string{"--scale=pair-app=0"}, map[string]int{"pair-app": 0}},
+		{"one ordinal", []string{"--scale=db-0=0"}, map[string]int{"db-0": 0, "db-0-init-migrate": 0, "db-0-init-proxy": 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := parseInstallFlags(t, tc.args)
+			require.NoError(t, err)
+			project := newProject()
+			require.NoError(t, opts.adjustProject(project, identities))
+			want := maps.Clone(base)
+			maps.Copy(want, tc.changed)
+			assert.Equal(t, want, serviceScales(project))
+		})
+	}
+
+	t.Run("service selection", func(t *testing.T) {
+		opts, err := parseInstallFlags(t, []string{"--scale=idle-app=1"})
+		require.NoError(t, err)
+		project := &types.Project{Services: types.Services{
+			"idle-app":        scaledService(0, types.RestartPolicyAlways),
+			"idle-init-proxy": scaledService(0, types.RestartPolicyAlways),
+		}}
+		require.NoError(t, opts.adjustProject(project, identities))
+		assert.Equal(t, map[string]int{"idle-app": 1, "idle-init-proxy": 1}, serviceScales(project))
+	})
+}
+
+func TestScaleChangesOnlyNamedServices(t *testing.T) {
+	cronJob := map[string]release.ServiceIdentity{
+		"backup":              {Workload: "team/CronJob/backup", Container: "backup"},
+		"backup-init-prepare": {Workload: "team/CronJob/backup", Container: "prepare", Init: true},
+	}
+	for _, tc := range []struct {
+		name       string
+		identities map[string]release.ServiceIdentity
+		scale      string
+		want       map[string]int
+	}{
+		{"no identities", nil, "backup=0", map[string]int{"backup": 0, "backup-init-prepare": 1, "backup-scheduler": 1}},
+		{"CronJob scheduler", cronJob, "backup-scheduler=0", map[string]int{"backup": 1, "backup-init-prepare": 1, "backup-scheduler": 0}},
+		{"CronJob task", cronJob, "backup=0", map[string]int{"backup": 0, "backup-init-prepare": 1, "backup-scheduler": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := parseInstallFlags(t, []string{"--scale", tc.scale})
+			require.NoError(t, err)
+			project := &types.Project{Services: types.Services{
+				"backup":              scaledService(1, types.RestartPolicyNo),
+				"backup-init-prepare": scaledService(1, types.RestartPolicyNo),
+				"backup-scheduler":    scaledService(1, types.RestartPolicyAlways),
+			}}
+			require.NoError(t, opts.adjustProject(project, tc.identities))
+			assert.Equal(t, tc.want, serviceScales(project))
+		})
+	}
 }

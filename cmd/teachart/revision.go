@@ -80,7 +80,7 @@ func applyRevision(ctx context.Context, client composeClient, opts *installOptio
 	if err := writeGenerated(tempDir, entry); err != nil {
 		return nil, errors.Wrap(err, "Write compose project error")
 	}
-	services, err := composeUp(ctx, client, opts, entry.Release.Chart)
+	services, err := composeUp(ctx, client, opts, entry.Release.Chart, entry.ServiceIdentities)
 	if err != nil {
 		return nil, err
 	}
