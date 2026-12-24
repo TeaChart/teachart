@@ -251,6 +251,11 @@ func TestNativeSidecarReplicas(t *testing.T) {
 			for _, name := range []string{"web", "web-init-proxy"} {
 				require.NotNil(t, services[name].Deploy, name)
 				assert.Equal(t, &replicas, services[name].Deploy.Replicas, name)
+				if replicas == 0 {
+					assert.Equal(t, new(0), services[name].Scale, name)
+				} else {
+					assert.Nil(t, services[name].Scale, name)
+				}
 			}
 			require.NotNil(t, services["web-init-proxy"].Deploy.Resources.Limits)
 			assert.Equal(t, types.UnitBytes(64<<20), services["web-init-proxy"].Deploy.Resources.Limits.MemoryBytes)
@@ -262,6 +267,13 @@ func TestNativeSidecarReplicas(t *testing.T) {
 		services := convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "", "initContainers:\n"+proxySidecar+mainContainer)).Project.Services
 		assert.Nil(t, services["web"].Deploy)
 		assert.Nil(t, services["web-init-proxy"].Deploy)
+	})
+
+	t.Run("0 replicas without a sidecar", func(t *testing.T) {
+		web := reloadCompose(t, convertManifest(t, workloadManifest("apps/v1", "Deployment", "web", "replicas: 0", mainContainer))).Services["web"]
+		require.NotNil(t, web.Deploy)
+		assert.Equal(t, new(0), web.Deploy.Replicas)
+		assert.Equal(t, new(0), web.Scale)
 	})
 
 	t.Run("split StatefulSet", func(t *testing.T) {

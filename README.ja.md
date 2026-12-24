@@ -428,7 +428,7 @@ teachart lint ./mychart -p demo
 
 | Kubernetes のリソースまたはフィールド | Compose への変換結果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換 |
+| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換（0 の場合は `scale: 0` も設定） |
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | スケジュールに従ってタスクを実行するサービス `<cronjob>-scheduler` と、`up` では起動しないタスク用サービス。「CronJob」を参照 |
@@ -676,7 +676,7 @@ rootless Docker などでソケットのパスが異なる場合は、`teachart 
 |---|---|
 | `schedule` | 5 フィールドの書式（`MON` などの英語の略称と `?` を含む）と、`@daily` などの別名に対応。`@every` を使う場合やスケジュールが無効な場合は、警告を表示して CronJob 全体をスキップ |
 | `timeZone` | 未設定の場合は、ホストのタイムゾーンに関係なく UTC を使用。夏時間に対応し、時計が進んで存在しなくなる時刻には実行せず、2 回現れる時刻には 2 回実行することがある。タイムゾーンの規則は変換時に固定されるため、規則が変わったら再度変換またはアップグレードする。新しい規則はシステムのタイムゾーンデータから、それがない場合は新しいバージョンの teachart から取得する。変換後の規則が対応するのは 2049 年末まで。タイムゾーンが無効な場合は、警告を表示して CronJob 全体をスキップ |
-| `suspend` | `true` の場合はスケジューラーのレプリカ数が 0 になり、タスクは実行されない。再開するには `false` にしてアップグレードする |
+| `suspend` | `true` の場合はスケジューラーのレプリカ数が 0 になり（`scale: 0` も設定）、タスクは実行されない。再開するには `false` にしてアップグレードする |
 | `concurrencyPolicy` | `Allow`（既定値）は前回の実行が終わっていなくても次を開始する。`Forbid` は今回の実行を見送り、ログに記録する。`Replace` は前回の実行を停止してから次を開始する |
 | `backoffLimit` | 失敗後の再試行回数（既定値 6）。間隔は 10 秒から始まり、最長 6 分まで倍に延びる。`restartPolicy: OnFailure` の場合も、再試行のたびに新しいコンテナを使う |
 | `activeDeadlineSeconds` | 再試行を含む 1 回の実行全体の制限時間。超過するとタスクを停止し、その実行は失敗となる |

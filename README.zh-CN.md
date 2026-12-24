@@ -428,7 +428,7 @@ teachart lint ./mychart -p demo
 
 | Kubernetes 资源或字段 | Compose 转换结果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas` |
+| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas`（为 0 时还会设置 `scale: 0`） |
 | DaemonSet | 只有 1 个副本的服务，并显示警告 |
 | Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
 | CronJob | 一个按计划运行任务的 `<cronjob>-scheduler` 服务，以及 `up` 不会启动的任务服务，见“CronJob” |
@@ -674,7 +674,7 @@ teachart logs nightly-scheduler
 |---|---|
 | `schedule` | 支持五段写法（包括 `MON` 等英文缩写和 `?`）以及 `@daily` 等别名。使用 `@every` 或计划无效时，跳过整个 CronJob 并显示警告 |
 | `timeZone` | 未设置时使用 UTC，与宿主机时区无关。支持夏令时：被跳过的时刻不会运行，重复出现的时刻可能运行两次。时区规则在转换时固定，规则变更后需重新转换或升级。新规则取自系统的时区数据；系统没有时区数据时，取自更新版本的 teachart。转换后的规则只覆盖到 2049 年底。时区无效时，跳过整个 CronJob 并显示警告 |
-| `suspend` | 设为 `true` 时，调度服务的副本数为 0，不会运行任务。改为 `false` 并升级后恢复运行 |
+| `suspend` | 设为 `true` 时，调度服务的副本数为 0（同时设置 `scale: 0`），不会运行任务。改为 `false` 并升级后恢复运行 |
 | `concurrencyPolicy` | `Allow`（默认）：即使上一次运行尚未结束，也照常开始新的运行。`Forbid`：跳过本次运行并写入日志。`Replace`：先停止上一次运行，再开始新的运行 |
 | `backoffLimit` | 失败后的重试次数，默认 6 次。重试间隔从 10 秒开始翻倍，最长 6 分钟。每次重试都使用新容器，`restartPolicy: OnFailure` 也不例外 |
 | `activeDeadlineSeconds` | 整次运行的时限，包括重试。超时后停止任务，本次运行记为失败 |

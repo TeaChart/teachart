@@ -428,7 +428,7 @@ teachart lint ./mychart -p demo
 
 | Kubernetes resource / field | Compose result |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` unless replicas are split as described below |
+| Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` (0 also sets `scale: 0`) unless replicas are split as described below |
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
 | CronJob | A service `<cronjob>-scheduler` that runs the task on schedule, and task services that `up` does not start, see "CronJobs" |
@@ -680,7 +680,7 @@ If Docker becomes unreachable later, the scheduler waits. After about 5 minutes 
 |---|---|
 | `schedule` | Five fields, including names such as `MON` and `?`, or an alias such as `@daily`. With `@every` or an invalid schedule, the whole CronJob is skipped with a warning |
 | `timeZone` | UTC if not set, whatever the time zone of the host. Daylight saving time is applied: a time that the clock skips does not run, and a time that occurs twice may run twice. The zone rules are fixed at conversion, so convert or upgrade again after a rule change. The new rules come from the system's time zone data or, if it has none, from a newer teachart build. The converted rules reach to the end of 2049. With an invalid zone, the whole CronJob is skipped with a warning |
-| `suspend` | `true` sets the scheduler to 0 replicas, so nothing runs. Set it to `false` and upgrade to resume |
+| `suspend` | `true` sets the scheduler to 0 replicas (also `scale: 0`), so nothing runs. Set it to `false` and upgrade to resume |
 | `concurrencyPolicy` | `Allow` (default) starts a run even if the previous one is still running. `Forbid` skips the new run and logs it. `Replace` stops the previous run first |
 | `backoffLimit` | Number of retries after a failure, 6 by default. The delay starts at 10 seconds and doubles up to 6 minutes. Every retry uses new containers, even with `restartPolicy: OnFailure` |
 | `activeDeadlineSeconds` | Time limit for the whole run, including retries. When it expires, the task is stopped and the run fails |

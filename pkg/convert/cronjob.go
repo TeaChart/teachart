@@ -227,7 +227,7 @@ func (c *converter) addScheduler(job *cronJob) {
 		Extensions: types.Extensions{kubeKey: map[string]any{"composeOnly": true}},
 	}
 	if isTrue(job.spec.Suspend) || isTrue(spec.Suspend) || isZero(spec.Completions) || isZero(spec.Parallelism) {
-		scheduler.Deploy = &types.DeployConfig{Replicas: intPtr(0)}
+		setReplicas(scheduler, 0)
 	}
 	for _, volume := range persistent {
 		// Compose creates and removes only volumes of enabled services. The script reads the real names from these mounts.

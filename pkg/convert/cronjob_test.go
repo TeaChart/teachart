@@ -125,6 +125,7 @@ volumes: [{name: data, persistentVolumeClaim: {claimName: backups}}]`)
 			assert.Equal(t, []string{socketNotice("nightly")}, warningStrings(r.Warnings))
 			require.NotNil(t, r.Project.Services["nightly-scheduler"].Deploy)
 			assert.Equal(t, 0, *r.Project.Services["nightly-scheduler"].Deploy.Replicas)
+			assert.Equal(t, new(0), r.Project.Services["nightly-scheduler"].Scale)
 		})
 	}
 }

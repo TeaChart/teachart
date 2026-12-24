@@ -302,13 +302,20 @@ func (c *converter) convertWorkload(w *workload) error {
 }
 
 func applyReplicas(svc *types.ServiceConfig, w *workload) {
-	if w.replicas == nil {
-		return
+	if w.replicas != nil {
+		setReplicas(svc, int(*w.replicas))
 	}
+}
+
+func setReplicas(svc *types.ServiceConfig, count int) {
 	if svc.Deploy == nil {
 		svc.Deploy = &types.DeployConfig{}
 	}
-	svc.Deploy.Replicas = intPtr(int(*w.replicas))
+	svc.Deploy.Replicas = &count
+	if count == 0 {
+		// With only deploy.replicas 0, "up" of some Compose versions (seen in v5.3.1) fails for lack of a container.
+		svc.SetScale(0)
+	}
 }
 
 func restartPolicy(w *workload) string {
