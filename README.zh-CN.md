@@ -428,14 +428,15 @@ teachart lint ./mychart -p demo
 
 | Kubernetes 资源或字段 | Compose 转换结果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas` |
+| Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas`（为 0 时还会设置 `scale: 0`） |
 | DaemonSet | 只有 1 个副本的服务，并显示警告 |
 | Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
 | CronJob | 一个按计划运行任务的 `<cronjob>-scheduler` 服务，以及 `up` 不会启动的任务服务，见“CronJob” |
 | initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
+| `restartPolicy: Always` 的 initContainers（原生 sidecar） | 服务命名方式相同，但使用 `restart: always`，副本数与主容器相同。后续容器依赖它的条件为 `service_started`；如果它的 `startupProbe` 已转换，则为 `service_healthy`，见下文。CronJob 另有规则 |
 | image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`，见“健康检查”。`grpc` 会跳过并显示警告 |
+| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`，见“健康检查”。`grpc` 会跳过并显示警告。原生 sidecar 优先使用 `startupProbe` |
 | Service | 为选中的工作负载添加网络别名，见“端口发布” |
 | Service 端口 | 按“端口发布”一节的规则发布 |
 | 作为卷挂载的 ConfigMap | 以只读方式将 `files/` 下的整个目录挂载到原路径，并保留 Kubernetes 创建的符号链接。指定 `subPath` 时只通过 Compose `configs` 挂载对应的键。例外情况见下文 |
@@ -471,6 +472,11 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 添加的 `depends_on` 条目使用 `service_healthy` 和 `required: false`，如果被等待的服务变为不健康或退出，Compose 会显示警告并继续。
 只安装指定服务时，也会启动其初始化容器所等待的服务。
 这些条目记录在 `x-kubernetes.composeOnlyDependsOn` 中，转换回 Helm 时会省略。
+
+除 CronJob 外，原生 sidecar（`restartPolicy: Always` 的初始化容器）会与主容器同时运行。无论 Pod 的 `restartPolicy` 是什么，它都使用 `restart: always`，因此只要退出就会被 Docker 重启，主容器不会随之重启。
+初始化容器的顺序保持不变：sidecar 等待它前面的普通初始化容器成功结束；后续初始化容器和主容器只等它启动，如果它的 `startupProbe` 已转换，则等它变为健康，见“健康检查”。
+它的副本数与主容器相同，包括 0。
+Job 的主容器结束后，Compose 无法自动停止 sidecar，它会继续运行，直到你手动停止。teachart 会显示提示，`--strict` 仍会通过。等待 `pre-install` Job 的服务只等它的主容器。
 
 未共享的 `medium: Memory` 卷使用模式为 `01777` 的 tmpfs，保留原大小限制，无需权限设置服务。
 由 Compose 将同一服务扩展到多个副本时，各副本使用独立的匿名卷或 tmpfs。无法在容器间共享挂载或无法为非 root 用户调整匿名卷写权限时，teachart 会给出提示。
@@ -565,7 +571,7 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 
 #### 健康检查
 
-`httpGet` 和 `tcpSocket` 存活探针在应用容器内部执行，但镜像不需要自带 `curl` 或 shell。
+`httpGet` 和 `tcpSocket` 存活探针，以及原生 sidecar 的这两类启动探针，在应用容器内部执行，但镜像不需要自带 `curl` 或 shell。
 一次性服务 `teachart-probe`（重名时追加数字后缀）会从 `curlimages/curl:8.17.0` 中把 `curl`、`busybox` 及其依赖库复制到一个很小的命名卷。
 带有这类探针的服务以只读方式将该卷挂载到 `/.teachart-probe`，并等待复制完成后再启动。没有这类探针的项目不会添加此服务。
 
@@ -584,6 +590,12 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 | `start_period` | `initialDelaySeconds`。有 `startupProbe` 时，再加上它的 `initialDelaySeconds` 和 `periodSeconds` × `failureThreshold` |
 
 对于 `exec` 探针，`timeout` 就是 `timeoutSeconds`，`startupProbe` 也不会延长 `start_period`。
+
+除 CronJob 外，原生 sidecar 如果有 `startupProbe`（`exec`、`httpGet` 或 `tcpSocket`），就用它生成 `healthcheck`。间隔、超时和重试次数按上述规则取自该探针，`start_period` 为它的 `initialDelaySeconds`。后续容器会等 sidecar 变为健康。
+
+- 只有 `livenessProbe` 时，用它为 sidecar 生成 `healthcheck`，但后续容器不等它变为健康，与 Kubernetes 一致。
+- 无法转换的 `startupProbe`（如 `grpc`）会跳过并显示警告。此时后续容器只等 sidecar 启动；如果 `livenessProbe` 可以转换，则用它生成 `healthcheck`。
+- 如果 `startupProbe` 一直失败，`up` 会报告依赖不健康并失败，主容器不会启动。Kubernetes 则会重启 sidecar 再试。
 
 #### PVC 子目录
 
@@ -662,7 +674,7 @@ teachart logs nightly-scheduler
 |---|---|
 | `schedule` | 支持五段写法（包括 `MON` 等英文缩写和 `?`）以及 `@daily` 等别名。使用 `@every` 或计划无效时，跳过整个 CronJob 并显示警告 |
 | `timeZone` | 未设置时使用 UTC，与宿主机时区无关。支持夏令时：被跳过的时刻不会运行，重复出现的时刻可能运行两次。时区规则在转换时固定，规则变更后需重新转换或升级。新规则取自系统的时区数据；系统没有时区数据时，取自更新版本的 teachart。转换后的规则只覆盖到 2049 年底。时区无效时，跳过整个 CronJob 并显示警告 |
-| `suspend` | 设为 `true` 时，调度服务的副本数为 0，不会运行任务。改为 `false` 并升级后恢复运行 |
+| `suspend` | 设为 `true` 时，调度服务的副本数为 0（同时设置 `scale: 0`），不会运行任务。改为 `false` 并升级后恢复运行 |
 | `concurrencyPolicy` | `Allow`（默认）：即使上一次运行尚未结束，也照常开始新的运行。`Forbid`：跳过本次运行并写入日志。`Replace`：先停止上一次运行，再开始新的运行 |
 | `backoffLimit` | 失败后的重试次数，默认 6 次。重试间隔从 10 秒开始翻倍，最长 6 分钟。每次重试都使用新容器，`restartPolicy: OnFailure` 也不例外 |
 | `activeDeadlineSeconds` | 整次运行的时限，包括重试。超时后停止任务，本次运行记为失败 |
@@ -744,6 +756,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` 省略、`always` 或 `unless-stopped` | Deployment，副本数取 `deploy.replicas` 或 `scale`（默认 1）。挂载 PVC 时使用 `Recreate` |
 | `restart: "no"` 或 `on-failure` | 一次性服务。常驻服务直接依赖它，或仅通过其他一次性服务依赖它时，teachart 会按依赖顺序将对应的 initContainer 和卷加入 Pod。遇到另一个常驻服务时停止追踪该分支。未被任何 Pod 用作 initContainer 的一次性服务会转为 Job，重启策略分别为 `Never` 或 `OnFailure` |
+| `x-kubernetes.container.sidecar: true` | 常驻服务直接依赖该服务，或通过一次性服务或其他带此标记的服务依赖它时，它会成为该常驻服务中 `restartPolicy: Always` 的 initContainer，并保留端口和探针。Kubernetes 只等待它的 `startupProbe`，因此如果没有保存该探针，依赖它的服务所用的 `service_healthy` 条件会跳过并显示警告。如果没有常驻服务依赖它，例如只有 Job 使用它，则仍是独立的工作负载 |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | 镜像、拉取策略（`Always`、`Never`，其余为 `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 写入显式 `env` 条目时，teachart 将 Compose 字面值和 Helm 覆盖值中的 `$` 转义为 `$$`，使 Kubernetes 保留其原值 |
 | `user`（`uid` 或 `uid:gid`） | 数字 UID 写入 `securityContext.runAsUser`，提供数字 GID 时写入 `runAsGroup`。`root` 将 UID 设为 0，不设置 `runAsGroup`。`root:root` 将 UID 和 GID 都设为 0 |
@@ -790,13 +803,14 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
-| 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理 |
+| 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查，以及原生 sidecar 的所有健康检查（包括 `exec`）带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理，但保存了 `startupProbe` 的 sidecar 除外 |
 | 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 `spec.tls` 引用的 chart 中的 Secret。每项包含 `name`、`data`（Secret 的键到顶层 Compose secret 名称的映射，Secret 没有数据时为 `{}`）和可选的 `type`（默认为 `kubernetes.io/tls`）。teachart 按文件的当前内容还原这些 Secret。`data` 为 `{}` 的项不会还原，仅用于在另一个 Secret 与其同名但内容不同时让转换报错并退出。`manifest: true` 表示该 Secret 也保存在 `x-kubernetes.manifests` 中（例如 CronJob 使用的 Secret），文件有改动时会更新其中的 Secret。没有此标记时，如果 `manifests` 中同名 Secret 的内容不同，转换会报错并退出 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
 | 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
 | `services.<name>.x-kubernetes.container` | `pod` 标识原始 Pod。转回 Helm 时，teachart 将 `pod` 相同的常驻 Compose 服务合并为一个多容器工作负载，按从零开始的 `index` 恢复容器的原始顺序 |
 | 同一 `container` | `ports` 记录 `containerPort`、`name` 和 `protocol`。`primary: true` 标记第一个普通容器。Service 将流量转发到还原后的 Pod。对于没有 `pod` 的旧项目，如果没有容器声明以数字指定的目标端口，teachart 会选用主容器对应的服务 |
+| 同一 `container` | `sidecar` 是可选布尔值，默认为 `false`，用于标记原生 sidecar。Helm → Compose 会写入此字段，也可以在自己编写的 Compose 文件中设置。转换结果见上文的映射表 |
 | 同一 `container` | 为保留 `$(VAR)` 表达式或 downward API 引用，teachart 保存原始 `command`、`args` 和显式声明的 `env` 条目，保留声明顺序和同名条目。`configMapKeyRef` 和 `secretKeyRef` 解析后的值以字面量保存。`x-kubernetes.environment` 或 Helm values 中的覆盖值只替换同名变量的最后一次定义 |
 | 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
@@ -882,6 +896,7 @@ make test-e2e-kind
 | CronJob | 提示。调度服务会挂载 Docker socket，见“CronJob”。任务容器的 `livenessProbe` 会被忽略，并另外显示提示 |
 | CronJob 使用 `@every`，或 `schedule`、`timeZone` 无效 | 跳过该 CronJob 并保存到 `manifests` |
 | CronJob 的 `completions` 或 `parallelism` 大于 1，或使用 `status.podIP` | 跳过该字段或变量 |
+| 含原生 sidecar 的 Job | 提示。Job 结束后 sidecar 会继续运行，需要手动停止 |
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
 | ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
@@ -890,7 +905,7 @@ make test-e2e-kind
 | DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
 | 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
 | `grpc` 存活探针 | 跳过。`httpGet` 和 `tcpSocket` 会转换，但容器中找不到指定名称的端口，或探针没有设置 `host` 且端口只由 Pod 中的其他容器声明时跳过 |
-| 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用 |
+| 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用。对于原生 sidecar，`startupProbe` 会转为 `healthcheck`（无法转换时跳过并显示警告），`exec` 探针也会保存 |
 | `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
 | 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
@@ -919,8 +934,8 @@ make test-e2e-kind
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
 | `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
-| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
-| 多个服务依赖同一个一次性服务 | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示 |
+| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为同一 Pod 中的原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
+| 多个服务依赖同一个一次性服务或原生 sidecar | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
 | 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
 | 匿名卷 | 提示 `<service>: mapped anonymous volume at <path> to emptyDir`。卷的生命周期与 Pod 相同。此映射可通过 `--strict` 检查 |
 | `/var/run/docker.sock`、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |

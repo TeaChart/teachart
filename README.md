@@ -428,14 +428,15 @@ teachart lint ./mychart -p demo
 
 | Kubernetes resource / field | Compose result |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` unless replicas are split as described below |
+| Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` (0 also sets `scale: 0`) unless replicas are split as described below |
 | DaemonSet | A service with 1 replica, with a warning |
 | Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
 | CronJob | A service `<cronjob>-scheduler` that runs the task on schedule, and task services that `up` does not start, see "CronJobs" |
 | initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
+| initContainers with `restartPolicy: Always` (native sidecars) | A service with the same naming, but with `restart: always` and the same number of replicas as the main container. Later containers depend on it with condition `service_started`, or `service_healthy` if its `startupProbe` is converted, see below. CronJobs have their own rules |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, readOnlyRootFilesystem, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe (`exec`, `httpGet`, `tcpSocket`) | `healthcheck`, see "Health checks". `grpc` is skipped with a warning |
+| livenessProbe (`exec`, `httpGet`, `tcpSocket`) | `healthcheck`, see "Health checks". `grpc` is skipped with a warning. A native sidecar uses its `startupProbe` first |
 | Service | Network aliases on the selected workload, see "Port publishing" |
 | Service ports | Published as described in "Port publishing" |
 | ConfigMap mounted as volume | Mounted read-only at the original path as one directory under `files/`, with the symbolic links Kubernetes creates. With `subPath`, only that key is mounted, as a Compose `configs` entry. See below for exceptions |
@@ -475,6 +476,12 @@ workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The 
 `required: false`, so if a service becomes unhealthy or exits, Compose prints a warning and continues.
 Installing only selected services also starts the services that their init containers wait for.
 `x-kubernetes.composeOnlyDependsOn` lists these entries so that they are left out when converting back to Helm.
+
+Except in CronJobs, a native sidecar (an init container with `restartPolicy: Always`) keeps running next to the main container. It uses `restart: always` whatever the pod's `restartPolicy` is,
+so Docker restarts it whenever it exits, without restarting the main container. The order of the init containers is kept: a sidecar waits for the regular init containers before it to succeed,
+and later init containers and the main container wait only until it has started, or until it is healthy if its `startupProbe` is converted, see "Health checks".
+It has as many replicas as the main container, including zero.
+Compose cannot stop a sidecar when the main container of a Job finishes. The sidecar keeps running until you stop it. teachart prints a notice, and `--strict` still passes. Services that wait for a `pre-install` Job wait only for its main container.
 
 An unshared `medium: Memory` mount uses tmpfs with mode `01777` and the original size limit, without a helper.
 When Compose scales one service to multiple replicas, each replica gets private anonymous volumes or tmpfs.
@@ -570,7 +577,7 @@ Skipped annotations fail `--strict`, notices do not. Annotations that restrict a
 
 #### Health checks
 
-`httpGet` and `tcpSocket` liveness probes run inside the application container, but the image does not need `curl` or a shell.
+`httpGet` and `tcpSocket` liveness probes, and the same types of startup probe on native sidecars, run inside the application container, but the image does not need `curl` or a shell.
 A one-shot service named `teachart-probe` (with a numeric suffix if the name is taken) copies `curl`, `busybox` and their libraries from `curlimages/curl:8.17.0`
 into a small named volume. Services with such a probe mount it read-only at `/.teachart-probe` and wait for the copy to finish. Projects without these probes do not get the service.
 
@@ -589,6 +596,12 @@ into a small named volume. Services with such a probe mount it read-only at `/.t
 | `start_period` | `initialDelaySeconds`. With a `startupProbe`, its `initialDelaySeconds` and `periodSeconds` × `failureThreshold` are added |
 
 For `exec` probes, `timeout` is `timeoutSeconds` and `startupProbe` does not extend `start_period`.
+
+Outside CronJobs, the `healthcheck` of a native sidecar comes from its `startupProbe` (`exec`, `httpGet` or `tcpSocket`) if it has one. The interval, timeout and retries are derived from that probe as described above, and `start_period` is its `initialDelaySeconds`. Later containers wait until the sidecar is healthy.
+
+- With only a `livenessProbe`, the sidecar gets a `healthcheck` from it, but later containers do not wait for it to be healthy, as in Kubernetes.
+- A `startupProbe` that cannot be converted, such as `grpc`, is skipped with a warning. Later containers then wait only until the sidecar has started, and the `healthcheck` comes from the `livenessProbe` if that can be converted.
+- If the `startupProbe` keeps failing, `up` reports an unhealthy dependency and fails, and the main container does not start. Kubernetes would restart the sidecar and try again.
 
 #### PVC sub-paths
 
@@ -667,7 +680,7 @@ If Docker becomes unreachable later, the scheduler waits. After about 5 minutes 
 |---|---|
 | `schedule` | Five fields, including names such as `MON` and `?`, or an alias such as `@daily`. With `@every` or an invalid schedule, the whole CronJob is skipped with a warning |
 | `timeZone` | UTC if not set, whatever the time zone of the host. Daylight saving time is applied: a time that the clock skips does not run, and a time that occurs twice may run twice. The zone rules are fixed at conversion, so convert or upgrade again after a rule change. The new rules come from the system's time zone data or, if it has none, from a newer teachart build. The converted rules reach to the end of 2049. With an invalid zone, the whole CronJob is skipped with a warning |
-| `suspend` | `true` sets the scheduler to 0 replicas, so nothing runs. Set it to `false` and upgrade to resume |
+| `suspend` | `true` sets the scheduler to 0 replicas (also `scale: 0`), so nothing runs. Set it to `false` and upgrade to resume |
 | `concurrencyPolicy` | `Allow` (default) starts a run even if the previous one is still running. `Forbid` skips the new run and logs it. `Replace` stops the previous run first |
 | `backoffLimit` | Number of retries after a failure, 6 by default. The delay starts at 10 seconds and doubles up to 6 minutes. Every retry uses new containers, even with `restartPolicy: OnFailure` |
 | `activeDeadlineSeconds` | Time limit for the whole run, including retries. When it expires, the task is stopped and the run fails |
@@ -751,6 +764,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` omitted, `always` or `unless-stopped` | Deployment with `deploy.replicas` or `scale` (default 1). Uses `Recreate` with a PVC |
 | `restart: "no"` or `on-failure` | A one-shot service becomes an initContainer in each long-running service that depends on it directly or through other one-shot services. teachart adds initContainers and their volumes in dependency order and stops at another long-running service. A one-shot service never used as an initContainer becomes a Job with `Never` or `OnFailure` respectively |
+| `x-kubernetes.container.sidecar: true` | The service becomes an initContainer with `restartPolicy: Always` in each long-running service that depends on it directly or through one-shot or other marked services. It keeps its ports and probes. Kubernetes waits only for its `startupProbe`, so without a saved one, the `service_healthy` condition of services that depend on it is skipped with a warning. If no long-running service depends on it, for example because only a Job uses it, it stays a separate workload |
 | `image`, `pull_policy`, `entrypoint`, `command`, `working_dir` | Image, pull policy (`Always`, `Never`, otherwise `IfNotPresent`), `command`, `args`, `workingDir` |
 | `environment`, `env_file` | In explicit `env` entries, teachart escapes `$` as `$$` in literal Compose values and Helm overrides so Kubernetes keeps them literal |
 | `user` (`uid` or `uid:gid`) | Numeric IDs set `securityContext.runAsUser` and, if supplied, `runAsGroup`. `root` sets UID 0 and leaves `runAsGroup` unset. `root:root` sets both UID and GID to 0 |
@@ -797,13 +811,14 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
 | Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
-| Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`. Without a saved `livenessProbe`, the health check counts as skipped |
+| Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`, and on all health checks of native sidecars, including `exec`. Without a saved `livenessProbe`, the health check counts as skipped, unless the service is a sidecar with a saved `startupProbe` |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret, `{}` for a Secret without data) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets with the current content of the files. An entry with `{}` is not restored; it only makes the conversion fail if another Secret has the same name and different content. `manifest: true` marks a Secret that is also in `x-kubernetes.manifests`, for example for a CronJob: changed files then update the Secret there. Without this mark, the conversion fails if `manifests` has a Secret of the same name with different content |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
 | Same `container` | `ports` records `containerPort`, `name` and `protocol`. `primary: true` marks the first regular container. Services target the restored pod. For older projects without `pod`, teachart uses the primary container's service when no container declares a numeric target port |
+| Same `container` | `sidecar` is an optional boolean (default `false`) that marks a native sidecar. Helm → Compose sets it, and you can set it in your own Compose files. See the mapping above for the result |
 | Same `container` | To preserve `$(VAR)` expressions or downward API references, teachart saves the original `command`, `args` and explicit `env` entries in declaration order, including duplicate names. It stores resolved `configMapKeyRef` and `secretKeyRef` values as literals. Overrides from `x-kubernetes.environment` or Helm values replace only the last definition of each name |
 | Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
 | Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
@@ -892,6 +907,7 @@ for each affected image from the sample tables.
 | CronJob | Notice. The scheduler service mounts the Docker socket, see "CronJobs". A `livenessProbe` of a task container is ignored with another notice |
 | CronJob with `@every`, an invalid `schedule` or an invalid `timeZone` | Skip the CronJob and save it in `manifests` |
 | `completions` or `parallelism` above 1, or `status.podIP`, in a CronJob | Skip the field or variable |
+| Job with a native sidecar | Notice. The sidecar keeps running after the Job finishes. Stop it yourself |
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
@@ -900,7 +916,7 @@ for each affected image from the sample tables.
 | DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
 | Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
 | `grpc` liveness probe | Skip. `httpGet` and `tcpSocket` are converted, but skipped if the container has no port with the given name, or if the probe has no `host` and only another container of the pod declares the port |
-| Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm |
+| Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm. For native sidecars, `startupProbe` becomes the `healthcheck` (skipped with a warning if it cannot be converted), and `exec` probes are kept too |
 | Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
 | `runAsGroup` without `runAsUser` | Skip the group |
 | Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
@@ -929,8 +945,8 @@ for each affected image from the sample tables.
 | `build` | Skip when `image` is present. Missing `image` is an error |
 | Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
 | User or group names other than `root` | Skip each unsupported name with a warning. The user and group are checked independently |
-| `depends_on` targeting a long-running service | Skip the dependency. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
-| Shared one-shot dependency | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently |
+| `depends_on` targeting a long-running service | Skip the dependency, unless the target becomes a native sidecar in the same pod. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
+| Shared one-shot dependency or native sidecar | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently. Native sidecars keep their ports and probes |
 | No `ports`, `expose` or extension ports | Notice. No automatic Service |
 | Anonymous volumes | Notice. `<service>: mapped anonymous volume at <path> to emptyDir` means the volume lasts for the lifetime of the pod. This mapping passes `--strict` |
 | `/var/run/docker.sock`, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |

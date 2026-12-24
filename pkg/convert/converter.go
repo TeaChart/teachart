@@ -96,6 +96,7 @@ type converter struct {
 	serviceIdentities map[string]ServiceIdentity
 	secretEnv         map[string]map[string]bool
 	networkProbes     map[string]bool
+	startupChecks     map[string]bool
 	probeService      string
 	ingressService    string
 	subPathVolumes    map[string][]string
@@ -125,6 +126,7 @@ func newConverter(opts Options) *converter {
 		serviceIdentities: map[string]ServiceIdentity{},
 		secretEnv:         map[string]map[string]bool{},
 		networkProbes:     map[string]bool{},
+		startupChecks:     map[string]bool{},
 		subPathVolumes:    map[string][]string{},
 		skipped:           map[skipGroup][]string{},
 	}
@@ -399,10 +401,14 @@ func (c *converter) addPreInstallDependencies() {
 	}
 }
 func (c *converter) addDependency(svc *types.ServiceConfig, dependency string) {
+	addConditionalDependency(svc, dependency, conditionCompleted)
+}
+
+func addConditionalDependency(svc *types.ServiceConfig, dependency, condition string) {
 	if svc.DependsOn == nil {
 		svc.DependsOn = types.DependsOnConfig{}
 	}
-	svc.DependsOn[dependency] = types.ServiceDependency{Condition: conditionCompleted, Required: true}
+	svc.DependsOn[dependency] = types.ServiceDependency{Condition: condition, Required: true}
 }
 
 func (c *converter) freeServiceName(base string) string {

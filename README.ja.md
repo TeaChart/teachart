@@ -428,14 +428,15 @@ teachart lint ./mychart -p demo
 
 | Kubernetes のリソースまたはフィールド | Compose への変換結果 |
 |---|---|
-| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換 |
+| Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換（0 の場合は `scale: 0` も設定） |
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
 | Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
 | CronJob | スケジュールに従ってタスクを実行するサービス `<cronjob>-scheduler` と、`up` では起動しないタスク用サービス。「CronJob」を参照 |
 | initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
+| `restartPolicy: Always` の initContainers（ネイティブサイドカー） | サービスの命名は同じだが、`restart: always` を使い、レプリカ数はメインコンテナと同じ。後続のコンテナは `service_started` を条件に依存し、`startupProbe` を変換した場合の条件は `service_healthy`（下記を参照）。CronJob には別の規則を適用 |
 | image、command/args、env（ConfigMap/Secret の `valueFrom` と `envFrom` を含む）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 対応する Compose フィールド。env が参照する値は変換時に解決し、平文で書き込み |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
-| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`。「ヘルスチェック」を参照。`grpc` は警告を表示してスキップ |
+| livenessProbe（`exec`、`httpGet`、`tcpSocket`） | `healthcheck`。「ヘルスチェック」を参照。`grpc` は警告を表示してスキップ。ネイティブサイドカーでは `startupProbe` を優先 |
 | Service | 選択したワークロードのネットワークエイリアス。「ポートの公開」を参照 |
 | Service のポート | 「ポートの公開」の規則に従って公開 |
 | ボリュームとしてマウントする ConfigMap | `files/` 配下のディレクトリ全体を元のパスに読み取り専用でマウントし、Kubernetes が作成するシンボリックリンクも再現。`subPath` があれば該当キーのみを Compose の `configs` でマウント。例外は下記を参照 |
@@ -472,6 +473,11 @@ Job、初期化コンテナを持つワークロード、レプリカ数が 0 �
 追加する `depends_on` 項目には `service_healthy` と `required: false` を使います。待機先のサービスが unhealthy になるか終了した場合、Compose は警告を表示して続行します。
 一部のサービスだけをインストールする場合も、その初期化コンテナが待つサービスを起動します。
 これらの項目は `x-kubernetes.composeOnlyDependsOn` に記録され、Helm への逆変換時に省かれます。
+
+CronJob を除き、ネイティブサイドカー（`restartPolicy: Always` の初期化コンテナ）はメインコンテナと並行して動き続けます。Pod の `restartPolicy` に関係なく `restart: always` を使うため、終了すると必ず Docker が再起動しますが、メインコンテナは再起動しません。
+初期化コンテナの順序は変わりません。サイドカーは、その前にある通常の初期化コンテナの正常終了を待ちます。後続の初期化コンテナとメインコンテナはサイドカーの起動だけを待ち、`startupProbe` を変換した場合は healthy になるまで待ちます（「ヘルスチェック」を参照）。
+レプリカ数は 0 の場合も含めてメインコンテナと同じです。
+Job のメインコンテナが終了しても、Compose はサイドカーを自動停止できません。サイドカーは手動で停止するまで動き続けます。teachart は通知を表示しますが、`--strict` は失敗しません。`pre-install` Job を待つサービスは、そのメインコンテナだけを待ちます。
 
 共有しない `medium: Memory` ボリュームには元のサイズ制限とモード `01777` を設定した tmpfs を使い、ヘルパーは使いません。
 Compose が同じサービスを複数のレプリカに拡張する場合、各レプリカは個別の匿名ボリュームまたは tmpfs を使います。
@@ -567,7 +573,7 @@ Firefox など独自の証明書ストアを持つブラウザーでは、設定
 
 #### ヘルスチェック
 
-`httpGet` と `tcpSocket` の生存確認プローブはアプリケーションコンテナの中で実行しますが、イメージに `curl` やシェルは必要ありません。
+`httpGet` と `tcpSocket` の生存確認プローブと、ネイティブサイドカーの同じ種類の起動プローブは、アプリケーションコンテナの中で実行しますが、イメージに `curl` やシェルは必要ありません。
 一度だけ実行するサービス `teachart-probe`（名前が重複する場合は末尾に番号を付加）が、`curlimages/curl:8.17.0` から `curl`、`busybox` とそのライブラリを小さな名前付きボリュームにコピーします。
 これらのプローブを持つサービスは、このボリュームを `/.teachart-probe` に読み取り専用でマウントし、コピーの完了を待って起動します。該当するプローブがないプロジェクトには、このサービスを追加しません。
 
@@ -586,6 +592,12 @@ Firefox など独自の証明書ストアを持つブラウザーでは、設定
 | `start_period` | `initialDelaySeconds`。`startupProbe` があれば、その `initialDelaySeconds` と `periodSeconds` × `failureThreshold` も加算 |
 
 `exec` プローブでは `timeout` は `timeoutSeconds` のままで、`startupProbe` があっても `start_period` は延びません。
+
+CronJob を除き、ネイティブサイドカーに `startupProbe`（`exec`、`httpGet`、`tcpSocket`）があれば、そこから `healthcheck` を生成します。間隔、タイムアウト、再試行回数は上記の規則に従ってそのプローブから求め、`start_period` はその `initialDelaySeconds` です。後続のコンテナはサイドカーが healthy になるまで待ちます。
+
+- `livenessProbe` だけの場合は、そこからサイドカーの `healthcheck` を生成しますが、Kubernetes と同様に、後続のコンテナは healthy になるのを待ちません。
+- `grpc` など変換できない `startupProbe` は、警告を表示してスキップします。その場合、後続のコンテナはサイドカーの起動だけを待ち、`livenessProbe` を変換できればそこから `healthcheck` を生成します。
+- `startupProbe` が失敗し続けると、`up` は依存先が unhealthy であると報告して失敗し、メインコンテナは起動しません。Kubernetes ではサイドカーを再起動して再試行します。
 
 #### PVC のサブディレクトリ
 
@@ -664,7 +676,7 @@ rootless Docker などでソケットのパスが異なる場合は、`teachart 
 |---|---|
 | `schedule` | 5 フィールドの書式（`MON` などの英語の略称と `?` を含む）と、`@daily` などの別名に対応。`@every` を使う場合やスケジュールが無効な場合は、警告を表示して CronJob 全体をスキップ |
 | `timeZone` | 未設定の場合は、ホストのタイムゾーンに関係なく UTC を使用。夏時間に対応し、時計が進んで存在しなくなる時刻には実行せず、2 回現れる時刻には 2 回実行することがある。タイムゾーンの規則は変換時に固定されるため、規則が変わったら再度変換またはアップグレードする。新しい規則はシステムのタイムゾーンデータから、それがない場合は新しいバージョンの teachart から取得する。変換後の規則が対応するのは 2049 年末まで。タイムゾーンが無効な場合は、警告を表示して CronJob 全体をスキップ |
-| `suspend` | `true` の場合はスケジューラーのレプリカ数が 0 になり、タスクは実行されない。再開するには `false` にしてアップグレードする |
+| `suspend` | `true` の場合はスケジューラーのレプリカ数が 0 になり（`scale: 0` も設定）、タスクは実行されない。再開するには `false` にしてアップグレードする |
 | `concurrencyPolicy` | `Allow`（既定値）は前回の実行が終わっていなくても次を開始する。`Forbid` は今回の実行を見送り、ログに記録する。`Replace` は前回の実行を停止してから次を開始する |
 | `backoffLimit` | 失敗後の再試行回数（既定値 6）。間隔は 10 秒から始まり、最長 6 分まで倍に延びる。`restartPolicy: OnFailure` の場合も、再試行のたびに新しいコンテナを使う |
 | `activeDeadlineSeconds` | 再試行を含む 1 回の実行全体の制限時間。超過するとタスクを停止し、その実行は失敗となる |
@@ -748,6 +760,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` なし、`always` または `unless-stopped` | Deployment。レプリカ数は `deploy.replicas` または `scale`（既定値 1）。PVC を使う場合は `Recreate` |
 | `restart: "no"` または `on-failure` | 一度だけ実行するサービス。常駐サービスが直接、または一度だけ実行するサービスのみを経由して依存する場合、依存順に initContainer とボリュームを Pod に追加。別の常駐サービスに達したら、その先の依存関係はたどらない。どの Pod でも initContainer として使われなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
+| `x-kubernetes.container.sidecar: true` | 常駐サービスが直接、または一度だけ実行するサービスやこの印の付いた別のサービスを経由して依存する場合、その常駐サービスの `restartPolicy: Always` の initContainer になり、ポートとプローブを保持。Kubernetes が待つのは `startupProbe` だけなので、保存されていない場合、依存元の `service_healthy` 条件は警告を表示してスキップ。Job だけが使う場合など、依存する常駐サービスがなければ独立したワークロードのまま |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | イメージ、取得ポリシー（`Always`、`Never`、それ以外は `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 明示的な `env` 項目に書き込む際、Compose のリテラル値や Helm の上書き値に含まれる `$` を `$$` にエスケープし、Kubernetes が値をそのまま扱うようにする |
 | `user`（`uid` または `uid:gid`） | 数値の UID を `securityContext.runAsUser` に設定し、数値の GID も指定されていれば `runAsGroup` に設定。`root` は UID を 0 に設定し、`runAsGroup` は未設定のまま。`root:root` は UID と GID を両方とも 0 に設定 |
@@ -794,13 +807,14 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
-| 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う |
+| 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックと、`exec` を含むネイティブサイドカーのすべてのヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う。ただし、`startupProbe` が保存されたサイドカーは除く |
 | 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応、データのない Secret では `{}`）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret をファイルの現在の内容で復元する。`data` が `{}` の項目は復元されず、同じ名前で内容が異なる別の Secret がある場合に変換をエラーで終了させるためだけに使う。`manifest: true` は、CronJob が使う Secret など、`x-kubernetes.manifests` にも保存されている Secret を示す。この場合、ファイルを変更すると `manifests` の Secret に反映される。この指定がない場合、`manifests` にある同名の Secret と内容が異なると、変換はエラーで終了する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
 | 同じサービス | `podSecurityContext` は Pod レベルの `fsGroup`、`fsGroupChangePolicy`（`Always` または `OnRootMismatch`）、`supplementalGroups` を復元。対応する `group_add` の項目はスキップに数えない |
 | 同じサービス | `fileDirectories` は、ConfigMap または Secret のボリューム全体がマウントされていたコンテナ内のディレクトリのリスト。各項目は `path` と、任意の `secret: true`、`defaultMode`、`modes`（ファイルパスとモードの対応）を持つ。そのパスにマウントしたディレクトリと、その配下にマウントしたすべてのファイル（`configs`、`secrets`、`x-kubernetes.files`、単一ファイルのバインドマウント）は 1 つのボリュームに戻り、Kubernetes が作成するシンボリックリンクも復元される。ConfigMap と Secret の両方に由来する場合は `projected` ボリュームになる。プロジェクト外のファイルのバインドマウントはスキップ |
 | `services.<name>.x-kubernetes.container` | `pod` は元の Pod を識別する。Helm に戻す際、teachart は `pod` が同じ常駐 Compose サービスを複数のコンテナを持つ一つのワークロードにまとめ、0 から始まる `index` で元のコンテナ順を復元する |
 | 同じ `container` | `ports` に `containerPort`、`name`、`protocol` を記録。`primary: true` は最初の通常コンテナを示す。Service の転送先は復元された Pod になる。`pod` がない旧形式のプロジェクトでは、数値で指定した転送先ポートをどのコンテナも宣言していない場合、最初の通常コンテナに対応するサービスを使う |
+| 同じ `container` | `sidecar` はネイティブサイドカーを示す任意の真偽値（既定値 `false`）。Helm → Compose が設定し、自作の Compose ファイルでも使える。変換結果は上記のマッピング表を参照 |
 | 同じ `container` | `$(VAR)` 式や downward API 参照を保持するため、元の `command`、`args` と明示的な `env` 項目を保存。`env` は同名の項目も含めて宣言順を維持する。`configMapKeyRef` と `secretKeyRef` は解決した値をリテラルとして保存。`x-kubernetes.environment` や Helm の values で上書きされるのは、各変数名の最後の定義だけ |
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
@@ -887,6 +901,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | CronJob | 通知。スケジューラーのサービスが Docker ソケットをマウントする。「CronJob」を参照。タスクコンテナの `livenessProbe` は無視し、別の通知を表示 |
 | `@every` を使う CronJob、または `schedule` か `timeZone` が無効な CronJob | CronJob をスキップし `manifests` に保存 |
 | CronJob の 1 より大きい `completions` や `parallelism`、または `status.podIP` | フィールドまたは変数をスキップ |
+| ネイティブサイドカーを持つ Job | 通知。Job の終了後もサイドカーは動き続けるため、手動で停止する |
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
@@ -895,7 +910,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | DaemonSet、大規模な StatefulSet | 通知。DaemonSet は 1 レプリカ、StatefulSet は全レプリカを起動（10 を超えると CPU とメモリの使用量について通知） |
 | ワークロード名の重複 | 通知し、種類を小文字にして末尾に追加。それでも重複すればエラー |
 | `grpc` の生存確認プローブ | スキップ。`httpGet` と `tcpSocket` は変換するが、指定した名前のポートがコンテナにない場合や、`host` がなくポートを Pod 内の別のコンテナだけが宣言している場合はスキップ |
-| 準備確認・起動プローブ | Compose では警告なしで無視。ただし `startupProbe` は `httpGet` と `tcpSocket` の生存確認プローブの `start_period` を延ばす。`httpGet`、`tcpSocket`、`grpc` のプローブは Helm への逆変換用に `x-kubernetes` に保存 |
+| 準備確認・起動プローブ | Compose では警告なしで無視。ただし `startupProbe` は `httpGet` と `tcpSocket` の生存確認プローブの `start_period` を延ばす。`httpGet`、`tcpSocket`、`grpc` のプローブは Helm への逆変換用に `x-kubernetes` に保存。ネイティブサイドカーでは `startupProbe` が `healthcheck` になり（変換できなければ警告を表示してスキップ）、`exec` プローブも保存 |
 | `spec.nodeName` などその他の downward API フィールドや `resourceFieldRef` | Compose では変数をスキップ。Helm に戻すために元の参照を `x-kubernetes.container.env` に保存 |
 | `runAsUser` のない `runAsGroup` | グループをスキップ |
 | レンダリング結果に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。任意の参照がない場合は警告なし |
@@ -924,8 +939,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
 | 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |
 | `root` 以外のユーザー名またはグループ名 | ユーザーとグループを個別に確認し、未対応の名前ごとに警告を表示してスキップ |
-| 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。変換時に見つからない依存先は通知して無視。循環依存はエラー |
-| 複数のサービスが同じ一度限りの処理に依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略 |
+| 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。ただし、依存先が同じ Pod のネイティブサイドカーになる場合は除く。変換時に見つからない依存先は通知して無視。循環依存はエラー |
+| 複数のサービスが同じ一度限りの処理またはネイティブサイドカーに依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略。ネイティブサイドカーのポートとプローブは保持 |
 | `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
 | 匿名ボリューム | `<service>: mapped anonymous volume at <path> to emptyDir` と通知。ボリュームの寿命は Pod と同じ。この変換は `--strict` でも成功する |
 | `/var/run/docker.sock`、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |

@@ -100,6 +100,18 @@ func TestContainerPortPresence(t *testing.T) {
 	}
 }
 
+func TestContainerSidecar(t *testing.T) {
+	for _, sidecar := range []bool{true, false} {
+		w, err := DecodeService("proxy", map[string]any{Key: map[string]any{"container": map[string]any{"sidecar": sidecar}}})
+		require.NoError(t, err)
+		require.Equal(t, sidecar, w.Container.Sidecar)
+	}
+	for _, invalid := range []any{"true", 1, nil} {
+		_, err := DecodeService("proxy", map[string]any{Key: map[string]any{"container": map[string]any{"sidecar": invalid}}})
+		require.ErrorContains(t, err, "services.proxy.x-kubernetes.container.sidecar")
+	}
+}
+
 func TestStrictService(t *testing.T) {
 	for field, raw := range map[string]any{
 		"serviceAcount: unknown field":  map[string]any{"serviceAcount": "name"},

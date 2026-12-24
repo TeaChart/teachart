@@ -262,7 +262,7 @@ func (b *builder) security(u *unit) object {
 func (b *builder) probes(u *unit, c object) {
 	h := u.svc.HealthCheck
 	if u.ext.ComposeOnlyHealthcheck {
-		if h != nil && !h.Disable && u.ext.LivenessProbe == nil {
+		if h != nil && !h.Disable && u.ext.LivenessProbe == nil && (!u.native() || u.ext.StartupProbe == nil) {
 			b.warn(convert.WarningSkip, "%s: skipped healthcheck, it works only in Compose and x-kubernetes has no livenessProbe", u.key)
 		}
 	} else if h != nil && !h.Disable && len(h.Test) > 1 {
@@ -373,7 +373,10 @@ func (b *builder) container(workload, u *unit) {
 	if sec := b.security(u); len(sec) > 0 {
 		c["securityContext"] = sec
 	}
-	if u.used == 0 {
+	if u.native() && u.nested {
+		c["restartPolicy"] = "Always"
+	}
+	if u.used == 0 || u.native() {
 		if len(u.ext.Container.Ports) > 0 {
 			c["ports"] = u.ext.Container.Ports
 		} else if u.ext.Container.Ports == nil && len(u.ports) > 0 {

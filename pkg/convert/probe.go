@@ -85,7 +85,7 @@ func checkPodPort(pod corev1.PodSpec, ctr corev1.Container, number int) error {
 	}
 	others := slices.Clone(pod.Containers)
 	for _, init := range pod.InitContainers {
-		if init.RestartPolicy != nil && *init.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+		if isNativeSidecar(init) {
 			others = append(others, init)
 		}
 	}
@@ -235,8 +235,7 @@ func probeHeaders(headers []corev1.HTTPHeader) ([]string, error) {
 	return args, nil
 }
 
-func (c *converter) applyNetworkProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container) {
-	probe := ctr.LivenessProbe
+func (c *converter) applyNetworkProbe(svc *types.ServiceConfig, pod corev1.PodSpec, ctr corev1.Container, probe *corev1.Probe, field string) bool {
 	timeout := defaultInt32(probe.TimeoutSeconds, defaultProbeTimeoutSeconds)
 	kind := "tcpSocket"
 	var script string
@@ -248,13 +247,13 @@ func (c *converter) applyNetworkProbe(svc *types.ServiceConfig, pod corev1.PodSp
 		script, err = tcpProbeScript(pod, ctr, probe.TCPSocket, timeout)
 	}
 	if err != nil {
-		c.warn(WarningSkip, "skipped %s livenessProbe of service %s: %v", kind, svc.Name, err)
-		return
+		c.warn(WarningSkip, "skipped %s %s of service %s: %v", kind, field, svc.Name, err)
+		return false
 	}
 	check := healthCheck(probe, probeTest(script))
 	*check.Timeout += types.Duration(probeStartAllowance)
 	start := time.Duration(probe.InitialDelaySeconds) * time.Second
-	if startup := ctr.StartupProbe; startup != nil {
+	if startup := ctr.StartupProbe; startup != nil && startup != probe {
 		// Kubernetes runs the liveness probe only after the startup probe has succeeded.
 		period := defaultInt32(startup.PeriodSeconds, defaultProbePeriodSeconds)
 		failures := defaultInt32(startup.FailureThreshold, defaultProbeFailureThreshold)
@@ -265,6 +264,7 @@ func (c *converter) applyNetworkProbe(svc *types.ServiceConfig, pod corev1.PodSp
 	}
 	svc.HealthCheck = check
 	c.networkProbes[svc.Name] = true
+	return true
 }
 
 func (c *converter) addProbeTools() {

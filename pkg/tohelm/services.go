@@ -77,7 +77,7 @@ func (u *unit) containerPort(p xkube.Port) {
 		n = int(target)
 	}
 	if named {
-		for _, sidecar := range u.sidecars {
+		for _, sidecar := range u.companions() {
 			for _, port := range sidecar.ext.Container.Ports {
 				if port.Name == name {
 					return
@@ -142,7 +142,7 @@ func (u *unit) serves(port xkube.Port) bool {
 	if u.ownsTarget(port) {
 		return true
 	}
-	for _, sidecar := range u.sidecars {
+	for _, sidecar := range u.companions() {
 		if sidecar.ownsTarget(port) {
 			return true
 		}
@@ -226,7 +226,7 @@ func (b *builder) addServices() error {
 		}
 	}
 	for _, u := range b.workloads {
-		for _, sidecar := range u.sidecars {
+		for _, sidecar := range u.companions() {
 			ports, err := composePorts(sidecar)
 			if err != nil {
 				return err

@@ -45,9 +45,11 @@ type InheritedEnv struct {
 }
 
 type Container struct {
-	Pod     string         `json:"pod,omitempty"`
-	Index   int            `json:"index"`
-	Primary bool           `json:"primary,omitempty"`
+	Pod     string `json:"pod,omitempty"`
+	Index   int    `json:"index"`
+	Primary bool   `json:"primary,omitempty"`
+	// Sidecar marks a native sidecar: an init container with restartPolicy Always.
+	Sidecar bool           `json:"sidecar,omitempty"`
 	EnvFrom []InheritedEnv `json:"envFrom,omitempty"`
 	// Re-encoding corev1.EnvVar inserts a zero divisor into resourceFieldRef.
 	Env     []map[string]any       `json:"env,omitempty"`
