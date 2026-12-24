@@ -220,6 +220,10 @@ func (c *createOptions) scalePods(project *types.Project, identities map[string]
 	scales, named := map[podKey]int{}, map[podKey]bool{}
 	for name, id := range identities {
 		service, ok := project.Services[name]
+		if !ok {
+			// Regular containers outside the service selection may still run and need the shared sidecars.
+			service, ok = project.DisabledServices[name]
+		}
 		// The scheduler script of a CronJob starts the init containers itself.
 		if !ok || id.Init || strings.Contains(id.Workload, "/CronJob/") {
 			continue

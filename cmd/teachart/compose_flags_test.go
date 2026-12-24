@@ -207,6 +207,21 @@ func TestScaleFollowsPod(t *testing.T) {
 		}}
 		require.NoError(t, opts.adjustProject(project, identities))
 		assert.Equal(t, map[string]int{"idle-app": 1, "idle-init-proxy": 1}, serviceScales(project))
+
+		for scale, arg := range []string{"--scale=pair-app=0", "--scale=pair-app=1"} {
+			opts, err := parseInstallFlags(t, []string{arg})
+			require.NoError(t, err)
+			project := newProject()
+			worker := project.Services["pair-worker"]
+			delete(project.Services, "pair-worker")
+			project.DisabledServices = types.Services{"pair-worker": worker}
+			require.NoError(t, opts.adjustProject(project, identities))
+			want := maps.Clone(base)
+			delete(want, "pair-worker")
+			want["pair-app"] = scale
+			assert.Equal(t, want, serviceScales(project), arg)
+			assert.Equal(t, types.Services{"pair-worker": scaledService(2, types.RestartPolicyAlways)}, project.DisabledServices, arg)
+		}
 	})
 }
 
