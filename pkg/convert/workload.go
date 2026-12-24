@@ -347,7 +347,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 		Image:      ctr.Image,
 		WorkingDir: ctr.WorkingDir,
 	}
-	inherited := c.resolveEnvFrom(svc.Name, ctr.EnvFrom)
+	inherited := c.resolveEnvFrom(w.namespace, svc.Name, ctr.EnvFrom)
 	resolve := func(ip string) {
 		env, literals := c.environment(w, svc.Name, ctr.Env, inherited, ip)
 		svc.Environment = env
@@ -547,7 +547,7 @@ func (c *converter) secretEnvNames() map[string][]string {
 	return names
 }
 
-func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
+func (c *converter) resolveEnvFrom(namespace, service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
 	var inherited []corev1.EnvVar
 	index := map[string]int{}
 	set := func(key, value string) {
@@ -562,18 +562,18 @@ func (c *converter) resolveEnvFrom(service string, sources []corev1.EnvFromSourc
 	for _, from := range sources {
 		switch {
 		case from.ConfigMapRef != nil:
-			cm, ok := c.configMaps[from.ConfigMapRef.Name]
+			cm, ok := c.configMaps[namespace+"/"+from.ConfigMapRef.Name]
 			if !ok {
-				c.warnMissingReference(service, "ConfigMap", from.ConfigMapRef.Name, from.ConfigMapRef.Optional)
+				c.warnMissingReference(service, "ConfigMap", namespace, from.ConfigMapRef.Name, from.ConfigMapRef.Optional)
 				continue
 			}
 			for _, key := range sortedKeys(cm.Data) {
 				set(from.Prefix+key, cm.Data[key])
 			}
 		case from.SecretRef != nil:
-			secret, ok := c.secrets[from.SecretRef.Name]
+			secret, ok := c.secrets[namespace+"/"+from.SecretRef.Name]
 			if !ok {
-				c.warnMissingReference(service, "Secret", from.SecretRef.Name, from.SecretRef.Optional)
+				c.warnMissingReference(service, "Secret", namespace, from.SecretRef.Name, from.SecretRef.Optional)
 				continue
 			}
 			data := secretData(secret)
@@ -605,9 +605,9 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			set(variable.Name, expandValue(variable.Value, env))
 		case source.ConfigMapKeyRef != nil:
 			ref := source.ConfigMapKeyRef
-			cm, ok := c.configMaps[ref.Name]
+			cm, ok := c.configMaps[w.namespace+"/"+ref.Name]
 			if !ok {
-				c.warnMissingReference(service, "ConfigMap", ref.Name, ref.Optional)
+				c.warnMissingReference(service, "ConfigMap", w.namespace, ref.Name, ref.Optional)
 				continue
 			}
 			value, ok := cm.Data[ref.Key]
@@ -621,9 +621,9 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			ref := source.SecretKeyRef
 			// The previous release may have had the value even if it is missing now.
 			c.markSecretEnv(service, variable.Name)
-			secret, ok := c.secrets[ref.Name]
+			secret, ok := c.secrets[w.namespace+"/"+ref.Name]
 			if !ok {
-				c.warnMissingReference(service, "Secret", ref.Name, ref.Optional)
+				c.warnMissingReference(service, "Secret", w.namespace, ref.Name, ref.Optional)
 				continue
 			}
 			value, ok := secretData(secret)[ref.Key]
@@ -659,11 +659,11 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 	return env, literals
 }
 
-func (c *converter) warnMissingReference(service, kind, name string, optional *bool) {
+func (c *converter) warnMissingReference(service, kind, namespace, name string, optional *bool) {
 	if optional != nil && *optional {
 		return
 	}
-	c.warn(WarningSkip, "skipped environment of service %s: %s %s is not part of the rendered manifests", service, kind, name)
+	c.warn(WarningSkip, "skipped environment of service %s: %s %s is not part of the rendered manifests%s", service, kind, name, c.otherNamespaces(kind, namespace, name))
 }
 
 func (c *converter) warnMissingKey(service, variable, kind, name, key string, optional *bool) {

@@ -369,10 +369,7 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 	for _, job := range c.cronJobs {
 		w := job.workload
 		for _, key := range podReferences(w.pod) {
-			if own := w.namespace + "/" + key; c.references[own].raw != nil {
-				key = own
-			}
-			keep(key)
+			keep(w.namespace + "/" + key)
 		}
 		for _, volume := range w.pod.Volumes {
 			if volume.PersistentVolumeClaim == nil {

@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  message: {{ .Values.release.settings | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: token
+stringData:
+  message: {{ .Values.release.token | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: {{ .Values.team.namespace }}
+data:
+  message: {{ .Values.team.settings | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: token
+  namespace: {{ .Values.team.namespace }}
+stringData:
+  message: {{ .Values.team.token | quote }}

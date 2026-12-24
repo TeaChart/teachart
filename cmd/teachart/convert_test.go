@@ -462,6 +462,59 @@ func TestConvertStrictFailsAndWritesNothing(t *testing.T) {
 	assert.NoDirExists(t, outputDir)
 }
 
+func TestConvertStrictRejectsResourcesOfOtherNamespaces(t *testing.T) {
+	const manifests = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+data: {message: sample-settings-value}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: token}
+stringData: {message: sample-token-value}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: team-a}
+spec:
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      containers:
+      - name: api
+        image: app
+        env:
+        - {name: SETTINGS, valueFrom: {configMapKeyRef: {name: settings, key: message}}}
+        - {name: TOKEN, valueFrom: {secretKeyRef: {name: token, key: message}}}
+        volumeMounts: [{name: settings, mountPath: /settings}, {name: token, mountPath: /token}]
+      volumes:
+      - {name: settings, configMap: {name: settings}}
+      - {name: token, secret: {secretName: token}}
+`
+	dir := t.TempDir()
+	chart, outputDir := filepath.Join(dir, "chart"), filepath.Join(dir, "out")
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+	for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": manifests} {
+		require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+	}
+
+	stdout, stderr, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", outputDir, "--strict")
+	require.Error(t, err)
+	for _, warning := range []string{
+		"skipped environment of service api: ConfigMap settings is not part of the rendered manifests in namespace team-a, only in default",
+		"skipped environment of service api: Secret token is not part of the rendered manifests in namespace team-a, only in default",
+		"skipped ConfigMap volume settings of service api: not part of the rendered manifests in namespace team-a, only in default",
+		"skipped Secret volume token of service api: not part of the rendered manifests in namespace team-a, only in default",
+	} {
+		assert.ErrorContains(t, err, warning)
+	}
+	for _, value := range []string{"sample-settings-value", "sample-token-value"} {
+		assert.NotContains(t, stdout+stderr+err.Error(), value)
+	}
+	assert.NoDirExists(t, outputDir)
+}
+
 func TestConvertFailureDoesNotCreateOutputDir(t *testing.T) {
 	outputDir, _, _, err := convertHelmTestChart(t, "--set", "web.service.nodePort=99")
 	require.Error(t, err)

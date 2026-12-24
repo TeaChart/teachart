@@ -1,0 +1,28 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tick
+  namespace: {{ .Values.team.namespace }}
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: tick
+              image: {{ .Values.image | quote }}
+              command:
+                - sh
+                - -euc
+                - |
+                  echo "env settings=$SETTINGS"
+                  echo "env token=$TOKEN"
+                  echo "file settings=$(cat /settings/message)"
+                  echo "file token=$(cat /token/message)"
+              {{- include "namespaces-chart.inputs" . | nindent 14 }}
+          volumes:
+            {{- include "namespaces-chart.volumes" . | nindent 12 }}
