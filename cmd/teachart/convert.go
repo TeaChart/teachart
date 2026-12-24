@@ -5,7 +5,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/release"
@@ -98,9 +101,35 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 	if err := result.Prune(target, release.FileName, release.HistoryDirName); err != nil {
 		return errors.Wrap(err, "Remove stale files error")
 	}
+	noticeZeroReplicas(cmd.ErrOrStderr(), result)
 
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), outputDir)
 	return err
+}
+
+// noticeZeroReplicas is needed because Compose silently skips dependencies that are left at scale 0.
+func noticeZeroReplicas(w io.Writer, result *convert.Result) {
+	mains, inits := map[string][]string{}, map[string][]string{}
+	for _, name := range slices.Sorted(maps.Keys(result.ServiceIdentities)) {
+		svc, id := result.Project.Services[name], result.ServiceIdentities[name]
+		switch {
+		case svc.GetScale() != 0:
+		case id.Init:
+			inits[id.Workload] = append(inits[id.Workload], name)
+		default:
+			mains[id.Workload] = append(mains[id.Workload], name)
+		}
+	}
+	for _, workload := range slices.Sorted(maps.Keys(inits)) {
+		var command strings.Builder
+		command.WriteString("docker compose up -d")
+		for _, name := range slices.Concat(mains[workload], inits[workload]) {
+			command.WriteString(" --scale " + name + "=1")
+		}
+		_, kindAndName, _ := strings.Cut(workload, "/")
+		_, _ = fmt.Fprintf(w, "NOTICE: %s has 0 replicas. To start it, run `%s` in the output directory. Compose skips the services you leave out\n",
+			strings.Replace(kindAndName, "/", " ", 1), command.String())
+	}
 }
 
 // checkOutputDir returns the directory to write to, with symbolic links and junctions resolved.

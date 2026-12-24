@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -460,6 +461,81 @@ func TestConvertStrictFailsAndWritesNothing(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Ingress")
 	assert.NoDirExists(t, outputDir)
+}
+
+func TestConvertZeroReplicaNotice(t *testing.T) {
+	const (
+		migrate = "{name: migrate, image: busybox}"
+		proxy   = "{name: proxy, image: busybox, restartPolicy: Always}"
+		cronJob = `apiVersion: batch/v1
+kind: CronJob
+metadata: {name: web}
+spec:
+  schedule: "0 0 * * *"
+  suspend: true
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          initContainers: [` + migrate + `]
+          containers: [{name: web, image: busybox}]
+`
+	)
+	workload := func(kind string, replicas int, inits string, containers ...string) string {
+		manifest := fmt.Sprintf(`apiVersion: apps/v1
+kind: %s
+metadata: {name: web}
+spec:
+  replicas: %d
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      initContainers: [%s]
+      containers:
+`, kind, replicas, inits)
+		for _, name := range containers {
+			manifest += "      - {name: " + name + ", image: busybox}\n"
+		}
+		return manifest
+	}
+	notice := func(kind, scales string) string {
+		return "NOTICE: " + kind + " web has 0 replicas. To start it, run `docker compose up -d " + scales +
+			"` in the output directory. Compose skips the services you leave out\n"
+	}
+	for name, tc := range map[string]struct{ manifest, want string }{
+		"init container and sidecar": {workload("Deployment", 0, migrate+", "+proxy, "web"),
+			notice("Deployment", "--scale web=1 --scale web-init-migrate=1 --scale web-init-proxy=1")},
+		"init container": {workload("StatefulSet", 0, migrate, "web"),
+			notice("StatefulSet", "--scale web=1 --scale web-init-migrate=1")},
+		"sidecar": {workload("ReplicaSet", 0, proxy, "web"),
+			notice("ReplicaSet", "--scale web=1 --scale web-init-proxy=1")},
+		"several main containers": {workload("Deployment", 0, migrate, "worker", "server"),
+			notice("Deployment", "--scale web-server=1 --scale web-worker=1 --scale web-init-migrate=1")},
+		"only main containers": {manifest: workload("Deployment", 0, "", "web")},
+		"running":              {manifest: workload("Deployment", 1, migrate+", "+proxy, "web")},
+		"suspended CronJob":    {manifest: cronJob},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chart := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0o755))
+			for file, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": tc.manifest} {
+				require.NoError(t, os.WriteFile(filepath.Join(chart, file), []byte(content), 0o600))
+			}
+
+			_, stderr, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", filepath.Join(t.TempDir(), "out"), "--strict")
+			require.NoError(t, err)
+			if tc.want == "" {
+				assert.NotContains(t, stderr, "--scale")
+			} else {
+				assert.Equal(t, tc.want, stderr)
+			}
+
+			_, stderr = newTestProject(t).mustRun(newInstallCmd, "--dir", chart)
+			assert.NotContains(t, stderr, "--scale")
+		})
+	}
 }
 
 func TestConvertStrictRejectsResourcesOfOtherNamespaces(t *testing.T) {

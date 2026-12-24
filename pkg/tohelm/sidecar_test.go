@@ -68,6 +68,37 @@ spec:
 	require.Len(t, spec.Template.Spec.Containers, 1)
 }
 
+func TestRoundTripZeroReplicaInitContainers(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 1
+  template:
+    spec:
+      initContainers:
+        - {name: prepare, image: busybox}
+        - {name: proxy, image: envoy, restartPolicy: Always}
+        - {name: migrate, image: app}
+      containers: [{name: web, image: nginx}]
+`
+	running, err := Convert(produce(t, manifest), "")
+	require.NoError(t, err)
+	p := produce(t, strings.Replace(manifest, "replicas: 1", "replicas: 0", 1))
+	for name, svc := range p.Services {
+		require.Zero(t, svc.GetScale(), name)
+	}
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Equal(t, running.Warnings, r.Warnings)
+	docs := render(t, r)
+	require.Equal(t, []string{"Deployment/web"}, slices.Collect(maps.Keys(docs)))
+	spec := decode[apps.Deployment](t, docs, "Deployment/web").Spec
+	require.Zero(t, *spec.Replicas)
+	require.Equal(t, []string{"web-init-prepare", "+web-init-proxy", "web-init-migrate"}, initNames(t, spec.Template.Spec))
+	require.Len(t, spec.Template.Spec.Containers, 1)
+}
+
 func TestRoundTripNativeSidecarProbes(t *testing.T) {
 	for name, sidecar := range map[string]string{
 		"all probes": `
