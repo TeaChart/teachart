@@ -925,7 +925,8 @@ for each affected image from the sample tables.
 | Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm. For native sidecars, `startupProbe` becomes the `healthcheck` (skipped with a warning if it cannot be converted), and `exec` probes are kept too |
 | Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
 | `runAsGroup` without `runAsUser` | Skip the group |
-| ConfigMap or Secret missing from the workload's namespace in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Resources of the same name in other namespaces are not used, but the warning names those namespaces. Optional missing references are silent |
+| ConfigMap or Secret missing from the workload's namespace in rendered output | Skip the affected environment source, variable or volume. If other namespaces have a resource of that name, it is not used, but the warning names those namespaces. Optional missing references are silent |
+| Key missing from a ConfigMap or Secret in the workload's namespace | Skip the affected variable or mounted key. The warning names the key and the resource. Other namespaces are neither searched nor named. Optional missing references are silent |
 | Two ConfigMaps or two Secrets that would get the same directory under `files/` | Error. Nothing is written |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
 | `subPath` with no matching ConfigMap/Secret key, or a PVC `subPath` that is absolute or contains `..` | Skip the mount |

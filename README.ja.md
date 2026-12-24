@@ -918,7 +918,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 準備確認・起動プローブ | Compose では警告なしで無視。ただし `startupProbe` は `httpGet` と `tcpSocket` の生存確認プローブの `start_period` を延ばす。`httpGet`、`tcpSocket`、`grpc` のプローブは Helm への逆変換用に `x-kubernetes` に保存。ネイティブサイドカーでは `startupProbe` が `healthcheck` になり（変換できなければ警告を表示してスキップ）、`exec` プローブも保存 |
 | `spec.nodeName` などその他の downward API フィールドや `resourceFieldRef` | Compose では変数をスキップ。Helm に戻すために元の参照を `x-kubernetes.container.env` に保存 |
 | `runAsUser` のない `runAsGroup` | グループをスキップ |
-| レンダリング結果で、ワークロードの名前空間に ConfigMap や Secret がない、またはキーがない場合 | 該当する環境変数の取得元、変数、ボリューム、マウントするキーをスキップ。ほかの名前空間にある同名のリソースは使わないが、その名前空間を警告に表示。任意の参照がない場合は警告なし |
+| レンダリング結果で、ワークロードの名前空間に ConfigMap や Secret がない場合 | 該当する環境変数の取得元、変数、ボリュームをスキップ。ほかの名前空間に同名のリソースがあれば、それは使わないが、その名前空間を警告に表示。任意の参照がない場合は警告なし |
+| ワークロードの名前空間にある ConfigMap や Secret にキーがない場合 | 該当する変数、マウントするキーをスキップ。警告にはキーとリソースを表示し、ほかの名前空間は検索も表示もしない。任意の参照がない場合は警告なし |
 | 2 つの ConfigMap または 2 つの Secret の `files/` 配下のディレクトリが同じになる場合 | エラー。何も書き込まない |
 | 未定義のボリュームまたは未対応のボリューム種別 | マウントまたはボリュームをスキップ |
 | ConfigMap/Secret のキーに一致しない `subPath`、または絶対パスか `..` を含む PVC の `subPath` | マウントをスキップ |

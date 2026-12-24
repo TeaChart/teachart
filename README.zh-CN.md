@@ -913,7 +913,8 @@ make test-e2e-kind
 | 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用。对于原生 sidecar，`startupProbe` 会转为 `healthcheck`（无法转换时跳过并显示警告），`exec` 探针也会保存 |
 | `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
-| 渲染结果中，工作负载所在命名空间缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。不会使用其他命名空间的同名资源，但警告会列出这些命名空间。缺少可选引用时不提示 |
+| 渲染结果中，工作负载所在命名空间缺少 ConfigMap 或 Secret | 跳过受影响的环境变量来源、变量或卷。如果其他命名空间有同名资源，不会使用该资源，但警告会列出这些命名空间。缺少可选引用时不提示 |
+| 工作负载所在命名空间的 ConfigMap 或 Secret 缺少指定键 | 跳过受影响的变量或挂载的键。警告会列出键和资源，不涉及其他命名空间，也不会到其中查找。缺少可选引用时不提示 |
 | 两个 ConfigMap 或两个 Secret 会得到 `files/` 下的相同目录 | 报错，不写入任何文件 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
 | `subPath` 未匹配到 ConfigMap/Secret 的键，或 PVC 的 `subPath` 是绝对路径或包含 `..` | 跳过挂载 |
