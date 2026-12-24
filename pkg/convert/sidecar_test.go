@@ -259,7 +259,14 @@ func TestNativeSidecarReplicas(t *testing.T) {
 			}
 			require.NotNil(t, services["web-init-proxy"].Deploy.Resources.Limits)
 			assert.Equal(t, types.UnitBytes(64<<20), services["web-init-proxy"].Deploy.Resources.Limits.MemoryBytes)
-			assert.Nil(t, services["web-init-prepare"].Deploy)
+			prepare := services["web-init-prepare"]
+			if replicas == 0 {
+				require.NotNil(t, prepare.Deploy)
+				assert.Equal(t, new(0), prepare.Deploy.Replicas)
+				assert.Equal(t, new(0), prepare.Scale)
+			} else {
+				assert.Nil(t, prepare.Deploy)
+			}
 		})
 	}
 
