@@ -462,6 +462,12 @@ The helper carries `x-kubernetes.composeOnly: true`.
 Pods that mount a PVC by `subPath` also get this helper, whatever their user. It creates the missing sub-directories, because Docker does not. New ones get mode `0777`, or the group and
 `g+rwxs` if the pod sets `fsGroup` and a container needs non-root access. Existing files and directories keep their owner and mode.
 
+Workloads, including CronJobs, read ConfigMaps and Secrets only from their own namespace. A resource without a namespace belongs to the release namespace (`--namespace`).
+If the resource is missing there, the reference is skipped with a warning that names the other namespaces with a resource of that name, and `--strict` fails. `optional` references are skipped silently.
+Files are written to `files/configmap-<name>` and `files/secret-<name>`. Only when several namespaces have a resource of the same kind and name, the one in the release namespace keeps that name
+and the others use `<kind>-<namespace>_<name>`, for example `files/secret-team-a_token/`. If two resources would still get the same directory, such as ConfigMap `a` mounted with mode `0400` and ConfigMap `a-0400`,
+conversion fails and writes nothing.
+
 ConfigMap and Secret directories contain relative links such as `app.conf -> ..data/app.conf`. Copy the output with links preserved, for example
 with `cp -r` or `tar`. If the host cannot create symbolic links, as on Windows without Developer Mode or administrator rights, teachart prints a
 warning and mounts each file separately as `configs` or `secrets`. Programs that expect the links may then not work.
@@ -919,7 +925,8 @@ for each affected image from the sample tables.
 | Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm. For native sidecars, `startupProbe` becomes the `healthcheck` (skipped with a warning if it cannot be converted), and `exec` probes are kept too |
 | Other downward API fields such as `spec.nodeName`, or `resourceFieldRef` | Skip the variable in Compose. Keep the original reference in `x-kubernetes.container.env` for Helm |
 | `runAsGroup` without `runAsUser` | Skip the group |
-| Missing ConfigMap or Secret in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Optional missing references are silent |
+| ConfigMap or Secret missing from the workload's namespace in rendered output, or missing key | Skip the affected environment source, variable, volume or mounted key. Resources of the same name in other namespaces are not used, but the warning names those namespaces. Optional missing references are silent |
+| Two ConfigMaps or two Secrets that would get the same directory under `files/` | Error. Nothing is written |
 | Undefined volume or unsupported volume type | Skip the mount or volume |
 | `subPath` with no matching ConfigMap/Secret key, or a PVC `subPath` that is absolute or contains `..` | Skip the mount |
 | `subPath` on a `volumeClaimTemplates` volume installed by an earlier version | Skip the `subPath` and mount the whole volume. See "PVC sub-paths" for moving the data |

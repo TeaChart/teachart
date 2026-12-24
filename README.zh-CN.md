@@ -460,6 +460,11 @@ Pod 中的所有容器都会等它成功执行后再启动。该服务带有 `x-
 通过 `subPath` 挂载 PVC 的 Pod，无论使用什么用户，也都会有这个服务。Docker 不会自动创建子目录，因此由它创建缺少的子目录。新目录的权限为 `0777`；如果 Pod 设置了 `fsGroup` 且有容器以非 root 用户运行，
 则改为归该组所有并加上 `g+rwxs`。已有文件和目录的所有者和权限保持不变。
 
+工作负载（包括 CronJob）只从自己的命名空间读取 ConfigMap 和 Secret。未指定命名空间的资源属于发行版所在的命名空间（`--namespace`）。
+如果该命名空间中没有对应资源，则跳过该引用并显示警告，警告会列出有同名资源的其他命名空间，`--strict` 会失败。`optional` 引用直接跳过，不提示。
+文件写入 `files/configmap-<name>` 和 `files/secret-<name>`。只有多个命名空间中存在同类型的同名资源时，发行版所在命名空间的那一份保留该名称，其余使用 `<kind>-<namespace>_<name>`，例如 `files/secret-team-a_token/`。
+如果两个资源仍会得到相同的目录（例如以 `0400` 权限挂载的 ConfigMap `a` 和 ConfigMap `a-0400`），转换会报错并退出，不写入任何文件。
+
 ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/app.conf`。复制输出目录时需保留链接，例如使用 `cp -r` 或 `tar`。
 如果宿主机无法创建符号链接（例如 Windows 未启用开发者模式且没有管理员权限），teachart 会显示警告，并通过 `configs` 或 `secrets` 逐个挂载文件。此时依赖这些链接的程序可能无法工作。
 如果目录内还挂载了其他文件，该目录也会改为逐个文件挂载，并显示警告。
@@ -908,7 +913,8 @@ make test-e2e-kind
 | 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用。对于原生 sidecar，`startupProbe` 会转为 `healthcheck`（无法转换时跳过并显示警告），`exec` 探针也会保存 |
 | `spec.nodeName` 等其他 downward API 字段或 `resourceFieldRef` | 在 Compose 中跳过对应变量。原始引用保存在 `x-kubernetes.container.env` 供转回 Helm 时使用 |
 | 只有 `runAsGroup`，没有 `runAsUser` | 跳过组 ID |
-| 渲染结果缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。缺少可选引用时不提示 |
+| 渲染结果中，工作负载所在命名空间缺少 ConfigMap、Secret 或指定键 | 跳过受影响的环境变量来源、变量、卷或挂载的键。不会使用其他命名空间的同名资源，但警告会列出这些命名空间。缺少可选引用时不提示 |
+| 两个 ConfigMap 或两个 Secret 会得到 `files/` 下的相同目录 | 报错，不写入任何文件 |
 | 未定义的卷或不支持的卷类型 | 跳过挂载或卷 |
 | `subPath` 未匹配到 ConfigMap/Secret 的键，或 PVC 的 `subPath` 是绝对路径或包含 `..` | 跳过挂载 |
 | 旧版本安装的 `volumeClaimTemplates` 卷使用 `subPath` | 跳过 `subPath`，挂载整个卷。移动数据的方法见“PVC 子目录” |
