@@ -63,13 +63,30 @@ type unit struct {
 	init          []*unit
 	sidecars      []*unit
 	used          int
+	nested        bool  // runs as an init container of another unit
+	statefulSet   *unit // set on init services shared by the replicas of a StatefulSet
 	labels        map[string]string
 	ports         []object
 	inheritedFile string
 }
 
 func (u *unit) once() bool {
-	return u.ext.StatefulSet == nil && (u.svc.Restart == "no" || strings.SplitN(u.svc.Restart, ":", 2)[0] == "on-failure")
+	return !u.native() && u.ext.StatefulSet == nil && (u.svc.Restart == "no" || strings.SplitN(u.svc.Restart, ":", 2)[0] == "on-failure")
+}
+
+func (u *unit) native() bool { return u.ext.Container.Sidecar }
+
+func (u *unit) canInit() bool { return u.once() || u.native() }
+
+// companions returns the containers that run next to u in its pod.
+func (u *unit) companions() []*unit {
+	companions := slices.Clone(u.sidecars)
+	for _, c := range u.init {
+		if c.native() {
+			companions = append(companions, c)
+		}
+	}
+	return companions
 }
 
 // Helm → Compose always writes container.ports, even when the list is empty.
@@ -304,6 +321,10 @@ func (b *builder) plan() error {
 		if svc.Image == "" {
 			return fmt.Errorf("services.%s: image is required, build alone is unsupported", key)
 		}
+		if ext.Container.Sidecar {
+			// Pod metadata would make it a regular container of that pod.
+			ext.Container.Pod, ext.StatefulSet = "", nil
+		}
 		u := &unit{key: key, svc: svc, ext: ext, labels: map[string]string{}}
 		b.units[key] = u
 		if pod := ext.Container.Pod; pod != "" {
@@ -363,6 +384,7 @@ func (b *builder) plan() error {
 			return err
 		}
 	}
+	b.nestInitContainers(keys)
 	if err := b.validateDependencies(keys, dependencies); err != nil {
 		return err
 	}
@@ -371,7 +393,7 @@ func (b *builder) plan() error {
 		if u.key != key {
 			continue
 		}
-		if !u.once() {
+		if !u.once() && !u.nested {
 			b.collectInitContainers(u)
 		}
 		b.addFile(u.file(), "")
@@ -398,7 +420,7 @@ func (b *builder) plan() error {
 		if u.used > 1 {
 			b.warn(convert.WarningNotice, "%s runs as an initContainer in %d pods and will execute multiple times", key, u.used)
 		}
-		if len(u.svc.Ports)+len(u.svc.Expose)+len(u.ext.Ports)+len(u.ext.Container.Ports) > 0 {
+		if !u.native() && len(u.svc.Ports)+len(u.svc.Expose)+len(u.ext.Ports)+len(u.ext.Container.Ports) > 0 {
 			b.warn(convert.WarningSkip, "%s: skipped ports on initContainer", key)
 		}
 	}
@@ -443,8 +465,9 @@ func (b *builder) mergeGroup(group []*unit) error {
 		for dep := range u.svc.DependsOn {
 			if suffix, ok := strings.CutPrefix(dep, prefix); ok {
 				original := b.units[fmt.Sprintf("%s-%d-init-%s", s.Name, s.Ordinal, suffix)]
-				if original != nil && original.once() && b.units[dep] != nil && b.units[dep].once() {
+				if original != nil && original.canInit() && b.units[dep] != nil && b.units[dep].canInit() {
 					b.units[dep] = original
+					original.statefulSet = first
 				}
 			}
 		}
@@ -460,6 +483,41 @@ func (b *builder) mergeGroup(group []*unit) error {
 	}
 	s.Replicas = count
 	return nil
+}
+
+// nestInitContainers finds the services that collectInitContainers will add to another pod.
+func (b *builder) nestInitContainers(keys []string) {
+	var visit func(*unit)
+	visit = func(u *unit) {
+		for name := range u.svc.DependsOn {
+			if dep := b.units[name]; dep != nil && dep.canInit() && !dep.nested {
+				dep.nested = true
+				visit(dep)
+			}
+		}
+	}
+	for _, key := range keys {
+		if u := b.units[key]; u.key == key && !u.once() {
+			visit(u)
+			for _, c := range u.sidecars {
+				visit(c)
+			}
+		}
+	}
+}
+
+// startsBefore reports whether the pod itself starts dep before u, or needs no order between them.
+func (u *unit) startsBefore(dep *unit) bool {
+	switch {
+	case u == dep || dep.once():
+		return true
+	case dep.nested:
+		// A Job of its own does not contain dep.
+		return u.nested || !u.once()
+	default:
+		// Ordered replicas start after the previous one in Kubernetes too.
+		return u.native() && u.statefulSet == dep
+	}
 }
 
 func (b *builder) validateDependencies(keys []string, dependencies map[string]types.DependsOnConfig) error {
@@ -483,7 +541,7 @@ func (b *builder) validateDependencies(keys []string, dependencies map[string]ty
 			if err := visit(dep); err != nil {
 				return err
 			}
-			if !b.units[dep].once() && b.units[key] != b.units[dep] {
+			if !b.units[key].startsBefore(b.units[dep]) {
 				b.warn(convert.WarningSkip, "%s: skipped depends_on %s, Kubernetes does not guarantee startup order", key, dep)
 			}
 		}
@@ -504,7 +562,7 @@ func (b *builder) collectInitContainers(root *unit) {
 	visit = func(u *unit) {
 		for _, key := range slices.Sorted(maps.Keys(u.svc.DependsOn)) {
 			dep := b.units[key]
-			if dep == nil || !dep.once() || seen[dep] {
+			if dep == nil || !dep.canInit() || seen[dep] {
 				continue
 			}
 			seen[dep] = true
