@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: {{ .Values.team.namespace }}
+  labels:
+    app: api
+spec:
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: {{ .Values.image | quote }}
+          command:
+            {{- include "namespaces-chart.idle" . | nindent 12 }}
+          {{- include "namespaces-chart.inputs" . | nindent 10 }}
+      volumes:
+        {{- include "namespaces-chart.volumes" . | nindent 8 }}

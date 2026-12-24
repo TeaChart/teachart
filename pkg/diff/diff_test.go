@@ -126,6 +126,12 @@ func TestSecretFiles(t *testing.T) {
 			"files/secret-web-0400/nested: deleted (content hidden)\n", write(t, before, after, testOptions(t)))
 	})
 
+	t.Run("Helm with namespace", func(t *testing.T) {
+		before := Side{Helm: true, Files: []release.File{textFile("files/secret-team-a_token/message", "old-value")}}
+		after := Side{Helm: true, Files: []release.File{textFile("files/secret-team-a_token/message", "new-value")}}
+		assert.Equal(t, "files/secret-team-a_token/message: changed (content hidden)\n", write(t, before, after, testOptions(t)))
+	})
+
 	for name, file := range map[string]string{
 		"relative":    "./out/conf/pw.txt",
 		"placeholder": "${DIR:-./out}/conf/pw.txt",

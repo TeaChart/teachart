@@ -1,0 +1,11 @@
+image: alpine:3.25.1
+schedule: "* * * * *"
+
+release:
+  settings: sample-settings-of-default
+  token: fake-token-of-default
+
+team:
+  namespace: team-a
+  settings: sample-settings-of-team-a
+  token: fake-token-of-team-a
