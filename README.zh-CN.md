@@ -756,7 +756,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` 省略、`always` 或 `unless-stopped` | Deployment，副本数取 `deploy.replicas` 或 `scale`（默认 1）。挂载 PVC 时使用 `Recreate` |
 | `restart: "no"` 或 `on-failure` | 一次性服务。常驻服务直接依赖它，或仅通过其他一次性服务依赖它时，teachart 会按依赖顺序将对应的 initContainer 和卷加入 Pod。遇到另一个常驻服务时停止追踪该分支。未被任何 Pod 用作 initContainer 的一次性服务会转为 Job，重启策略分别为 `Never` 或 `OnFailure` |
-| `x-kubernetes.container.sidecar: true` | 常驻服务直接依赖该服务，或通过一次性服务或其他带此标记的服务依赖它时，它会成为该常驻服务中 `restartPolicy: Always` 的 initContainer，并保留端口和探针。如果没有常驻服务依赖它，例如只有 Job 使用它，则仍是独立的工作负载 |
+| `x-kubernetes.container.sidecar: true` | 常驻服务直接依赖该服务，或通过一次性服务或其他带此标记的服务依赖它时，它会成为该常驻服务中 `restartPolicy: Always` 的 initContainer，并保留端口和探针。Kubernetes 只等待它的 `startupProbe`，因此如果没有保存该探针，依赖它的服务所用的 `service_healthy` 条件会跳过并显示警告。如果没有常驻服务依赖它，例如只有 Job 使用它，则仍是独立的工作负载 |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | 镜像、拉取策略（`Always`、`Never`，其余为 `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 写入显式 `env` 条目时，teachart 将 Compose 字面值和 Helm 覆盖值中的 `$` 转义为 `$$`，使 Kubernetes 保留其原值 |
 | `user`（`uid` 或 `uid:gid`） | 数字 UID 写入 `securityContext.runAsUser`，提供数字 GID 时写入 `runAsGroup`。`root` 将 UID 设为 0，不设置 `runAsGroup`。`root:root` 将 UID 和 GID 都设为 0 |
@@ -934,8 +934,8 @@ make test-e2e-kind
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
 | `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
-| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
-| 多个服务依赖同一个一次性服务 | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
+| 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为同一 Pod 中的原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
+| 多个服务依赖同一个一次性服务或原生 sidecar | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
 | 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
 | 匿名卷 | 提示 `<service>: mapped anonymous volume at <path> to emptyDir`。卷的生命周期与 Pod 相同。此映射可通过 `--strict` 检查 |
 | `/var/run/docker.sock`、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |

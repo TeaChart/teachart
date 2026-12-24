@@ -265,3 +265,94 @@ func TestNativeSidecarPorts(t *testing.T) {
 	require.Equal(t, []core.ContainerPort{{Name: "proxy", ContainerPort: 8080}}, pod.InitContainers[1].Ports)
 	require.Empty(t, pod.Containers[0].Ports)
 }
+
+func TestSharedNativeSidecar(t *testing.T) {
+	probe := func(command string) object { return object{"exec": object{"command": []string{command}}} }
+	proxy := composeService("always", object{"sidecar": true, "ports": []object{{"name": "proxy", "containerPort": 8080}}})
+	ext := proxy.Extensions[xkube.Key].(object)
+	ext["startupProbe"], ext["livenessProbe"], ext["readinessProbe"] = probe("started"), probe("live"), probe("ready")
+	r, err := Convert(&types.Project{Name: "demo", Services: types.Services{
+		"web":   composeService("always", nil, "proxy"),
+		"api":   composeService("always", nil, "proxy"),
+		"proxy": proxy,
+	}}, "")
+	require.NoError(t, err)
+	require.Contains(t, r.Warnings, convert.Warning{Kind: convert.WarningNotice, Message: "proxy runs as a native sidecar in 2 pods, one copy in each"})
+	require.Empty(t, warningsWith(r, "multiple times"))
+	require.Empty(t, warningsWith(r, "skipped"))
+	docs := render(t, r)
+	require.Len(t, docs, 2)
+	for _, name := range []string{"web", "api"} {
+		pod := decode[apps.Deployment](t, docs, "Deployment/"+name).Spec.Template.Spec
+		require.Equal(t, []string{"+proxy"}, initNames(t, pod))
+		c := pod.InitContainers[0]
+		require.Equal(t, []core.ContainerPort{{Name: "proxy", ContainerPort: 8080}}, c.Ports)
+		require.Equal(t, []string{"started"}, c.StartupProbe.Exec.Command)
+		require.Equal(t, []string{"live"}, c.LivenessProbe.Exec.Command)
+		require.Equal(t, []string{"ready"}, c.ReadinessProbe.Exec.Command)
+	}
+}
+
+func TestNativeSidecarHealthyCondition(t *testing.T) {
+	healthy := func(svc types.ServiceConfig, name string) types.ServiceConfig {
+		svc.DependsOn[name] = types.ServiceDependency{Condition: types.ServiceConditionHealthy, Required: true}
+		return svc
+	}
+	const skipped = ": skipped condition service_healthy of depends_on proxy, the native sidecar has no startupProbe in x-kubernetes"
+	for _, startupProbe := range []bool{false, true} {
+		proxy := composeService("always", object{"sidecar": true})
+		proxy.HealthCheck = &types.HealthCheckConfig{Test: types.HealthCheckTest{"CMD", "ready"}}
+		want := []string{"task: skipped depends_on proxy, Kubernetes does not guarantee startup order"}
+		if startupProbe {
+			proxy.Extensions[xkube.Key].(object)["startupProbe"] = object{"exec": object{"command": []string{"ready"}}}
+		} else {
+			want = append(want, "migrate"+skipped, "web"+skipped)
+		}
+		r, err := Convert(&types.Project{Name: "demo", Services: types.Services{
+			"web":     healthy(composeService("always", nil, "migrate"), "proxy"),
+			"migrate": healthy(composeService("no", nil), "proxy"),
+			"started": composeService("always", nil, "proxy"),
+			"task":    healthy(composeService("no", nil), "proxy"),
+			"proxy":   proxy,
+		}}, "")
+		require.NoError(t, err)
+		var got []string
+		for _, w := range r.Warnings {
+			if w.Kind == convert.WarningSkip {
+				got = append(got, w.Message)
+			}
+		}
+		require.ElementsMatch(t, want, got)
+		pod := decode[apps.Deployment](t, render(t, r), "Deployment/web").Spec.Template.Spec
+		require.Equal(t, startupProbe, pod.InitContainers[0].StartupProbe != nil)
+	}
+}
+
+func TestNativeSidecarHealthyConditionInReplicas(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: 2
+  serviceName: db
+  template:
+    spec:
+      initContainers:
+        - {name: proxy, image: envoy, restartPolicy: Always, startupProbe: {exec: {command: [ready]}}}
+        - {name: prepare, image: busybox}
+      containers: [{name: db, image: postgres}, {name: agent, image: agent}]
+`
+	p := produce(t, manifest)
+	require.Equal(t, types.ServiceConditionHealthy, p.Services["db-1-db"].DependsOn["db-1-init-proxy"].Condition)
+	r, err := Convert(p, "")
+	require.NoError(t, err)
+	require.Empty(t, warningsWith(r, "service_healthy"))
+
+	for _, name := range []string{"db-0-init-proxy", "db-1-init-proxy"} {
+		delete(p.Services[name].Extensions[xkube.Key].(object), "startupProbe")
+	}
+	r, err = Convert(p, "")
+	require.NoError(t, err)
+	const skipped = ": skipped condition service_healthy of depends_on db-0-init-proxy, the native sidecar has no startupProbe in x-kubernetes"
+	require.ElementsMatch(t, []string{"db-0-db" + skipped, "db-0-agent" + skipped, "db-0-init-prepare" + skipped}, warningsWith(r, "service_healthy"))
+}

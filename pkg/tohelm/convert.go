@@ -43,6 +43,7 @@ type builder struct {
 	renderDir   string
 	top         xkube.Project
 	units       map[string]*unit
+	replicas    map[string]bool // services of the further replicas of a StatefulSet
 	workloads   []*unit
 	persistence object
 	volumes     map[string]xkube.Volume
@@ -161,7 +162,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 	b := &builder{
 		Result:  Result{Files: map[string]string{}},
 		project: project, renderDir: renderDir, top: top,
-		units: map[string]*unit{}, services: map[string]object{},
+		units: map[string]*unit{}, replicas: map[string]bool{}, services: map[string]object{},
 		resources:   map[string]string{},
 		preserved:   map[string]bool{},
 		persistence: object{}, volumes: map[string]xkube.Volume{}, claims: map[string]string{},
@@ -417,7 +418,10 @@ func (b *builder) plan() error {
 			b.workloads = append(b.workloads, u)
 			continue
 		}
-		if u.used > 1 {
+		switch {
+		case u.used > 1 && u.native():
+			b.warn(convert.WarningNotice, "%s runs as a native sidecar in %d pods, one copy in each", key, u.used)
+		case u.used > 1:
 			b.warn(convert.WarningNotice, "%s runs as an initContainer in %d pods and will execute multiple times", key, u.used)
 		}
 		if !u.native() && len(u.svc.Ports)+len(u.svc.Expose)+len(u.ext.Ports)+len(u.ext.Container.Ports) > 0 {
@@ -457,8 +461,10 @@ func (b *builder) mergeGroup(group []*unit) error {
 			first.sidecars = append(first.sidecars, u.sidecars...)
 		}
 		b.units[u.key] = first
+		b.replicas[u.key] = ordinal != s.Ordinal
 		for _, c := range u.sidecars {
 			b.units[c.key] = first
+			b.replicas[c.key] = ordinal != s.Ordinal
 		}
 		// Each expanded pod depends on its own copy of the same init services.
 		prefix := fmt.Sprintf("%s-%d-init-", s.Name, ordinal)
@@ -467,6 +473,7 @@ func (b *builder) mergeGroup(group []*unit) error {
 				original := b.units[fmt.Sprintf("%s-%d-init-%s", s.Name, s.Ordinal, suffix)]
 				if original != nil && original.canInit() && b.units[dep] != nil && b.units[dep].canInit() {
 					b.units[dep] = original
+					b.replicas[dep] = dep != original.key
 					original.statefulSet = first
 				}
 			}
@@ -541,8 +548,11 @@ func (b *builder) validateDependencies(keys []string, dependencies map[string]ty
 			if err := visit(dep); err != nil {
 				return err
 			}
-			if !b.units[key].startsBefore(b.units[dep]) {
+			target := b.units[dep]
+			if !b.units[key].startsBefore(target) {
 				b.warn(convert.WarningSkip, "%s: skipped depends_on %s, Kubernetes does not guarantee startup order", key, dep)
+			} else if dependencies[key][dep].Condition == types.ServiceConditionHealthy && target.native() && target.nested && target.ext.StartupProbe == nil && !b.replicas[key] {
+				b.warn(convert.WarningSkip, "%s: skipped condition service_healthy of depends_on %s, the native sidecar has no startupProbe in x-kubernetes", key, dep)
 			}
 		}
 		stack = stack[:len(stack)-1]

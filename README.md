@@ -764,7 +764,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` omitted, `always` or `unless-stopped` | Deployment with `deploy.replicas` or `scale` (default 1). Uses `Recreate` with a PVC |
 | `restart: "no"` or `on-failure` | A one-shot service becomes an initContainer in each long-running service that depends on it directly or through other one-shot services. teachart adds initContainers and their volumes in dependency order and stops at another long-running service. A one-shot service never used as an initContainer becomes a Job with `Never` or `OnFailure` respectively |
-| `x-kubernetes.container.sidecar: true` | The service becomes an initContainer with `restartPolicy: Always` in each long-running service that depends on it directly or through one-shot or other marked services. It keeps its ports and probes. If no long-running service depends on it, for example because only a Job uses it, it stays a separate workload |
+| `x-kubernetes.container.sidecar: true` | The service becomes an initContainer with `restartPolicy: Always` in each long-running service that depends on it directly or through one-shot or other marked services. It keeps its ports and probes. Kubernetes waits only for its `startupProbe`, so without a saved one, the `service_healthy` condition of services that depend on it is skipped with a warning. If no long-running service depends on it, for example because only a Job uses it, it stays a separate workload |
 | `image`, `pull_policy`, `entrypoint`, `command`, `working_dir` | Image, pull policy (`Always`, `Never`, otherwise `IfNotPresent`), `command`, `args`, `workingDir` |
 | `environment`, `env_file` | In explicit `env` entries, teachart escapes `$` as `$$` in literal Compose values and Helm overrides so Kubernetes keeps them literal |
 | `user` (`uid` or `uid:gid`) | Numeric IDs set `securityContext.runAsUser` and, if supplied, `runAsGroup`. `root` sets UID 0 and leaves `runAsGroup` unset. `root:root` sets both UID and GID to 0 |
@@ -945,8 +945,8 @@ for each affected image from the sample tables.
 | `build` | Skip when `image` is present. Missing `image` is an error |
 | Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
 | User or group names other than `root` | Skip each unsupported name with a warning. The user and group are checked independently |
-| `depends_on` targeting a long-running service | Skip the dependency, unless the target becomes a native sidecar. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
-| Shared one-shot dependency | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently. Native sidecars keep their ports and probes |
+| `depends_on` targeting a long-running service | Skip the dependency, unless the target becomes a native sidecar in the same pod. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
+| Shared one-shot dependency or native sidecar | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently. Native sidecars keep their ports and probes |
 | No `ports`, `expose` or extension ports | Notice. No automatic Service |
 | Anonymous volumes | Notice. `<service>: mapped anonymous volume at <path> to emptyDir` means the volume lasts for the lifetime of the pod. This mapping passes `--strict` |
 | `/var/run/docker.sock`, unsupported mount types such as `tmpfs` | Skip the mount. Excluding its target explicitly avoids the skip. An unmatched `excludeVolumes` path gives a notice |

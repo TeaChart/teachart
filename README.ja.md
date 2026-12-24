@@ -760,7 +760,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 |---|---|
 | `restart` なし、`always` または `unless-stopped` | Deployment。レプリカ数は `deploy.replicas` または `scale`（既定値 1）。PVC を使う場合は `Recreate` |
 | `restart: "no"` または `on-failure` | 一度だけ実行するサービス。常駐サービスが直接、または一度だけ実行するサービスのみを経由して依存する場合、依存順に initContainer とボリュームを Pod に追加。別の常駐サービスに達したら、その先の依存関係はたどらない。どの Pod でも initContainer として使われなければ Job に変換し、再起動ポリシーはそれぞれ `Never` または `OnFailure` |
-| `x-kubernetes.container.sidecar: true` | 常駐サービスが直接、または一度だけ実行するサービスやこの印の付いた別のサービスを経由して依存する場合、その常駐サービスの `restartPolicy: Always` の initContainer になり、ポートとプローブを保持。Job だけが使う場合など、依存する常駐サービスがなければ独立したワークロードのまま |
+| `x-kubernetes.container.sidecar: true` | 常駐サービスが直接、または一度だけ実行するサービスやこの印の付いた別のサービスを経由して依存する場合、その常駐サービスの `restartPolicy: Always` の initContainer になり、ポートとプローブを保持。Kubernetes が待つのは `startupProbe` だけなので、保存されていない場合、依存元の `service_healthy` 条件は警告を表示してスキップ。Job だけが使う場合など、依存する常駐サービスがなければ独立したワークロードのまま |
 | `image`、`pull_policy`、`entrypoint`、`command`、`working_dir` | イメージ、取得ポリシー（`Always`、`Never`、それ以外は `IfNotPresent`）、`command`、`args`、`workingDir` |
 | `environment`、`env_file` | 明示的な `env` 項目に書き込む際、Compose のリテラル値や Helm の上書き値に含まれる `$` を `$$` にエスケープし、Kubernetes が値をそのまま扱うようにする |
 | `user`（`uid` または `uid:gid`） | 数値の UID を `securityContext.runAsUser` に設定し、数値の GID も指定されていれば `runAsGroup` に設定。`root` は UID を 0 に設定し、`runAsGroup` は未設定のまま。`root:root` は UID と GID を両方とも 0 に設定 |
@@ -939,8 +939,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
 | 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |
 | `root` 以外のユーザー名またはグループ名 | ユーザーとグループを個別に確認し、未対応の名前ごとに警告を表示してスキップ |
-| 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。ただし、依存先がネイティブサイドカーになる場合は除く。変換時に見つからない依存先は通知して無視。循環依存はエラー |
-| 複数のサービスが同じ一度限りの処理に依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略。ネイティブサイドカーのポートとプローブは保持 |
+| 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。ただし、依存先が同じ Pod のネイティブサイドカーになる場合は除く。変換時に見つからない依存先は通知して無視。循環依存はエラー |
+| 複数のサービスが同じ一度限りの処理またはネイティブサイドカーに依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略。ネイティブサイドカーのポートとプローブは保持 |
 | `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
 | 匿名ボリューム | `<service>: mapped anonymous volume at <path> to emptyDir` と通知。ボリュームの寿命は Pod と同じ。この変換は `--strict` でも成功する |
 | `/var/run/docker.sock`、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |
