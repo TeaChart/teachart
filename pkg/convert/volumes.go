@@ -313,7 +313,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 		}
 		podVolumes[volume.Name] = volume
 	}
-	linked := c.linkedDirectories(podVolumes, ctr.VolumeMounts)
+	linked := c.linkedDirectories(w.namespace, podVolumes, ctr.VolumeMounts)
 
 	for _, mount := range ctr.VolumeMounts {
 		if name, found := w.claimVolumes[mount.Name]; found {
@@ -334,11 +334,11 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 		switch {
 		case volume.ConfigMap != nil:
-			if err := c.mountConfigMap(svc, volume, mount, linked); err != nil {
+			if err := c.mountConfigMap(svc, w.namespace, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.Secret != nil:
-			if err := c.mountSecret(svc, volume, mount, linked); err != nil {
+			if err := c.mountSecret(svc, w.namespace, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.PersistentVolumeClaim != nil:
@@ -578,28 +578,35 @@ func configMapData(cm corev1.ConfigMap) map[string][]byte {
 	return content
 }
 
-func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
+func (c *converter) mountConfigMap(svc *types.ServiceConfig, namespace string, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.ConfigMap
-	cm, ok := c.configMaps[source.Name]
+	cm, ok := c.configMaps[namespace+"/"+source.Name]
 	if !ok {
-		c.warnMissingVolumeSource(svc, "ConfigMap", source.Name, source.Optional)
+		c.warnMissingVolumeSource(svc, "ConfigMap", namespace, source.Name, source.Optional)
 		return nil
 	}
 	content := configMapData(cm)
 	if err := checkFileNames("ConfigMap", source.Name, content); err != nil {
 		return err
 	}
+	origin := fileSource{"ConfigMap", namespace, source.Name}
+	artifact, err := c.artifactName(origin)
+	if err != nil {
+		return err
+	}
 	entries := c.fileEntries(svc, "ConfigMap", source.Name, content, source.Items, source.DefaultMode, configFileMode, source.Optional)
 	if isFileDirectory(volume, mount) && len(entries) > 0 {
 		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
-			c.mountDirectory(svc, "configmap-"+source.Name, configFileMode, entries, content, mount, points)
-			return nil
+			return c.mountDirectory(svc, origin, artifact, configFileMode, entries, content, mount, points)
 		}
 		c.warnSplitDirectory(svc, mount)
 	}
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
-		dir := fileDir("configmap-"+source.Name, entry.mode, configFileMode)
+		dir := fileDir(artifact, entry.mode, configFileMode)
+		if err := c.claimDirectory(dir, origin); err != nil {
+			return err
+		}
 		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if err := c.registerConfig(name, fileRef); err != nil {
@@ -611,28 +618,35 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, volume corev1.Volum
 	return nil
 }
 
-func (c *converter) mountSecret(svc *types.ServiceConfig, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
+func (c *converter) mountSecret(svc *types.ServiceConfig, namespace string, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.Secret
-	secret, ok := c.secrets[source.SecretName]
+	secret, ok := c.secrets[namespace+"/"+source.SecretName]
 	if !ok {
-		c.warnMissingVolumeSource(svc, "Secret", source.SecretName, source.Optional)
+		c.warnMissingVolumeSource(svc, "Secret", namespace, source.SecretName, source.Optional)
 		return nil
 	}
 	content := secretData(secret)
 	if err := checkFileNames("Secret", source.SecretName, content); err != nil {
 		return err
 	}
+	origin := fileSource{"Secret", namespace, source.SecretName}
+	artifact, err := c.artifactName(origin)
+	if err != nil {
+		return err
+	}
 	entries := c.fileEntries(svc, "Secret", source.SecretName, content, source.Items, source.DefaultMode, secretFileMode, source.Optional)
 	if isFileDirectory(volume, mount) && len(entries) > 0 {
 		if points, ok := linked[path.Clean(mount.MountPath)]; ok {
-			c.mountDirectory(svc, "secret-"+source.SecretName, secretFileMode, entries, content, mount, points)
-			return nil
+			return c.mountDirectory(svc, origin, artifact, secretFileMode, entries, content, mount, points)
 		}
 		c.warnSplitDirectory(svc, mount)
 	}
 
 	for _, entry := range selectEntries(entries, mount.SubPath) {
-		dir := fileDir("secret-"+source.SecretName, entry.mode, secretFileMode)
+		dir := fileDir(artifact, entry.mode, secretFileMode)
+		if err := c.claimDirectory(dir, origin); err != nil {
+			return err
+		}
 		fileRef := c.registerFile(dir, entry.key, content[entry.key], entry.mode)
 		name := dir + "-" + entry.key
 		if existing, exists := c.secretsC[name]; exists && existing.File != fileRef {
@@ -673,16 +687,17 @@ func checkItemPaths(volume corev1.Volume) error {
 	return nil
 }
 
+func isInvalidFileName(name string) bool {
+	return name == "" || name == "." || strings.HasPrefix(name, "..") || strings.ContainsAny(name, `/\`)
+}
+
 // checkFileNames rejects names that Kubernetes does not allow and that would change the output path.
 func checkFileNames(kind, name string, content map[string][]byte) error {
-	invalid := func(name string) bool {
-		return name == "" || name == "." || strings.HasPrefix(name, "..") || strings.ContainsAny(name, `/\`)
-	}
-	if invalid(name) {
+	if isInvalidFileName(name) {
 		return fmt.Errorf("%s name %q cannot be used as a file name", kind, name)
 	}
 	for _, key := range sortedKeys(content) {
-		if invalid(key) {
+		if isInvalidFileName(key) {
 			return fmt.Errorf("key %q of %s %s cannot be used as a file name", key, kind, name)
 		}
 	}
@@ -748,11 +763,11 @@ func (c *converter) warnMissingSubPath(svc *types.ServiceConfig, mount corev1.Vo
 	c.warn(WarningSkip, "skipped volume mount %s of service %s: subPath %s matches no key", mount.Name, svc.Name, mount.SubPath)
 }
 
-func (c *converter) warnMissingVolumeSource(svc *types.ServiceConfig, kind, name string, optional *bool) {
+func (c *converter) warnMissingVolumeSource(svc *types.ServiceConfig, kind, namespace, name string, optional *bool) {
 	if optional != nil && *optional {
 		return
 	}
-	c.warn(WarningSkip, "skipped %s volume %s of service %s: not part of the rendered manifests", kind, name, svc.Name)
+	c.warn(WarningSkip, "skipped %s volume %s of service %s: not part of the rendered manifests%s", kind, name, svc.Name, c.otherNamespaces(kind, namespace, name))
 }
 
 func (c *converter) registerFile(dir, key string, content []byte, mode os.FileMode) string {

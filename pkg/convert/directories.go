@@ -45,13 +45,13 @@ func topName(file string) string {
 	return top
 }
 
-func (c *converter) topNames(volume corev1.Volume) map[string]bool {
+func (c *converter) topNames(namespace string, volume corev1.Volume) map[string]bool {
 	var items []corev1.KeyToPath
 	var content map[string][]byte
 	if source := volume.ConfigMap; source != nil {
-		items, content = source.Items, configMapData(c.configMaps[source.Name])
+		items, content = source.Items, configMapData(c.configMaps[namespace+"/"+source.Name])
 	} else {
-		items, content = volume.Secret.Items, secretData(c.secrets[volume.Secret.SecretName])
+		items, content = volume.Secret.Items, secretData(c.secrets[namespace+"/"+volume.Secret.SecretName])
 	}
 	names := map[string]bool{}
 	if len(items) == 0 {
@@ -81,7 +81,7 @@ func mountsFile(volume corev1.Volume, mount corev1.VolumeMount) bool {
 
 // linkedDirectories maps each directory that can be mounted whole, having no other files mounted inside,
 // to the mount points it must contain, because Docker cannot create them in a read-only directory.
-func (c *converter) linkedDirectories(volumes map[string]corev1.Volume, mounts []corev1.VolumeMount) map[string][]string {
+func (c *converter) linkedDirectories(namespace string, volumes map[string]corev1.Volume, mounts []corev1.VolumeMount) map[string][]string {
 	linked := map[string][]string{}
 	if c.opts.NoSymlinks {
 		return linked
@@ -97,7 +97,7 @@ func (c *converter) linkedDirectories(volumes map[string]corev1.Volume, mounts [
 			continue
 		}
 		prefix := strings.TrimSuffix(mount.MountPath, "/") + "/"
-		names := c.topNames(volumes[mount.Name])
+		names := c.topNames(namespace, volumes[mount.Name])
 		var points []string
 		whole := true
 		for _, nested := range mounts {
@@ -125,9 +125,9 @@ func (c *converter) linkedDirectories(volumes map[string]corev1.Volume, mounts [
 
 // mountDirectory mounts all entries as one directory with the links that kubelet creates:
 // each name points into ..data. The links are relative, so the project can be moved.
-func (c *converter) mountDirectory(svc *types.ServiceConfig, name string, defaultMode os.FileMode, entries []fileEntry, content map[string][]byte, mount corev1.VolumeMount, points []string) {
+func (c *converter) mountDirectory(svc *types.ServiceConfig, source fileSource, name string, defaultMode os.FileMode, entries []fileEntry, content map[string][]byte, mount corev1.VolumeMount, points []string) error {
 	if len(entries) == 0 {
-		return
+		return nil
 	}
 	complete := len(points) == 0 && len(entries) == len(content)
 	hash := sha256.New()
@@ -139,6 +139,9 @@ func (c *converter) mountDirectory(svc *types.ServiceConfig, name string, defaul
 	if !complete {
 		_, _ = fmt.Fprintf(hash, "%q", points)
 		dir = fmt.Sprintf("%s-%x", name, hash.Sum(nil)[:4])
+	}
+	if err := c.claimDirectory(dir, source); err != nil {
+		return err
 	}
 	for _, entry := range entries {
 		c.registerFile(path.Join(dir, linkedDataDir), entry.relPath, content[entry.key], entry.mode)
@@ -157,6 +160,7 @@ func (c *converter) mountDirectory(svc *types.ServiceConfig, name string, defaul
 		ReadOnly: true,
 		Bind:     &types.ServiceVolumeBind{CreateHostPath: true},
 	})
+	return nil
 }
 
 func (c *converter) warnSplitDirectory(svc *types.ServiceConfig, mount corev1.VolumeMount) {

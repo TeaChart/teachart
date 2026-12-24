@@ -78,12 +78,15 @@ type converter struct {
 	manifests  []object
 	claims     map[string]corev1.PersistentVolumeClaimSpec
 	onPodIP    map[string][]func(string)
+	// configMaps and secrets are keyed by namespace/name.
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
-	ingresses  []networkingv1.Ingress
+	// resourceNamespaces are keyed by configMapKey and secretKey.
+	resourceNamespaces map[string]map[string]bool
+	ingresses          []networkingv1.Ingress
 	// ingressSecrets are keyed by namespace/name and include hooks.
 	ingressSecrets map[string]ingressSecret
-	// references are keyed by claimOwner, or by configMapKey and secretKey, both alone and after a namespace.
+	// references are keyed by claimOwner, or by configMapKey and secretKey after a namespace.
 	references map[string]object
 
 	services          map[string]*types.ServiceConfig
@@ -91,6 +94,7 @@ type converter struct {
 	configs           types.Configs
 	secretsC          types.Secrets
 	files             map[string]File
+	directoryOwners   map[string]fileSource
 	reservedVolumes   map[string]string
 	volumeNames       map[string]string
 	serviceIdentities map[string]ServiceIdentity
@@ -109,26 +113,28 @@ type converter struct {
 
 func newConverter(opts Options) *converter {
 	c := &converter{
-		opts:              opts,
-		claims:            map[string]corev1.PersistentVolumeClaimSpec{},
-		onPodIP:           map[string][]func(string){},
-		configMaps:        map[string]corev1.ConfigMap{},
-		secrets:           map[string]corev1.Secret{},
-		ingressSecrets:    map[string]ingressSecret{},
-		references:        map[string]object{},
-		services:          map[string]*types.ServiceConfig{},
-		volumes:           types.Volumes{},
-		configs:           types.Configs{},
-		secretsC:          types.Secrets{},
-		files:             map[string]File{},
-		reservedVolumes:   map[string]string{},
-		volumeNames:       map[string]string{},
-		serviceIdentities: map[string]ServiceIdentity{},
-		secretEnv:         map[string]map[string]bool{},
-		networkProbes:     map[string]bool{},
-		startupChecks:     map[string]bool{},
-		subPathVolumes:    map[string][]string{},
-		skipped:           map[skipGroup][]string{},
+		opts:               opts,
+		claims:             map[string]corev1.PersistentVolumeClaimSpec{},
+		onPodIP:            map[string][]func(string){},
+		configMaps:         map[string]corev1.ConfigMap{},
+		secrets:            map[string]corev1.Secret{},
+		resourceNamespaces: map[string]map[string]bool{},
+		ingressSecrets:     map[string]ingressSecret{},
+		references:         map[string]object{},
+		services:           map[string]*types.ServiceConfig{},
+		volumes:            types.Volumes{},
+		configs:            types.Configs{},
+		secretsC:           types.Secrets{},
+		files:              map[string]File{},
+		directoryOwners:    map[string]fileSource{},
+		reservedVolumes:    map[string]string{},
+		volumeNames:        map[string]string{},
+		serviceIdentities:  map[string]ServiceIdentity{},
+		secretEnv:          map[string]map[string]bool{},
+		networkProbes:      map[string]bool{},
+		startupChecks:      map[string]bool{},
+		subPathVolumes:     map[string][]string{},
+		skipped:            map[skipGroup][]string{},
 	}
 	for _, name := range sortedKeys(opts.PreviousVolumeOwners) {
 		owner := opts.PreviousVolumeOwners[name]
@@ -235,18 +241,20 @@ func (c *converter) collect(obj object) error {
 		if err := obj.decode(&cm); err != nil {
 			return err
 		}
-		c.configMaps[cm.Name] = cm
-		c.references[configMapKey(cm.Name)] = obj
-		c.references[c.objectNamespace(obj)+"/"+configMapKey(cm.Name)] = obj
+		namespace := c.objectNamespace(obj)
+		c.configMaps[namespace+"/"+cm.Name] = cm
+		c.addNamespace(configMapKey(cm.Name), namespace)
+		c.references[namespace+"/"+configMapKey(cm.Name)] = obj
 	case "Secret":
 		var secret corev1.Secret
 		if err := obj.decode(&secret); err != nil {
 			return err
 		}
-		c.secrets[secret.Name] = secret
+		namespace := c.objectNamespace(obj)
+		c.secrets[namespace+"/"+secret.Name] = secret
+		c.addNamespace(secretKey(secret.Name), namespace)
 		c.collectTLSSecret(secret, false)
-		c.references[secretKey(secret.Name)] = obj
-		c.references[c.objectNamespace(obj)+"/"+secretKey(secret.Name)] = obj
+		c.references[namespace+"/"+secretKey(secret.Name)] = obj
 	case "Service":
 		var svc corev1.Service
 		if err := obj.decode(&svc); err != nil {
