@@ -231,6 +231,34 @@ func TestHookResources(t *testing.T) {
 	})
 
 	both := hookJob("task", "pre-install,pre-upgrade", "", reference)
+	t.Run("any other hook", func(t *testing.T) {
+		r := convertManifest(t, joinDocs(settings("pre-install", "install"), hookJob("task", "post-upgrade", "", reference)))
+		require.Empty(t, r.Warnings)
+		require.Equal(t, "install", mode(t, r, "task"))
+	})
+
+	t.Run("claim shared with an ordinary workload", func(t *testing.T) {
+		const mount = "containers: [{name: main, image: busybox, volumeMounts: [{name: data, mountPath: /data}]}]\nvolumes: [{name: data, persistentVolumeClaim: {claimName: data}}]"
+		manifest := joinDocs(
+			hookDoc("PersistentVolumeClaim", "data", "pre-install", claim),
+			hookJob("setup", "pre-install", "", "restartPolicy: Never\n"+mount),
+			hookJob("both", "pre-install,pre-upgrade", "", "restartPolicy: Never\n"+mount),
+			hookJob("before", "pre-upgrade", "", "restartPolicy: Never\n"+mount),
+			hookJob("after", "post-upgrade", "", "restartPolicy: Never\n"+mount),
+			deployment("web", mount),
+		)
+		first := convertRelease(t, nil, manifest)
+		for _, r := range []*Result{first, convertRelease(t, first.VolumeOwners, manifest)} {
+			require.Empty(t, r.Warnings)
+			require.Equal(t, []string{"data"}, sortedKeys(r.Project.Volumes))
+			for _, name := range []string{"setup", "both", "before", "after", "web"} {
+				volumes := r.Project.Services[name].Volumes
+				require.Len(t, volumes, 1, name)
+				require.Equal(t, "data", volumes[0].Source, name)
+			}
+		}
+	})
+
 	t.Run("same content", func(t *testing.T) {
 		r := convertManifest(t, joinDocs(settings("pre-install", "same"), settings("pre-upgrade", "same"), both))
 		require.Empty(t, r.Warnings)
