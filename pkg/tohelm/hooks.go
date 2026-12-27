@@ -113,9 +113,6 @@ func (b *builder) restoredManifests() []object {
 	}
 	var manifests []object
 	for i, m := range b.top.Manifests {
-		if b.replaced[i] {
-			continue
-		}
 		meta, _ := m["metadata"].(object)
 		name, _ := meta["name"].(string)
 		if m["kind"] == "PersistentVolumeClaim" && b.ordinaryClaims[name] && len(manifestHooks(m)) > 0 {

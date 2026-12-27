@@ -4,11 +4,11 @@ package tohelm
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/yp05327/teachart/pkg/convert"
-	"github.com/yp05327/teachart/pkg/xkube"
 )
 
 const rbacGroup = "rbac.authorization.k8s.io"
@@ -36,69 +36,66 @@ func (b *builder) bindingYAML(m object) string {
 	return strings.ReplaceAll(b.yaml(m), escapedReleaseNamespace, "namespace: {{ .Release.Namespace | quote }}")
 }
 
-// keepAccounts finds the hook ServiceAccounts, and the hook roles bound to them, that generated Jobs need.
-// The Jobs are no hooks anymore, so Helm could delete these before the Jobs run, or create them too late.
+func resourceKey(m object) string {
+	version, _ := m["apiVersion"].(string)
+	meta, _ := m["metadata"].(object)
+	return fmt.Sprint(apiGroup(version), "/", m["kind"], "/", meta["name"])
+}
+
+// keepAccounts makes the hook ServiceAccounts of generated Jobs and their hook roles ordinary resources if
+// Helm could otherwise delete them before the Jobs run, or create them too late.
 func (b *builder) keepAccounts() {
-	b.unhooked, b.replaced = map[int]bool{}, map[int]bool{}
+	b.unhooked = map[int]bool{}
 	for _, u := range b.workloads {
 		if u.ext.Hook == nil || !u.once() {
 			continue
 		}
 		account := cmp.Or(u.ext.ServiceAccountName, "default")
-		b.keepHookResource(u.ext.Hook, "", "ServiceAccount", account)
+		needed := map[string]bool{"/ServiceAccount/" + account: true}
 		for _, m := range b.top.Manifests {
-			kind, _ := m["kind"].(string)
-			if !isBinding(m) {
-				continue
-			}
 			subjects, _ := m["subjects"].([]any)
-			if !slices.ContainsFunc(subjects, func(item any) bool {
+			if isBinding(m) && slices.ContainsFunc(subjects, func(item any) bool {
 				subject, _ := item.(object)
 				return subject["kind"] == "ServiceAccount" && subject["name"] == account
 			}) {
+				role, _ := m["roleRef"].(object)
+				needed[resourceKey(m)] = true
+				needed[fmt.Sprint(rbacGroup, "/", role["kind"], "/", role["name"])] = true
+			}
+		}
+		var missing []int
+		copies, movable := map[string]int{}, true
+		for i, m := range b.top.Manifests {
+			key := resourceKey(m)
+			if !needed[key] {
 				continue
 			}
-			meta, _ := m["metadata"].(object)
-			name, _ := meta["name"].(string)
-			b.keepHookResource(u.ext.Hook, rbacGroup, kind, name)
-			role, _ := m["roleRef"].(object)
-			roleKind, _ := role["kind"].(string)
-			roleName, _ := role["name"].(string)
-			b.keepHookResource(u.ext.Hook, rbacGroup, roleKind, roleName)
+			copies[key]++
+			movable = movable && copies[key] == 1 && onlyInstallAndUpgrade(m)
+			if hasInstallHook(m) && !lastingAccount(m) {
+				missing = append(missing, i)
+			}
+		}
+		if len(missing) > 0 && !movable {
+			b.warn(convert.WarningNotice, "Job %s is no longer a hook, but its ServiceAccount %s or a role of it still is and may be missing when the Job starts", u.name, account)
+			continue
+		}
+		for _, i := range missing {
+			b.unhooked[i] = true
+			b.warn(convert.WarningNotice, "%s: removed its Helm hook, because Job %s is no longer a hook and needs it", strings.TrimPrefix(resourceKey(b.top.Manifests[i]), "/"), u.name)
 		}
 	}
 }
 
-// keepHookResource makes the resource an ordinary one unless Helm creates it before ordinary resources
-// and keeps it. Resources that have only other hooks are not needed by an install Job.
-func (b *builder) keepHookResource(hook *xkube.Hook, group, kind, name string) {
-	var install []int
-	early, deleted := false, false
-	for i, m := range b.top.Manifests {
-		version, _ := m["apiVersion"].(string)
-		meta, _ := m["metadata"].(object)
-		if apiGroup(version) != group || m["kind"] != kind || meta["name"] != name {
-			continue
-		}
-		hooks := manifestHooks(m)
-		if len(hooks) == 0 || b.unhooked[i] {
-			return
-		}
-		if hasInstallHook(m) {
-			install = append(install, i)
-			early = early || slices.Contains(hooks, "pre-install")
-			deleted = deleted || slices.Contains(splitAnnotation(m, hookDeleteAnnotation), "hook-succeeded")
-		}
-	}
-	if len(install) == 0 || early && !deleted {
-		return
-	}
-	kept := install[max(0, slices.IndexFunc(install, func(i int) bool {
-		return slices.ContainsFunc(manifestHooks(b.top.Manifests[i]), func(h string) bool { return slices.Contains(hook.Types, h) })
-	}))]
-	for _, i := range install {
-		b.replaced[i] = i != kept
-	}
-	b.unhooked[kept] = true
-	b.warn(convert.WarningNotice, "%s %s: removed its Helm hook, because Job %s is no longer a hook and needs it", kind, name, hook.Job)
+func onlyInstallAndUpgrade(m object) bool {
+	return !slices.ContainsFunc(manifestHooks(m), func(hook string) bool {
+		return !slices.Contains([]string{"pre-install", "post-install", "pre-upgrade", "post-upgrade"}, hook)
+	})
+}
+
+// lastingAccount reports whether Helm creates the resource before ordinary ones and keeps it during the install.
+func lastingAccount(m object) bool {
+	hooks := manifestHooks(m)
+	return slices.Contains(hooks, "pre-install") && !slices.Contains(hooks, "post-install") &&
+		!slices.Contains(splitAnnotation(m, hookDeleteAnnotation), "hook-succeeded")
 }
