@@ -4,11 +4,9 @@ package tohelm
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -54,12 +52,16 @@ type builder struct {
 	manifests   map[string]manifestSource
 	tlsSecrets  []tlsSecret
 	preserved   map[string]bool
-	// hookClaims are the hook PVCs in the manifests by name. ordinaryClaims lose their hook.
-	hookClaims     map[string][]object
-	ordinaryClaims map[string]bool
-	hookJobs       map[string]bool
-	notes          strings.Builder
-	err            error
+	// hookClaims are the hook PVCs in the manifests by name. ordinaryClaims lose their hook, and
+	// preInstallClaims keep only pre-install.
+	hookClaims       map[string][]object
+	ordinaryClaims   map[string]bool
+	preInstallClaims map[string]bool
+	// installJobClaims are the names of the claims that pre-install Jobs in the manifests use.
+	installJobClaims map[string]bool
+	hookJobs         map[string]bool
+	notes            strings.Builder
+	err              error
 }
 
 type manifestSource struct {
@@ -168,19 +170,7 @@ func (b *builder) warn(kind convert.WarningKind, format string, args ...any) {
 	}
 }
 
-var invalidName = regexp.MustCompile(`[^a-z0-9-]+`)
-
-func dns(s string) string {
-	name := strings.Trim(invalidName.ReplaceAllString(strings.ToLower(s), "-"), "-")
-	if name == "" || name[0] < 'a' {
-		name = "svc-" + name
-	}
-	if len(name) > 63 || strings.HasSuffix(name, "-") {
-		sum := sha256.Sum256([]byte(s))
-		name = fmt.Sprintf("%s-%x", strings.TrimRight(name[:min(len(name), 54)], "-"), sum[:4])
-	}
-	return name
-}
+func dns(s string) string { return convert.ResourceName(s) }
 
 func (b *builder) yaml(v any) string {
 	data, err := yaml.Marshal(v)
@@ -349,6 +339,7 @@ func (b *builder) plan() error {
 	pods := map[string][]*unit{}
 	groups := map[string][]*unit{}
 	composeOnly := map[string]bool{}
+	restored := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
 		svc := b.project.Services[key]
 		ext, err := xkube.DecodeService(key, svc.Extensions)
@@ -357,6 +348,9 @@ func (b *builder) plan() error {
 		}
 		if ext.ComposeOnly {
 			composeOnly[key] = true
+			if ext.Hook != nil {
+				restored[hookJobKey(ext.Hook.Job, ext.Hook.Types)] = true
+			}
 			continue
 		}
 		if svc.Image == "" {
@@ -372,6 +366,7 @@ func (b *builder) plan() error {
 			pods[pod] = append(pods[pod], u)
 		}
 	}
+	b.noticeRestoredJobs(restored)
 	keys := slices.Sorted(maps.Keys(b.units))
 	dependencies := make(map[string]types.DependsOnConfig, len(keys))
 	for _, key := range keys {

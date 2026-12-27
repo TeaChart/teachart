@@ -78,13 +78,25 @@ func install(t *testing.T, release string, input ...string) string {
 
 func installChart(t *testing.T, release string, input ...string) (ns, chart string) {
 	t.Helper()
+	chart = convertChart(t, release, input...)
+	ns = createNamespace(t, release)
+	helmInstall(t, ns, release, chart, "12m")
+	return ns, chart
+}
+
+func convertChart(t *testing.T, release string, input ...string) string {
+	t.Helper()
 	dir := t.TempDir()
 	cli := buildCLI(t, dir)
-	chart = filepath.Join(dir, "chart")
+	chart := filepath.Join(dir, "chart")
 	run(t, exec.Command(cli, append([]string{"convert", "-p", release, "-o", chart}, input...)...))
 	run(t, exec.Command("helm", "lint", chart))
+	return chart
+}
 
-	ns = "teachart-" + release + "-" + strings.ToLower(rand.Text()[:10])
+func createNamespace(t *testing.T, release string) string {
+	t.Helper()
+	ns := "teachart-" + release + "-" + strings.ToLower(rand.Text()[:10])
 	run(t, kubectl(ns, "create", "namespace", ns))
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -92,9 +104,16 @@ func installChart(t *testing.T, release string, input ...string) (ns, chart stri
 		}
 		run(t, kubectl(ns, "delete", "namespace", ns, "--timeout=3m"))
 	})
-	run(t, exec.Command("helm", "install", release, chart, "--kube-context", kubeContext,
-		"--namespace", ns, "--wait", "--wait-for-jobs", "--timeout", "12m"))
-	return ns, chart
+	return ns
+}
+
+func helm(ns string, args ...string) *exec.Cmd {
+	return exec.Command("helm", append(args, "--kube-context", kubeContext, "--namespace", ns)...)
+}
+
+func helmInstall(t *testing.T, ns, release, chart, timeout string) {
+	t.Helper()
+	run(t, helm(ns, "install", release, chart, "--wait", "--wait-for-jobs", "--timeout", timeout))
 }
 
 func eventuallyForward(t *testing.T, ns, service, port string, check func(context.Context, string) error) {

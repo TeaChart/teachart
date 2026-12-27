@@ -26,6 +26,9 @@ func (c *converter) applyServices() {
 			c.manifests = append(c.manifests, input.object)
 			continue
 		}
+		if allRestored(matched) {
+			c.manifests = append(c.manifests, input.object)
+		}
 
 		namespace := svc.Namespace
 		if namespace == "" {

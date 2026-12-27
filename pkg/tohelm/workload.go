@@ -397,6 +397,10 @@ resources: {{- toYaml $v.resources | nindent 2 }}
 }
 
 func (b *builder) workload(u *unit) error {
+	b.checkMergedAccounts(u)
+	if u.once() {
+		b.checkJobAccount(u)
+	}
 	pod := newPodVolumes(u)
 	var containers, inherited strings.Builder
 	for i, c := range slices.Concat(u.init, []*unit{u}, u.sidecars) {

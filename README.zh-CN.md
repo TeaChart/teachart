@@ -852,7 +852,7 @@ teachart logs nightly-scheduler
 
 #### 钩子 Job
 
-teachart 会运行带有以下 `helm.sh/hook` 值的 Job。升级 Job 指带有 `pre-upgrade` 或 `post-upgrade` 的 Job。
+teachart 会运行带有以下 `helm.sh/hook` 值的 Job。安装 Job 指带有 `pre-install` 或 `post-install` 的 Job，升级 Job 指带有 `pre-upgrade` 或 `post-upgrade` 的 Job。
 
 | 钩子 | 在哪个命令中运行 | 运行时机 |
 |---|---|---|
@@ -902,7 +902,22 @@ docker compose run --rm post-migrate
 
 如果 Job 有多个主容器，显示的命令是 `docker compose up --abort-on-container-failure` 加上这些容器的所有服务。
 同时带有安装钩子的 Job 不需要单独运行，因为 `docker compose up` 会启动它们。每次执行该命令，都会重新运行所有带安装钩子的 Job。
-与 CronJob 一样，`compose.yaml` 中包含只带升级钩子的 Job 所用的 Secret，此外还包含所有带钩子的 Secret，请将其视为敏感文件。
+与 CronJob 一样，`compose.yaml` 中包含只带升级钩子的 Job 所用的 Secret，以及下文所述为转回 Helm 而保存的安装 Job 所用的 Secret，此外还包含所有带钩子的 Secret，请将其视为敏感文件。
+
+转换回 Helm 时，只带升级钩子的 Job 会还原为原有的钩子 Job。只要 chart 中有一个安装 Job 指定了 `default` 以外的 ServiceAccount，该 chart 的所有安装 Job 也会一并还原，包括账号、钩子、权重、删除策略，以及它们使用的普通 ConfigMap、Secret 和 PVC。
+
+- 在 Compose 项目中对这些 Job 的服务所做的修改不会体现在结果中。
+- `helm uninstall` 不会删除钩子资源，因此还原的 Job 和带钩子的 ServiceAccount 在卸载后可能仍然存在，与原 chart 相同。
+
+遇到以下任一情况，所有安装 Job 都不会还原，而是转为 initContainer 或不带钩子的 Job，见“将 Compose 转换为 Helm chart”中的映射：
+
+- `pre-install` Job 需要的 ServiceAccount、ConfigMap、Secret 或 PVC 在 chart 中存在，但都不带 `pre-install` 钩子。可选引用不计入。
+- `pre-install` Job 与应用共用一个 chart 中没有的 PVC。转换后的 chart 会将该 PVC 作为普通资源创建，对该 Job 来说太晚。
+- 有安装 Job 不在发行版所在的命名空间。
+- 还原会使 chart 中出现来自不同命名空间的两个同名资源（例如 PVC 或 ConfigMap），导致转换报错。
+- Compose 项目是手写的，或由旧版 teachart 生成。
+
+这样转换的 Job 可能失去自己的 ServiceAccount，或在账号不可用时启动。teachart 会对这两种情况显示警告，`--strict` 会失败，见不支持的特性中的“Compose → Helm”。
 
 #### 副本和环境变量
 
@@ -986,8 +1001,8 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `--ingress` 添加的代理 | 连同其端口、配置和卷一起省略。还原原有的 Ingress 及其全部注解，以及来自 chart 的 TLS Secret |
 | CronJob 的调度服务和任务服务 | 省略，并还原原有的 CronJob，见“CronJob” |
 | 只带升级钩子的 Job | 还原原有的 Job，包括钩子、权重、删除策略，以及它使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对其服务所做的修改不会体现在结果中 |
-| 带安装钩子的 Job | 按上文 `restart: "no"` 的规则转为 initContainer 或不带钩子的 Job。如果原来还带有升级钩子，`helm upgrade` 不再将它作为钩子运行。与还原的钩子 Job 同名的 Job 会改名为 `<name>-install`，并显示提示 |
-| 由生成的工作负载挂载的带钩子的 PVC | 仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示。如果该 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership` |
+| 带安装钩子的 Job | 只要 chart 中有一个安装 Job 指定了 `default` 以外的 ServiceAccount，所有安装 Job 都会像只带升级钩子的 Job 一样还原，例外情况见“钩子 Job”。否则按上文 `restart: "no"` 的规则转为 initContainer 或不带钩子的 Job。此时，如果原来还带有升级钩子，`helm upgrade` 不再将它作为钩子运行；如果与还原的钩子 Job 同名，则改名为 `<name>-install`，并显示提示 |
+| 由生成的工作负载挂载的带钩子的 PVC | 如果还原的 `pre-install` Job 也使用该 PVC，则只保留 `pre-install` 钩子，并去掉删除策略 `hook-succeeded`。其他情况下，仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示。如果该 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership` |
 
 #### `x-kubernetes`
 
@@ -1031,11 +1046,11 @@ x-kubernetes:
 | 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
 | 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None`。`publishNotReadyAddresses: true` 为未就绪的 Pod 保留 DNS 记录 |
-| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。角色绑定中的 ServiceAccount 主体也是如此，除非其中指定的命名空间不是原发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob 和每个只带升级钩子的 Job、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC。带钩子的 ConfigMap、Secret 和 PVC 无论是否被使用都会保存 |
+| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。角色绑定中的 ServiceAccount 主体也是如此，除非其中指定的命名空间不是原发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob 和每个需要还原的钩子 Job（见“钩子 Job”）、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC。带钩子的 ConfigMap、Secret 和 PVC 无论是否被使用都会保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
-| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果恢复的 CronJob 使用该 PVC，teachart 会设置该字段，即使该 CronJob 被跳过、没有服务挂载该卷 |
+| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。CronJob 被跳过、没有服务挂载该卷时也会设置 |
 
 将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook` 等新字段，会报错退出。
 
@@ -1146,7 +1161,7 @@ make test-e2e-kind
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或只带升级钩子的 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和只带升级钩子的 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
+| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和还原的钩子 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
@@ -1157,6 +1172,8 @@ make test-e2e-kind
 | `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
 | 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为同一 Pod 中的原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
 | 多个服务依赖同一个一次性服务或原生 sidecar | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
+| 服务并入 Pod，但指定的 ServiceAccount 与该 Pod 的不同 | 对每个这样的 Pod，跳过该服务的 `serviceAccountName`。容器以 Pod 的账号运行，可能缺少权限。请用当前版本的 teachart 从原 chart 重新转换，或自行调整账号 |
+| 生成的不带钩子的 Job 所用的 ServiceAccount 或其绑定只在钩子运行期间可用 | 显示警告，并视为跳过。该 Job 可能失败，或使安装无法完成。处理办法同上一行 |
 | 无 `ports`、`expose` 或扩展端口 | 提示，不自动生成 Service |
 | 匿名卷 | 提示 `<service>: mapped anonymous volume at <path> to emptyDir`。卷的生命周期与 Pod 相同。此映射可通过 `--strict` 检查 |
 | `/var/run/docker.sock`、`tmpfs` 等不支持的挂载类型 | 跳过挂载。显式排除目标路径不算跳过。`excludeVolumes` 路径没有匹配的挂载时提示 |

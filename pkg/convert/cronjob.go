@@ -67,6 +67,7 @@ func (c *converter) collectCronJob(obj object) error {
 		kind: obj.kind, name: resource.Name, namespace: c.objectNamespace(obj),
 		pod: template.Spec, isJob: true, cronJob: job,
 	}
+	applyAccountAlias(&job.workload.pod)
 	job.workload.workloadID = job.workload.namespace + "/" + obj.kind + "/" + resource.Name
 	job.workload.podID = job.workload.workloadID
 	c.cronJobs = append(c.cronJobs, job)
@@ -146,12 +147,6 @@ func zoneOffsets(location *time.Location) string {
 
 // convertIsolated runs last, so that other workloads keep their service and volume names.
 func (c *converter) convertIsolated() error {
-	mounted := map[string]bool{}
-	for _, svc := range c.services {
-		for _, volume := range svc.Volumes {
-			mounted[volume.Source] = true
-		}
-	}
 	var supported []*cronJob
 	for _, job := range c.cronJobs {
 		if !job.supported() {
@@ -171,7 +166,7 @@ func (c *converter) convertIsolated() error {
 	if err := c.convertUpgradeJobs(); err != nil {
 		return err
 	}
-	c.keepReferences(mounted)
+	c.restoreInstallJobs()
 	return nil
 }
 
@@ -347,7 +342,7 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 	return name, whole
 }
 
-// keepReferences preserves what CronJobs and upgrade Jobs refer to, except hook resources, which are
+// keepReferences preserves what CronJobs and preserved Jobs refer to, except hook resources, which are
 // already preserved, and claims that the conversion back to Helm generates from mounted volumes.
 func (c *converter) keepReferences(mounted map[string]bool) {
 	kept := map[string][]object{}
@@ -364,10 +359,12 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			c.manifests = append(c.manifests, obj)
 		}
 	}
-	for _, w := range c.isolatedWorkloads() {
-		for _, key := range podReferences(w.pod) {
-			if len(c.hookCandidates(w, key)) == 0 {
-				keep(w.namespace + "/" + key)
+	for _, w := range slices.Concat(c.isolatedWorkloads(), c.restoredJobs()) {
+		// An install Job may need the ordinary resource even if a hook resource matches one of its other hooks.
+		ordinary := func(key string) bool { return w.restored || len(c.hookCandidates(w, key)) == 0 }
+		for _, ref := range podReferences(w.pod) {
+			if ordinary(ref.key) {
+				keep(w.namespace + "/" + ref.key)
 			}
 		}
 		for _, volume := range w.pod.Volumes {
@@ -382,7 +379,7 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			// Compose does not create the volume if no service mounts it, as for a skipped CronJob.
 			name := c.reserveVolume(claim, owner)
 			c.recordClaimName(name, claim)
-			if !mounted[name] && len(c.hookCandidates(w, "PersistentVolumeClaim/"+claim)) == 0 {
+			if !mounted[name] && ordinary("PersistentVolumeClaim/"+claim) {
 				keep(owner)
 			}
 		}
@@ -445,11 +442,31 @@ func sameSecretData(a, b corev1.Secret) bool {
 	return cmp.Or(a.Type, corev1.SecretTypeOpaque) == cmp.Or(b.Type, corev1.SecretTypeOpaque) && maps.EqualFunc(secretData(a), secretData(b), bytes.Equal)
 }
 
+// mountedVolumes returns the volumes of the services that are converted back to Helm.
+func (c *converter) mountedVolumes() map[string]bool {
+	excluded := map[string]bool{}
+	for _, w := range c.restoredJobs() {
+		for _, name := range w.allServices {
+			excluded[name] = true
+		}
+	}
+	mounted := map[string]bool{}
+	for name, svc := range c.services {
+		if excluded[name] || svc.Extensions[kubeKey].(map[string]any)["composeOnly"] == true {
+			continue
+		}
+		for _, volume := range svc.Volumes {
+			mounted[volume.Source] = true
+		}
+	}
+	return mounted
+}
+
 // recordClaimName lets the conversion back to Helm find claims that would share a name.
 func (c *converter) recordClaimName(volume, claim string) {
 	config := c.volumes[volume]
 	ext, _ := config.Extensions[kubeKey].(map[string]any)
-	if ext == nil {
+	if ext = maps.Clone(ext); ext == nil {
 		ext = map[string]any{}
 	}
 	ext["claimName"] = claim
@@ -457,18 +474,25 @@ func (c *converter) recordClaimName(volume, claim string) {
 	c.volumes[volume] = config
 }
 
-func podReferences(pod corev1.PodSpec) []string {
-	var keys []string
+type podReference struct {
+	key string
+	// optional means that the pod starts without the resource.
+	optional bool
+}
+
+func podReferences(pod corev1.PodSpec) []podReference {
+	var refs []podReference
+	add := func(key string, optional bool) { refs = append(refs, podReference{key, optional}) }
 	for _, secret := range pod.ImagePullSecrets {
-		keys = append(keys, secretKey(secret.Name))
+		add(secretKey(secret.Name), true)
 	}
 	for _, ctr := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, from := range ctr.EnvFrom {
-			if from.ConfigMapRef != nil {
-				keys = append(keys, configMapKey(from.ConfigMapRef.Name))
+			if ref := from.ConfigMapRef; ref != nil {
+				add(configMapKey(ref.Name), isTrue(ref.Optional))
 			}
-			if from.SecretRef != nil {
-				keys = append(keys, secretKey(from.SecretRef.Name))
+			if ref := from.SecretRef; ref != nil {
+				add(secretKey(ref.Name), isTrue(ref.Optional))
 			}
 		}
 		for _, env := range ctr.Env {
@@ -476,31 +500,31 @@ func podReferences(pod corev1.PodSpec) []string {
 				continue
 			}
 			if ref := env.ValueFrom.ConfigMapKeyRef; ref != nil {
-				keys = append(keys, configMapKey(ref.Name))
+				add(configMapKey(ref.Name), isTrue(ref.Optional))
 			}
 			if ref := env.ValueFrom.SecretKeyRef; ref != nil {
-				keys = append(keys, secretKey(ref.Name))
+				add(secretKey(ref.Name), isTrue(ref.Optional))
 			}
 		}
 	}
 	for _, volume := range pod.Volumes {
-		if volume.ConfigMap != nil {
-			keys = append(keys, configMapKey(volume.ConfigMap.Name))
+		if source := volume.ConfigMap; source != nil {
+			add(configMapKey(source.Name), isTrue(source.Optional))
 		}
-		if volume.Secret != nil {
-			keys = append(keys, secretKey(volume.Secret.SecretName))
+		if source := volume.Secret; source != nil {
+			add(secretKey(source.SecretName), isTrue(source.Optional))
 		}
 		if volume.Projected == nil {
 			continue
 		}
 		for _, source := range volume.Projected.Sources {
-			if source.ConfigMap != nil {
-				keys = append(keys, configMapKey(source.ConfigMap.Name))
+			if ref := source.ConfigMap; ref != nil {
+				add(configMapKey(ref.Name), isTrue(ref.Optional))
 			}
-			if source.Secret != nil {
-				keys = append(keys, secretKey(source.Secret.Name))
+			if ref := source.Secret; ref != nil {
+				add(secretKey(ref.Name), isTrue(ref.Optional))
 			}
 		}
 	}
-	return keys
+	return refs
 }
