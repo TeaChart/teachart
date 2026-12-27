@@ -5,12 +5,36 @@ package tohelm
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
 )
 
 const rbacGroup = "rbac.authorization.k8s.io"
+
+const (
+	releaseNamespace = "{{ .Release.Namespace }}"
+	// escapedReleaseNamespace is what builder.yaml makes of releaseNamespace.
+	escapedReleaseNamespace = `namespace: '{{ "{{" }} .Release.Namespace }}'`
+)
+
+func isBinding(m object) bool {
+	version, _ := m["apiVersion"].(string)
+	return apiGroup(version) == rbacGroup && (m["kind"] == "RoleBinding" || m["kind"] == "ClusterRoleBinding")
+}
+
+// bindingYAML uses the release namespace for ServiceAccounts without one, which Kubernetes rejects.
+func (b *builder) bindingYAML(m object) string {
+	subjects, _ := m["subjects"].([]any)
+	for _, item := range subjects {
+		subject, ok := item.(object)
+		if namespace, _ := subject["namespace"].(string); ok && subject["kind"] == "ServiceAccount" && namespace == "" {
+			subject["namespace"] = releaseNamespace
+		}
+	}
+	return strings.ReplaceAll(b.yaml(m), escapedReleaseNamespace, "namespace: {{ .Release.Namespace | quote }}")
+}
 
 // keepAccounts finds the hook ServiceAccounts, and the hook roles bound to them, that generated Jobs need.
 // The Jobs are no hooks anymore, so Helm could delete these before the Jobs run, or create them too late.
@@ -23,9 +47,8 @@ func (b *builder) keepAccounts() {
 		account := cmp.Or(u.ext.ServiceAccountName, "default")
 		b.keepHookResource(u.ext.Hook, "", "ServiceAccount", account)
 		for _, m := range b.top.Manifests {
-			version, _ := m["apiVersion"].(string)
 			kind, _ := m["kind"].(string)
-			if apiGroup(version) != rbacGroup || kind != "RoleBinding" && kind != "ClusterRoleBinding" {
+			if !isBinding(m) {
 				continue
 			}
 			subjects, _ := m["subjects"].([]any)

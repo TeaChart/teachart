@@ -247,7 +247,11 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 			b.registerManifest(m, meta, file)
 			delete(meta, "namespace")
 		}
-		b.addFile(file, b.yaml(m))
+		if isBinding(m) {
+			b.addFile(file, b.bindingYAML(m))
+		} else {
+			b.addFile(file, b.yaml(m))
+		}
 	}
 	b.addTLSSecrets()
 	b.addFile("templates/NOTES.txt", b.notes.String())

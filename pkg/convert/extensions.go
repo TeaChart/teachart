@@ -40,11 +40,18 @@ func (c *converter) projectExtensions() types.Extensions {
 		var manifests []any
 		for _, obj := range c.manifests {
 			manifest := cleanManifest(obj.raw)
-			// The conversion back to Helm does not know the release namespace.
-			if meta, ok := manifest["metadata"].(map[string]any); ok && meta["namespace"] == c.namespace() {
-				meta = maps.Clone(meta)
-				delete(meta, "namespace")
-				manifest["metadata"] = meta
+			// The conversion back to Helm does not know the release namespace, so it is left out.
+			if meta, ok := manifest["metadata"]; ok {
+				manifest["metadata"] = c.withoutReleaseNamespace(meta)
+			}
+			if subjects, ok := manifest["subjects"].([]any); ok && (obj.kind == "RoleBinding" || obj.kind == "ClusterRoleBinding") {
+				subjects = slices.Clone(subjects)
+				for i, item := range subjects {
+					if subject, ok := item.(map[string]any); ok && subject["kind"] == "ServiceAccount" {
+						subjects[i] = c.withoutReleaseNamespace(subject)
+					}
+				}
+				manifest["subjects"] = subjects
 			}
 			manifests = append(manifests, manifest)
 		}
@@ -69,6 +76,16 @@ func (c *converter) projectExtensions() types.Extensions {
 		return nil
 	}
 	return types.Extensions{kubeKey: ext}
+}
+
+func (c *converter) withoutReleaseNamespace(raw any) any {
+	m, ok := raw.(map[string]any)
+	if !ok || m["namespace"] != c.namespace() {
+		return raw
+	}
+	m = maps.Clone(m)
+	delete(m, "namespace")
+	return m
 }
 
 func serviceMetadata(svc corev1.Service, matched []*workload) map[string]any {

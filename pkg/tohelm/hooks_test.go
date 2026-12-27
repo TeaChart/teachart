@@ -18,6 +18,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
+	rbac "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -390,4 +391,42 @@ func TestHookServiceAccountRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRoleBindingNamespaceRoundTrip(t *testing.T) {
+	const roleRef = "roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: seed}\n"
+	const subjects = roleRef + `subjects:
+  - {kind: ServiceAccount, name: seed, namespace: compose-ns}
+  - {kind: ServiceAccount, name: seed, namespace: other}
+  - {kind: User, name: "{{ literal }}", apiGroup: rbac.authorization.k8s.io}`
+	want := []rbac.Subject{
+		{Kind: "ServiceAccount", Name: "seed", Namespace: "test"},
+		{Kind: "ServiceAccount", Name: "seed", Namespace: "other"},
+		{Kind: "User", Name: "{{ literal }}", APIGroup: "rbac.authorization.k8s.io"},
+	}
+	binding := func(kind string) string {
+		return namespacedDoc("", "rbac.authorization.k8s.io/v1", kind, "seed", subjects)
+	}
+
+	t.Run("ordinary", func(t *testing.T) {
+		docs, _ := roundTripHooks(t, binding("RoleBinding")+binding("ClusterRoleBinding"))
+		require.Equal(t, want, decode[rbac.RoleBinding](t, docs, "RoleBinding/seed").Subjects)
+		require.Equal(t, want, decode[rbac.ClusterRoleBinding](t, docs, "ClusterRoleBinding/seed").Subjects)
+	})
+
+	t.Run("hook of an install Job", func(t *testing.T) {
+		job := strings.Replace(hookJob("job", "post-install", "emptyDir: {}"), "spec: {restartPolicy", "spec: {serviceAccountName: seed, restartPolicy", 1)
+		docs, _ := roundTripHooks(t, hooked("helm.sh/hook: post-install", binding("RoleBinding"))+job)
+		require.Equal(t, want, decode[rbac.RoleBinding](t, docs, "RoleBinding/seed").Subjects)
+	})
+
+	t.Run("earlier export", func(t *testing.T) {
+		var m object
+		require.NoError(t, yaml.Unmarshal([]byte(strings.TrimPrefix(binding("RoleBinding"), "---\n")), &m))
+		r, err := Convert(&types.Project{Name: "demo", Extensions: types.Extensions{xkube.Key: object{"manifests": []object{m}}}}, "")
+		require.NoError(t, err)
+		got := decode[rbac.RoleBinding](t, render(t, r), "RoleBinding/seed").Subjects
+		require.Equal(t, "compose-ns", got[0].Namespace)
+		require.Equal(t, want[1:], got[1:])
+	})
 }
