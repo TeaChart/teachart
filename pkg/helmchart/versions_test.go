@@ -89,7 +89,7 @@ func TestVersionsOCI(t *testing.T) {
 			serveTags(w, "latest", "main")
 		default:
 			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}`)
+			_, _ = fmt.Fprint(w, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}`)
 		}
 	})
 	base := "oci://" + strings.TrimPrefix(server.URL, "http://")
@@ -159,11 +159,11 @@ func TestVersionsOCIAuth(t *testing.T) {
 		"token": func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.URL.Path == "/token" && authorized(r):
-				fmt.Fprint(w, `{"token":"granted"}`)
+				_, _ = fmt.Fprint(w, `{"token":"granted"}`)
 			case r.URL.Path == "/token":
 				username, _, _ := r.BasicAuth()
 				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprintf(w, `{"errors":[{"code":"DENIED","message":"denied for %s"}]}`, username)
+				_, _ = fmt.Fprintf(w, `{"errors":[{"code":"DENIED","message":"denied for %s"}]}`, username)
 			case r.Header.Get("Authorization") == "Bearer granted":
 				serveTags(w, "1.0.0")
 			default:
@@ -221,9 +221,9 @@ func TestVersionsHelmRepo(t *testing.T) {
 	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/charts/index.yaml":
-			fmt.Fprint(w, index.Load())
+			_, _ = fmt.Fprint(w, index.Load())
 		case "/invalid/index.yaml":
-			fmt.Fprint(w, "<html></html>")
+			_, _ = fmt.Fprint(w, "<html></html>")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -272,7 +272,7 @@ func TestVersionsHelmRepoAuth(t *testing.T) {
 		case r.URL.Path == "/moved/index.yaml":
 			http.Redirect(w, r, "/index.yaml", http.StatusFound)
 		default:
-			fmt.Fprint(w, testIndex("1.0.0"))
+			_, _ = fmt.Fprint(w, testIndex("1.0.0"))
 		}
 	})
 	withUserinfo := func(password string) string {
@@ -321,7 +321,7 @@ func TestVersionsHelmRepoRedirectDropsCredentials(t *testing.T) {
 			return
 		}
 		reached.Store(true)
-		fmt.Fprint(w, testIndex("1.0.0"))
+		_, _ = fmt.Fprint(w, testIndex("1.0.0"))
 	})
 	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, other.URL+"/first/index.yaml", http.StatusFound)

@@ -152,7 +152,7 @@ func fetchIndex(ctx context.Context, repoURL *url.URL, username, password string
 		}
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		shown := *req.URL
 		shown.RawQuery = ""
@@ -209,7 +209,7 @@ func parseIndex(ctx context.Context, index []byte) (*repo.IndexFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	path := filepath.Join(dir, "index.yaml")
 	if err := os.WriteFile(path, index, 0o600); err != nil {
