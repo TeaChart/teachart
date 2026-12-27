@@ -991,8 +991,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | CronJob のスケジューラーとタスク用サービス | 省き、元の CronJob を復元。「CronJob」を参照 |
 | アップグレードのフックだけが付いた Job | 元の Job を、フック、重み、削除ポリシー、使用する ConfigMap、Secret、PVC とともに復元。`compose.yaml` でそのサービスに加えた変更は反映しない |
 | インストールのフックが付いた Job | 上記の `restart: "no"` の規則に従い、initContainer またはフックのない Job に変換。アップグレードのフックも付いていた場合、`helm upgrade` はフックとして実行しなくなる。復元したフックの Job と同名の Job は `<name>-install` に改名し、通知を表示 |
-| 生成されたワークロードがマウントするフック付き PVC | フックが `pre-install` だけで、削除ポリシーに `hook-succeeded` を含まない場合に限りフックを維持。それ以外は通常の PVC に変換し、通知を表示 |
-| もともとインストールフックだった生成後の Job が使う、インストールのフックが付いた ServiceAccount | Job の起動時に存在しない可能性がある場合、つまり `post-install` フックが付いている場合や、削除ポリシーに `hook-succeeded` を含む場合は、通常のリソースに変換し、通知を表示。そのロールバインディングと対応するロールも同様。これらのリソースのいずれかが複数ある場合や、インストールとアップグレード以外のフックが付いている場合は、すべて変更せず、Job の起動時に存在しない可能性があることを通知。このリソースや上記の PVC がフックのリソースとしてまだ存在する場合、`helm upgrade` に `--take-ownership` が必要になることがある |
+| 生成されたワークロードがマウントするフック付き PVC | フックが `pre-install` だけで、削除ポリシーに `hook-succeeded` を含まない場合に限りフックを維持。それ以外は通常の PVC に変換し、通知を表示。この PVC がフックのリソースとしてまだ存在する場合、`helm upgrade` に `--take-ownership` が必要になることがある |
 
 #### `x-kubernetes`
 

@@ -987,8 +987,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | CronJob 的调度服务和任务服务 | 省略，并还原原有的 CronJob，见“CronJob” |
 | 只带升级钩子的 Job | 还原原有的 Job，包括钩子、权重、删除策略，以及它使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对其服务所做的修改不会体现在结果中 |
 | 带安装钩子的 Job | 按上文 `restart: "no"` 的规则转为 initContainer 或不带钩子的 Job。如果原来还带有升级钩子，`helm upgrade` 不再将它作为钩子运行。与还原的钩子 Job 同名的 Job 会改名为 `<name>-install`，并显示提示 |
-| 由生成的工作负载挂载的带钩子的 PVC | 仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示 |
-| 带安装钩子的 ServiceAccount，由原本是安装钩子的生成的 Job 使用 | 如果 Job 启动时它可能不存在，则转为普通资源，并显示提示：即带有 `post-install` 钩子，或删除策略含 `hook-succeeded`。它的角色绑定及对应的角色也是如此。如果其中任何一个资源有多份，或带有安装和升级以外的钩子，则全部保持不变，并提示 Job 启动时它们可能不存在。如果该资源或上述 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership` |
+| 由生成的工作负载挂载的带钩子的 PVC | 仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示。如果该 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership` |
 
 #### `x-kubernetes`
 

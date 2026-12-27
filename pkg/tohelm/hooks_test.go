@@ -337,77 +337,6 @@ func TestHooksInReleaseNamespace(t *testing.T) {
 	})
 }
 
-func TestHookServiceAccountRoundTrip(t *testing.T) {
-	const deleted = `, helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"`
-	const recreated = ", helm.sh/hook-delete-policy: before-hook-creation"
-	const rbac = "rbac.authorization.k8s.io"
-	accounts := func(annotations, verb string) string {
-		return hooked(annotations, namespacedDoc("", "v1", "ServiceAccount", "seed", "")) +
-			hooked(annotations, namespacedDoc("", rbac+"/v1", "Role", "seed", `rules: [{apiGroups: [""], resources: [pods], verbs: [`+verb+`]}]`)) +
-			hooked(annotations, namespacedDoc("", rbac+"/v1", "RoleBinding", "seed", "roleRef: {apiGroup: "+rbac+", kind: Role, name: seed}\nsubjects: [{kind: ServiceAccount, name: seed}]"))
-	}
-	job := func(name, hooks string) string {
-		return strings.Replace(hookJob(name, hooks, "emptyDir: {}"), "spec: {restartPolicy", "spec: {serviceAccountName: seed, restartPolicy", 1)
-	}
-	for name, tc := range map[string]struct {
-		manifest string
-		want     []string
-		verb     string
-	}{
-		"post-install, default policy":       {accounts("helm.sh/hook: post-install", "list") + job("job", "post-install"), []string{""}, "list"},
-		"post-install, before-hook-creation": {accounts("helm.sh/hook: post-install"+recreated, "list") + job("job", "post-install"), []string{""}, "list"},
-		"post-install, hook-succeeded":       {accounts("helm.sh/hook: post-install"+deleted, "list") + job("job", "post-install"), []string{""}, "list"},
-		"pre-install, default policy":        {accounts("helm.sh/hook: pre-install", "list") + job("job", "pre-install"), []string{"@pre-install"}, "list"},
-		"pre-install, before-hook-creation":  {accounts("helm.sh/hook: pre-install"+recreated, "list") + job("job", "pre-install"), []string{"@pre-install"}, "list"},
-		"pre-install, hook-succeeded":        {accounts("helm.sh/hook: pre-install"+deleted, "list") + job("job", "pre-install"), []string{""}, "list"},
-		"also for an upgrade Job": {accounts(`helm.sh/hook: "post-install,post-upgrade"`+deleted, "list") + job("job", "post-install") + job("migrate", "post-upgrade"),
-			[]string{""}, "list"},
-		"only for an upgrade Job": {accounts("helm.sh/hook: pre-upgrade"+deleted, "list") + job("migrate", "pre-upgrade"), []string{"@pre-upgrade"}, "list"},
-		"copy of each hook": {accounts("helm.sh/hook: post-install"+deleted, "list") + accounts("helm.sh/hook: pre-upgrade"+deleted, "get") + job("job", "post-install"),
-			[]string{"@post-install", "@pre-upgrade"}, "list"},
-		"both install hooks": {accounts(`helm.sh/hook: "pre-install,post-install"`, "list") + job("job", "post-install"), []string{""}, "list"},
-		"copies of both install hooks": {accounts("helm.sh/hook: pre-install", "list") + accounts("helm.sh/hook: post-install", "get") + job("job", "post-install"),
-			[]string{"@pre-install", "@post-install"}, "list"},
-		"also for an uninstall Job": {accounts(`helm.sh/hook: "pre-install,post-delete"`+deleted, "list") + job("job", "pre-install") + job("cleanup", "post-delete"),
-			[]string{"@post-delete,pre-install"}, "list"},
-		"differing copy for an upgrade Job": {accounts(`helm.sh/hook: "pre-install,pre-upgrade"`, "list") + accounts("helm.sh/hook: post-install", "get") + job("job", "post-install") + job("migrate", "pre-upgrade"),
-			[]string{"@pre-install,pre-upgrade", "@post-install"}, "list"},
-		"only the role also for an uninstall Job": {strings.Replace(accounts("helm.sh/hook: post-install", "list"), "kind: Role\nmetadata: {annotations: {helm.sh/hook: post-install}", "kind: Role\nmetadata: {annotations: {helm.sh/hook: \"post-install,post-delete\"}", 1) + job("job", "post-install"),
-			nil, "list"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			docs, r := roundTripHooks(t, tc.manifest)
-			var got, want []string
-			for key, doc := range docs {
-				if strings.HasPrefix(key, "Job/") {
-					continue
-				}
-				got = append(got, key)
-				require.Equal(t, strings.Contains(key, "@"), strings.Contains(doc, "helm.sh/hook"), key)
-			}
-			if tc.want == nil {
-				want = []string{"ServiceAccount/seed@post-install", "Role/seed@post-delete,post-install", "RoleBinding/seed@post-install"}
-			}
-			for _, kind := range []string{"ServiceAccount", "Role", "RoleBinding"} {
-				for _, hook := range tc.want {
-					want = append(want, kind+"/seed"+hook)
-				}
-			}
-			require.ElementsMatch(t, want, got)
-			blocked := tc.want == nil || len(tc.want) > 1 || strings.Contains(tc.want[0], "delete")
-			require.Equal(t, blocked, len(warningsWith(r, "may be missing when the Job starts")) == 1)
-			if tc.want == nil {
-				return
-			}
-			require.Contains(t, docs["Role/seed"+tc.want[0]], "- "+tc.verb)
-			if tc.want[0] == "" {
-				require.Equal(t, "seed", decode[batch.Job](t, docs, "Job/job").Spec.Template.Spec.ServiceAccountName)
-				require.Len(t, warningsWith(r, "removed its Helm hook"), 3)
-			}
-		})
-	}
-}
-
 func TestRoleBindingNamespaceRoundTrip(t *testing.T) {
 	const roleRef = "roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: seed}\n"
 	const subjects = roleRef + `subjects:
@@ -432,7 +361,7 @@ func TestRoleBindingNamespaceRoundTrip(t *testing.T) {
 	t.Run("hook of an install Job", func(t *testing.T) {
 		job := strings.Replace(hookJob("job", "post-install", "emptyDir: {}"), "spec: {restartPolicy", "spec: {serviceAccountName: seed, restartPolicy", 1)
 		docs, _ := roundTripHooks(t, hooked("helm.sh/hook: post-install", binding("RoleBinding"))+job)
-		require.Equal(t, want, decode[rbac.RoleBinding](t, docs, "RoleBinding/seed").Subjects)
+		require.Equal(t, want, decode[rbac.RoleBinding](t, docs, "RoleBinding/seed@post-install").Subjects)
 	})
 
 	t.Run("earlier export", func(t *testing.T) {
