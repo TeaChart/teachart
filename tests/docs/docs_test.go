@@ -32,6 +32,7 @@ var (
 	definitionPattern = regexp.MustCompile(`^ {0,3}\[[^\]^][^\]]*\]:\s*(<[^>]*>|\S+)`)
 	htmlLinkPattern   = regexp.MustCompile(`(?i)<(?:a|img)\s[^>]*?\b(?:href|src)="([^"]*)"`)
 	schemePattern     = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)`)
+	lineAnchorPattern = regexp.MustCompile(`^L[1-9][0-9]*(?:-L[1-9][0-9]*)?$`)
 
 	imageText    = regexp.MustCompile(`!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])`)
 	linkText     = regexp.MustCompile(`\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])`)
@@ -101,6 +102,7 @@ func TestCheckLinks(t *testing.T) {
 			"[cjk](b.md#安装-teachart) [encoded](b.md#%E5%AE%89%E8%A3%85-teachart) [second](b.md#same-1)",
 			"[space](<my (1).md>) [escaped](my%20(1).md) [![image](../LICENSE)](b.md)",
 			"[web](https://example.org/x#y) [mail](mailto:a@example.org) `[code](missing.md)`",
+			"[line](../LICENSE#L10) [lines](../LICENSE#L5-L9)",
 			"[ref]: b.md#b",
 			"``` bash",
 			"[fenced](missing.md)",
@@ -117,6 +119,7 @@ func TestCheckLinks(t *testing.T) {
 			"[license](../LICENSE#mit)",
 			`<img src="gone.png">`,
 			"[empty]()",
+			"[zero](../LICENSE#L0) [range](../LICENSE#L5-9) [markdown](b.md#L1) [dir](../docs#L1)",
 			"```",
 		}, "\n"),
 	}
@@ -125,16 +128,20 @@ func TestCheckLinks(t *testing.T) {
 	require.Empty(t, checkLinks(root, []string{"docs/good.md", "docs/b.md"}))
 	require.Equal(t, []string{
 		`docs/bad.md:7: malformed link "](b.md c.md)"`,
-		`docs/bad.md:11: code block is not closed`,
+		`docs/bad.md:12: code block is not closed`,
 		`docs/bad.md:2: link "missing.md": docs/missing.md does not exist`,
 		`docs/bad.md:2: link "missing.png": docs/missing.png does not exist`,
 		`docs/bad.md:3: link "#nope": docs/bad.md has no heading for "#nope"`,
 		`docs/bad.md:4: link "b.md#same-2": docs/b.md has no heading for "#same-2"`,
 		`docs/bad.md:5: link "gone.md": docs/gone.md does not exist`,
 		`docs/bad.md:6: link "../../x.md": points outside the repository`,
-		`docs/bad.md:8: link "../LICENSE#mit": LICENSE is not a Markdown file and has no headings`,
+		`docs/bad.md:8: link "../LICENSE#mit": LICENSE is not a Markdown file, so "#mit" must be a line link such as #L1 or #L1-L2`,
 		`docs/bad.md:9: link "gone.png": docs/gone.png does not exist`,
 		`docs/bad.md:10: link "": target is empty`,
+		`docs/bad.md:11: link "../LICENSE#L0": LICENSE is not a Markdown file, so "#L0" must be a line link such as #L1 or #L1-L2`,
+		`docs/bad.md:11: link "../LICENSE#L5-9": LICENSE is not a Markdown file, so "#L5-9" must be a line link such as #L1 or #L1-L2`,
+		`docs/bad.md:11: link "b.md#L1": docs/b.md has no heading for "#L1"`,
+		`docs/bad.md:11: link "../docs#L1": docs is a directory and has no anchors`,
 	}, checkLinks(root, []string{"docs/bad.md"}))
 	require.Len(t, checkLinks(root, []string{"docs/unreadable.md"}), 1)
 }
@@ -322,7 +329,8 @@ func checkTarget(root, from, target string, read func(string) (*document, error)
 	if !filepath.IsLocal(filepath.FromSlash(name)) {
 		return errors.New("points outside the repository")
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
+	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s does not exist", name)
 	} else if err != nil {
 		return err
@@ -330,8 +338,14 @@ func checkTarget(root, from, target string, read func(string) (*document, error)
 	if !hasAnchor {
 		return nil
 	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory and has no anchors", name)
+	}
 	if path.Ext(name) != ".md" {
-		return fmt.Errorf("%s is not a Markdown file and has no headings", name)
+		if !lineAnchorPattern.MatchString(anchor) {
+			return fmt.Errorf("%s is not a Markdown file, so %q must be a line link such as #L1 or #L1-L2", name, "#"+anchor)
+		}
+		return nil
 	}
 	if anchor, err = url.PathUnescape(anchor); err != nil {
 		return err
