@@ -80,15 +80,20 @@ dependencies:
 		require.NoError(t, err)
 		require.Contains(t, string(data), "sub-"+tag+":")
 	}
+	f.addVersion("v3.0.0-rc.1", subMetadata)
+	f.addLeaf()
+	f.addVersion("release", subMetadata+"dependencies:\n  - name: leaf\n    repository: file://leaf\n")
 	for _, tag := range []string{"", "latest"} {
 		out, err = render(tag)
 		require.NoError(t, err)
 		require.Contains(t, out, "sub-v2:")
 	}
-	f.addLeaf()
-	f.addVersion("release", subMetadata+"dependencies:\n  - name: leaf\n    repository: file://leaf\n")
-	out, err = render("latest")
+	out, err = render("v3.0.0-rc.1")
 	require.NoError(t, err)
+	require.Contains(t, out, "sub-v3.0.0-rc.1:")
+	out, err = render("release")
+	require.NoError(t, err)
+	require.Contains(t, out, "sub-release:")
 	require.Contains(t, out, "leaf-svc:")
 	require.FileExists(t, ".teachart/charts/sub/charts/leaf/leaf.yaml")
 	out, _, err = runTeachart(t, "lint", parent)
@@ -97,7 +102,7 @@ dependencies:
 	f.addVersion("v4", "apiVersion: v1\n"+subMetadata)
 	_, err = render("v4")
 	require.ErrorContains(t, err, "teachart charts can only depend on teachart charts")
-	for _, tag := range []string{"v1", "v2", "release", "v4"} {
+	for _, tag := range []string{"v1", "v2", "v3.0.0-rc.1", "release", "v4"} {
 		f.git("tag", "-d", tag)
 	}
 	for _, tag := range []string{"v9", "v1", "main"} {
