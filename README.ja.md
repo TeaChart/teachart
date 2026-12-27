@@ -916,6 +916,7 @@ Helm に逆変換すると、アップグレードのフックだけが付いた
 - `pre-install` Job に必要な ServiceAccount、ConfigMap、Secret、PVC がチャートに含まれているものの、`pre-install` フックが付いたものがない。任意（optional）の参照は対象外。
 - `pre-install` Job が、チャートに含まれない PVC をアプリケーションと共有している。変換後のチャートはこの PVC を通常のリソースとして作成するため、Job の実行に間に合わない。
 - リリースの名前空間の外にあるインストール用 Job がある。
+- 復元すると、異なる名前空間にある同名のリソース（PVC や ConfigMap など）がチャート内で重複し、変換がエラーになる。
 - Compose プロジェクトが手書きであるか、古いバージョンの teachart で生成された。
 
 このように変換された Job は、自身の ServiceAccount を失ったり、アカウントを利用できない時点で起動したりすることがあります。teachart はどちらの場合も警告を表示し、`--strict` では失敗します（未対応の機能の「Compose → Helm」を参照）。

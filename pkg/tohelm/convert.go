@@ -4,11 +4,9 @@ package tohelm
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -172,19 +170,7 @@ func (b *builder) warn(kind convert.WarningKind, format string, args ...any) {
 	}
 }
 
-var invalidName = regexp.MustCompile(`[^a-z0-9-]+`)
-
-func dns(s string) string {
-	name := strings.Trim(invalidName.ReplaceAllString(strings.ToLower(s), "-"), "-")
-	if name == "" || name[0] < 'a' {
-		name = "svc-" + name
-	}
-	if len(name) > 63 || strings.HasSuffix(name, "-") {
-		sum := sha256.Sum256([]byte(s))
-		name = fmt.Sprintf("%s-%x", strings.TrimRight(name[:min(len(name), 54)], "-"), sum[:4])
-	}
-	return name
-}
+func dns(s string) string { return convert.ResourceName(s) }
 
 func (b *builder) yaml(v any) string {
 	data, err := yaml.Marshal(v)

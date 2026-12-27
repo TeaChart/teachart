@@ -100,7 +100,6 @@ func (c *converter) convertWorkloads() error {
 	c.markSidecarHealthchecks()
 	c.waitForHealthyWorkloads()
 	c.addProbeTools()
-	c.excludeRestoredJobs()
 	if err := c.convertIsolated(); err != nil {
 		return err
 	}

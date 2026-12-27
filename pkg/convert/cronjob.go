@@ -147,15 +147,6 @@ func zoneOffsets(location *time.Location) string {
 
 // convertIsolated runs last, so that other workloads keep their service and volume names.
 func (c *converter) convertIsolated() error {
-	mounted := map[string]bool{}
-	for _, svc := range c.services {
-		if svc.Extensions[kubeKey].(map[string]any)["composeOnly"] == true {
-			continue
-		}
-		for _, volume := range svc.Volumes {
-			mounted[volume.Source] = true
-		}
-	}
 	var supported []*cronJob
 	for _, job := range c.cronJobs {
 		if !job.supported() {
@@ -175,7 +166,7 @@ func (c *converter) convertIsolated() error {
 	if err := c.convertUpgradeJobs(); err != nil {
 		return err
 	}
-	c.keepReferences(mounted)
+	c.restoreInstallJobs()
 	return nil
 }
 
@@ -451,11 +442,31 @@ func sameSecretData(a, b corev1.Secret) bool {
 	return cmp.Or(a.Type, corev1.SecretTypeOpaque) == cmp.Or(b.Type, corev1.SecretTypeOpaque) && maps.EqualFunc(secretData(a), secretData(b), bytes.Equal)
 }
 
+// mountedVolumes returns the volumes of the services that are converted back to Helm.
+func (c *converter) mountedVolumes() map[string]bool {
+	excluded := map[string]bool{}
+	for _, w := range c.restoredJobs() {
+		for _, name := range w.allServices {
+			excluded[name] = true
+		}
+	}
+	mounted := map[string]bool{}
+	for name, svc := range c.services {
+		if excluded[name] || svc.Extensions[kubeKey].(map[string]any)["composeOnly"] == true {
+			continue
+		}
+		for _, volume := range svc.Volumes {
+			mounted[volume.Source] = true
+		}
+	}
+	return mounted
+}
+
 // recordClaimName lets the conversion back to Helm find claims that would share a name.
 func (c *converter) recordClaimName(volume, claim string) {
 	config := c.volumes[volume]
 	ext, _ := config.Extensions[kubeKey].(map[string]any)
-	if ext == nil {
+	if ext = maps.Clone(ext); ext == nil {
 		ext = map[string]any{}
 	}
 	ext["claimName"] = claim

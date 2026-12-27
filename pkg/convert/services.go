@@ -4,7 +4,6 @@ package convert
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +26,7 @@ func (c *converter) applyServices() {
 			c.manifests = append(c.manifests, input.object)
 			continue
 		}
-		if !slices.ContainsFunc(matched, func(w *workload) bool { return !w.restored }) {
+		if allRestored(matched) {
 			c.manifests = append(c.manifests, input.object)
 		}
 

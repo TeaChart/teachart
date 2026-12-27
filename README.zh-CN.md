@@ -914,6 +914,7 @@ docker compose run --rm post-migrate
 - `pre-install` Job 需要的 ServiceAccount、ConfigMap、Secret 或 PVC 在 chart 中存在，但都不带 `pre-install` 钩子。可选引用不计入。
 - `pre-install` Job 与应用共用一个 chart 中没有的 PVC。转换后的 chart 会将该 PVC 作为普通资源创建，对该 Job 来说太晚。
 - 有安装 Job 不在发行版所在的命名空间。
+- 还原会使 chart 中出现来自不同命名空间的两个同名资源（例如 PVC 或 ConfigMap），导致转换报错。
 - Compose 项目是手写的，或由旧版 teachart 生成。
 
 这样转换的 Job 可能失去自己的 ServiceAccount，或在账号不可用时启动。teachart 会对这两种情况显示警告，`--strict` 会失败，见不支持的特性中的“Compose → Helm”。

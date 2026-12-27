@@ -3,8 +3,10 @@
 package convert
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -62,4 +64,19 @@ func (c *converter) otherNamespaces(kind, namespace, name string) string {
 		return ""
 	}
 	return fmt.Sprintf(" in namespace %s, only in %s", namespace, strings.Join(others, ", "))
+}
+
+var invalidResourceName = regexp.MustCompile(`[^a-z0-9-]+`)
+
+// ResourceName returns the Kubernetes name that the conversion to Helm gives to a Compose service or volume.
+func ResourceName(s string) string {
+	name := strings.Trim(invalidResourceName.ReplaceAllString(strings.ToLower(s), "-"), "-")
+	if name == "" || name[0] < 'a' {
+		name = "svc-" + name
+	}
+	if len(name) > 63 || strings.HasSuffix(name, "-") {
+		sum := sha256.Sum256([]byte(s))
+		name = fmt.Sprintf("%s-%x", strings.TrimRight(name[:min(len(name), 54)], "-"), sum[:4])
+	}
+	return name
 }

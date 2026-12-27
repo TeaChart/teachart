@@ -248,9 +248,141 @@ func (w *workload) upgradeOnly() bool { return w.hook != nil && !w.hook.install(
 // isolated workloads have their own profile and no connection to the services of other workloads.
 func (w *workload) isolated() bool { return w.cronJob != nil || w.upgradeOnly() }
 
-// planRestoredJobs keeps the manifests of either all install Jobs or none, because the order of their
-// weights holds only among hooks.
-func (c *converter) planRestoredJobs() {
+// restoreInstallJobs keeps the manifests of either all install Jobs or none, because the order of their
+// weights holds only among hooks. It also keeps the references of all preserved Jobs.
+func (c *converter) restoreInstallJobs() {
+	jobs := c.restorableJobs()
+	if len(jobs) == 0 {
+		c.keepReferences(c.mountedVolumes())
+		return
+	}
+	manifests, volumes, secrets := slices.Clone(c.manifests), maps.Clone(c.volumes), maps.Clone(c.ingressSecrets)
+	reserved, names := maps.Clone(c.reservedVolumes), maps.Clone(c.volumeNames)
+	for _, w := range jobs {
+		w.restored = true
+		c.manifests = append(c.manifests, w.manifest)
+	}
+	mounted := c.mountedVolumes()
+	c.keepReferences(mounted)
+	if c.claimsConflict(mounted) || c.manifestsConflict() {
+		c.manifests, c.volumes, c.ingressSecrets, c.reservedVolumes, c.volumeNames = manifests, volumes, secrets, reserved, names
+		for _, w := range jobs {
+			w.restored = false
+		}
+		c.keepReferences(c.mountedVolumes())
+		return
+	}
+	for _, w := range jobs {
+		for _, name := range w.allServices {
+			c.services[name].Extensions[kubeKey].(map[string]any)["composeOnly"] = true
+		}
+	}
+}
+
+// claimsConflict reports whether the conversion back to Helm would reject two claims of the same name.
+func (c *converter) claimsConflict(mounted map[string]bool) bool {
+	claimNames, templates := map[string]string{}, map[string]bool{}
+	for name, volume := range c.volumes {
+		ext, _ := volume.Extensions[kubeKey].(map[string]any)
+		claim, _ := ext["claimName"].(string)
+		if claim == "" {
+			continue
+		}
+		if claimNames[claim] != "" {
+			return true
+		}
+		claimNames[claim] = name
+	}
+	for _, w := range c.workloads {
+		if w.stateful == nil {
+			continue
+		}
+		for _, name := range w.claimVolumes {
+			templates[name] = true
+		}
+		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
+			for ordinal := range max(w.statefulReplicas(), w.ordinal+1) {
+				if claimNames[fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, ordinal)] != "" {
+					return true
+				}
+			}
+		}
+	}
+	for name, volume := range c.volumes {
+		ext, _ := volume.Extensions[kubeKey].(map[string]any)
+		if !mounted[name] || templates[name] || ext["emptyDir"] == true || ext["claimName"] != nil {
+			continue
+		}
+		if claimNames[ResourceName(name)] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// manifestsConflict reports whether restored Jobs bring in a resource that a chart, which has only one
+// namespace, cannot contain next to one of another namespace.
+func (c *converter) manifestsConflict() bool {
+	objects := slices.Clone(c.manifests)
+	restoredServices := map[string]bool{}
+	for _, input := range c.k8sService {
+		objects = append(objects, input.object)
+		if matched := c.matchWorkloads(input.service); len(matched) > 0 && allRestored(matched) {
+			restoredServices[input.service.Name] = true
+		}
+	}
+	namespaces := map[string]string{}
+	for _, obj := range objects {
+		if obj.kind == "Service" && !restoredServices[obj.meta.Name] {
+			continue
+		}
+		version, _ := obj.raw["apiVersion"].(string)
+		group, _, grouped := strings.Cut(version, "/")
+		if !grouped {
+			group = ""
+		}
+		key, namespace := group+"/"+obj.kind+"/"+obj.meta.Name, c.objectNamespace(obj)
+		if other, exists := namespaces[key]; exists && other != namespace {
+			return true
+		}
+		namespaces[key] = namespace
+	}
+	return c.proxySecretsConflict()
+}
+
+// proxySecretsConflict compares the Secrets that the proxy saves with those in the manifests.
+func (c *converter) proxySecretsConflict() bool {
+	for _, ingress := range c.proxiedIngresses() {
+		for _, entry := range ingress.Spec.TLS {
+			secret, found := c.ingressSecrets[ingress.Namespace+"/"+entry.SecretName]
+			if !found || secret.saved {
+				continue
+			}
+			if slices.ContainsFunc(c.manifests, func(obj object) bool {
+				var other corev1.Secret
+				return obj.kind == "Secret" && obj.meta.Name == entry.SecretName && len(splitHooks(obj.meta.Annotations[hookAnnotation])) == 0 &&
+					obj.decode(&other) == nil && !sameSecretData(secret.Secret, other)
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func allRestored(workloads []*workload) bool {
+	return !slices.ContainsFunc(workloads, func(w *workload) bool { return !w.restored })
+}
+
+func (w *workload) statefulReplicas() int {
+	if replicas := w.stateful.Spec.Replicas; replicas != nil {
+		return int(*replicas)
+	}
+	return 1
+}
+
+// restorableJobs returns all install Jobs, or nothing if none names an account or Helm could not run one of them.
+func (c *converter) restorableJobs() []*workload {
 	var jobs []*workload
 	for _, w := range c.workloads {
 		if w.hook != nil {
@@ -260,18 +392,15 @@ func (c *converter) planRestoredJobs() {
 	if !slices.ContainsFunc(jobs, func(w *workload) bool {
 		return cmp.Or(w.pod.ServiceAccountName, defaultServiceAccount) != defaultServiceAccount
 	}) {
-		return
+		return nil
 	}
 	late := c.lateResources()
 	if slices.ContainsFunc(jobs, func(w *workload) bool {
 		return w.namespace != c.namespace() || w.preInstall && slices.ContainsFunc(w.requirements(), func(key string) bool { return late[key] })
 	}) {
-		return
+		return nil
 	}
-	for _, w := range jobs {
-		w.restored = true
-		c.manifests = append(c.manifests, w.manifest)
-	}
+	return jobs
 }
 
 // lateResources returns the resources, as namespace/kind/name, that Helm does not create before pre-install Jobs.
@@ -296,12 +425,8 @@ func (c *converter) lateResources() map[string]bool {
 		if w.stateful == nil {
 			continue
 		}
-		replicas := 1
-		if w.replicas != nil {
-			replicas = int(*w.replicas)
-		}
 		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
-			for ordinal := range replicas {
+			for ordinal := range w.statefulReplicas() {
 				key := claimOwner(w.namespace, fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, ordinal))
 				if !exists(key) {
 					late[key] = true
@@ -342,14 +467,6 @@ func (w *workload) requirements() []string {
 
 func (c *converter) restoredJobs() []*workload {
 	return slices.DeleteFunc(slices.Clone(c.workloads), func(w *workload) bool { return !w.restored })
-}
-
-func (c *converter) excludeRestoredJobs() {
-	for _, w := range c.restoredJobs() {
-		for _, name := range w.allServices {
-			c.services[name].Extensions[kubeKey].(map[string]any)["composeOnly"] = true
-		}
-	}
 }
 
 // convertUpgradeJobs runs after all other workloads, which therefore keep their names.

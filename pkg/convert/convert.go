@@ -109,7 +109,6 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 			return nil, err
 		}
 	}
-	c.planRestoredJobs()
 	if err := c.convertWorkloads(); err != nil {
 		return nil, err
 	}
