@@ -147,9 +147,11 @@ Linux では、これらの XDG 変数に相対パスを指定しても無視さ
 
 標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`diff`、`upgrade`、`history`、`rollback` が使えます。
 `show chart` は `Chart.yaml`、`show values` はデフォルトの `values.yaml` を出力します。コピーを編集して `--values`（`-f`）で `install` に渡すか、`--set` で個別の値を上書きします。
-Git のチャートでは、`show`、`template`、`lint`、`convert`、`install`、`diff`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
+`show versions` は `--version` に指定できるバージョンを一覧表示します。詳しくは[新しいバージョンの確認](#新しいバージョンの確認)を参照してください。
+Git のチャートでは、`show chart`、`show values`、`template`、`lint`、`convert`、`install`、`diff`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
 
 ``` bash
+teachart show versions REPO_NAME
 teachart show chart REPO_NAME --version v1.2.3
 teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
 teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
@@ -202,10 +204,12 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 記録にはチャート、バージョンまたはコミット、ユーザーが指定した values が含まれます。認証オプションで渡したリポジトリの認証情報は保存されません。
 
 `status` は記録を読み込み、現在のチャートとコンテナの状態を表示します。直近の操作が失敗または中断した場合は、そのリビジョンも表示します。`list`（`ls`）はこのマシンの TeaChart プロジェクトを一覧表示します。
+`status` に `--check-updates` を付けると、[チャートに新しいバージョンがあるか確認](#新しいバージョンの確認)できます。
 `logs` はすべてのサービスまたは指定したサービスのログを表示します。`--follow`（`-f`）で出力を追跡し、`--tail`（`-n`）でコンテナごとの行数を制限し、`--since` と `--until` で時間範囲を指定できます。`--timestamps`（`-t`）はタイムスタンプを表示し、`--no-color` は色付けを無効にし、`--no-log-prefix` はコンテナの接頭辞を非表示にします。
 
 ``` bash
 teachart status
+teachart status --check-updates
 teachart list
 teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
@@ -225,6 +229,60 @@ teachart uninstall
 ```
 
 ここで紹介していないオプションは `-h` で確認できます。
+
+#### 新しいバージョンの確認
+
+`teachart show versions CHART` はチャートのバージョンを一覧表示し、`teachart status --check-updates` はインストール済みのチャートに新しいバージョンがあるかを確認します。どちらも取得元に問い合わせるだけで、アップグレードは行わず、リポジトリ、インストール記録、プロジェクトのファイルも変更しません。
+
+``` text
+$ teachart show versions demo --devel
+VERSION      NOTE
+v2.1.0-rc.1  pre-release
+v2.0.0       latest
+v1.0.5
+v1.0.0
+```
+
+プレリリースはデフォルトでは表示されず、`--devel` を付けると表示されます。`CHART` には[チャートの取得元](#チャートの取得元)のどの形式でも指定でき、`--dir` も使えます。`show versions` に `--version`、`--commit`、`--chart-type` を指定するとエラーになります。
+
+``` bash
+teachart show versions demo
+teachart show versions --repo https://stefanprodan.github.io/podinfo podinfo
+teachart show versions oci://ghcr.io/stefanprodan/charts/podinfo --devel
+```
+
+`status --check-updates` は、インストール情報とコンテナ一覧の間に確認結果を表示します。
+
+``` text
+$ teachart status --check-updates
+...
+Chart version: 6.5.0
+...
+Latest version: 6.7.1
+Update available: 6.5.0 -> 6.7.1, run `teachart upgrade --version 6.7.1`
+```
+
+更新がなければ `Up to date`、判断できなければ `Cannot tell whether an update is available` と理由を表示します。`--devel` を付けると、プレリリースも確認の対象になります。
+
+表示されたコマンドを実行するとそのバージョンが記録されるため、以後 `teachart upgrade` をオプションなしで実行しても同じバージョンのままです。再び最新バージョンに追従させるには、`teachart upgrade --version latest` を実行します。
+
+| 取得元 | `show versions` | `status --check-updates` |
+| --- | --- | --- |
+| Git | リモートのタグのうち、有効なバージョンのもの。なければ、すべてのタグをコミット日時の新しい順に表示 | インストール時に指定したタグ、またはインストール済みのコミットを指すリモートのタグと比較。どちらもなければ判断できないが、最新バージョンは表示 |
+| Helm リポジトリ | リモートのインデックスにあるバージョン | 記録されたチャートのバージョンと比較 |
+| OCI | レジストリのタグのうち、有効なバージョンのもの | 記録されたチャートのバージョンと比較。インストール時のアドレスにタグやダイジェストが含まれる場合、アップグレードのコマンドは表示されないため、新しいアドレスでインストールし直す |
+| ローカルディレクトリまたは `.tgz` | そのチャート自身のバージョンのみ | そのパスにある現在のバージョン（プレリリースを含む）と比較し、より高ければ `teachart upgrade` を案内 |
+
+Git の `latest` は、リモートのタグから[タグの選択規則](#git-リポジトリの追加と更新)に従って選ばれます。一方、バージョンを指定しない `install` はローカルリポジトリにあるタグだけを使うため、新しいバージョンを選ばせるには先に `teachart repo update` を実行してください。`upgrade --version latest` も同様です。確認結果に表示される `upgrade` コマンドでは、この手順は不要です。
+
+認証情報は記録されないため、非公開の取得元では再度指定します。HTTPS の Git、Helm リポジトリ、OCI では `--username` と `--password`、SSH では `--private-key` を使います。OCI では、Helm や Docker のログインで保存した認証情報も使います。`status` では、これらのオプションと `--devel` は `--check-updates` と一緒に指定する必要があります。
+
+``` bash
+teachart show versions demo --username USER --password TOKEN
+teachart status --check-updates --private-key ~/.ssh/id_ed25519
+```
+
+1 回の問い合わせは最大 30 秒です。オフラインなどで失敗した場合は、ローカルの古いデータで代用せず、0 以外の終了コードで終了します。その場合も `status --check-updates` はインストール情報とコンテナを表示します。最新の場合、更新がある場合、判断できない場合の終了コードは、いずれも 0 です。
 
 #### アップグレードのプレビュー
 
@@ -338,8 +396,10 @@ teachart rollback 2 --wait
 | `teachart show` | チャートのデフォルト値とメタデータを確認します。 |
 | `teachart show chart REPO_NAME` | Chart.yaml を出力します。 |
 | `teachart show values REPO_NAME` | デフォルトの values.yaml を出力します。 |
+| `teachart show versions CHART` | チャートの利用可能なバージョンを一覧表示します（`--devel` でプレリリースも表示）。 |
 | `teachart install REPO_NAME [SERVICE...]` | チャートまたは指定したサービスをインストールします。 |
 | `teachart status` | 現在のプロジェクトのチャート、バージョン、各サービスの状態を表示します。 |
+| `teachart status --check-updates` | チャートに新しいバージョンがあるかも確認します（`--devel` でプレリリースも対象）。 |
 | `teachart list` (`ls`) | このマシンで TeaChart がデプロイしたプロジェクトを一覧表示します。 |
 | `teachart logs [SERVICE...]` | すべてのサービスまたは指定したサービスの Compose ログを表示します。 |
 | `teachart diff` | アップグレードで生成ファイルがどう変わるかをプレビューします。 |
@@ -397,7 +457,7 @@ teachart install REPO_NAME
   引数がローカルに存在するパスなら、常にそのパスを使います。
   同名の Git リポジトリを使うには、`./` を付けずにリポジトリ名だけを指定し、
   現在のディレクトリに同名のディレクトリがないことを確認してください。
-- `upgrade` と `diff` は、インストール時に記録された取得元を使います。
+- `upgrade`、`diff`、`status --check-updates` は、インストール時に記録された取得元を使います。
   チャートが作成したデータディレクトリなど、同名のファイルやディレクトリがあっても影響を受けません。
 - `--repo` と `oci://` アドレスは併用できません。
 - `--username` と `--password` は、Helm リポジトリと OCI レジストリのどちらにも使えます。

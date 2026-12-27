@@ -147,9 +147,11 @@ teachart upgrade --version v1.2.3
 
 标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs`、`diff`、`upgrade`、`history` 和 `rollback`。
 `show chart` 输出 `Chart.yaml`，`show values` 输出默认的 `values.yaml`。可以编辑副本，用 `--values`（`-f`）传给 `install`，也可以用 `--set` 覆盖个别值。
-对于 Git 仓库中的 chart，`show`、`template`、`lint`、`convert`、`install`、`diff` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
+`show versions` 列出可以传给 `--version` 的版本，详见[检查新版本](#检查新版本)。
+对于 Git 仓库中的 chart，`show chart`、`show values`、`template`、`lint`、`convert`、`install`、`diff` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
 
 ``` bash
+teachart show versions REPO_NAME
 teachart show chart REPO_NAME --version v1.2.3
 teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
 teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
@@ -202,10 +204,12 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 记录包含 chart、版本或提交以及你传入的 values，不会保存通过认证选项传入的仓库凭据。
 
 `status` 读取安装记录并显示当前 chart 和容器状态。如果最近一次操作失败或中断，还会显示对应的版本。`list`（`ls`）列出本机上的 TeaChart 项目。
+给 `status` 加上 `--check-updates`，可以[检查 chart 有没有新版本](#检查新版本)。
 `logs` 显示全部或指定服务的日志。用 `--follow`（`-f`）持续查看输出，`--tail`（`-n`）限制每个容器的日志行数，`--since` 和 `--until` 指定时间范围。`--timestamps`（`-t`）显示时间戳，`--no-color` 禁用颜色，`--no-log-prefix` 隐藏容器前缀。
 
 ``` bash
 teachart status
+teachart status --check-updates
 teachart list
 teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
@@ -225,6 +229,60 @@ teachart uninstall
 ```
 
 使用 `-h` 可以查看这里没有列出的其他选项。
+
+#### 检查新版本
+
+`teachart show versions CHART` 列出 chart 的各个版本，`teachart status --check-updates` 检查已安装的 chart 有没有更新的版本。两者都只查询来源，不会执行升级，也不会改动仓库、安装记录或项目文件。
+
+``` text
+$ teachart show versions demo --devel
+VERSION      NOTE
+v2.1.0-rc.1  pre-release
+v2.0.0       latest
+v1.0.5
+v1.0.0
+```
+
+默认不显示预发布版，加上 `--devel` 才会列出。`CHART` 可以是任意一种 [chart 来源](#chart-来源)，也可以改用 `--dir`。`show versions` 不接受 `--version`、`--commit` 和 `--chart-type`，传入会报错。
+
+``` bash
+teachart show versions demo
+teachart show versions --repo https://stefanprodan.github.io/podinfo podinfo
+teachart show versions oci://ghcr.io/stefanprodan/charts/podinfo --devel
+```
+
+`status --check-updates` 在安装信息之后、容器列表之前显示检查结果：
+
+``` text
+$ teachart status --check-updates
+...
+Chart version: 6.5.0
+...
+Latest version: 6.7.1
+Update available: 6.5.0 -> 6.7.1, run `teachart upgrade --version 6.7.1`
+```
+
+没有更新时显示 `Up to date`，无法判断时显示 `Cannot tell whether an update is available` 和原因。加上 `--devel` 会把预发布版也算进去。
+
+运行提示的命令后，安装记录中会写入该版本，以后不带参数的 `teachart upgrade` 会停在这个版本。要重新跟随最新版本，请运行 `teachart upgrade --version latest`。
+
+| 来源 | `show versions` | `status --check-updates` |
+| --- | --- | --- |
+| Git | 远端标签中的合规版本号。一个都没有时列出全部标签，按提交时间从新到旧排列 | 用安装时指定的标签比较，未指定时用远端指向已安装提交的标签。两者都没有时无法判断，但仍会显示最新版本 |
+| Helm 仓库 | 远端索引中的版本 | 用记录的 chart 版本比较 |
+| OCI | 注册表中符合版本号格式的标签 | 用记录的 chart 版本比较。如果安装地址带有标签或摘要，则不给出升级命令，需要用新地址重新安装 |
+| 本地目录或 `.tgz` | 只显示它自己的版本 | 与该路径现在的版本比较（包括预发布版），版本更高时提示运行 `teachart upgrade` |
+
+对于 Git 来源，`latest` 按[标签选择规则](#添加和更新-git-仓库)从远端标签中选出。而不指定版本的 `install` 只看本地仓库已有的标签，要先运行 `teachart repo update` 才会选中新版本，`upgrade --version latest` 也是如此。提示的 `upgrade` 命令则不需要这一步。
+
+凭据不会写入安装记录，查询私有来源时需要重新提供：HTTPS Git、Helm 仓库和 OCI 用 `--username` 和 `--password`，SSH 用 `--private-key`。OCI 还会使用 Helm 和 Docker 已保存的登录凭据。在 `status` 上，这些选项和 `--devel` 必须与 `--check-updates` 一起使用。
+
+``` bash
+teachart show versions demo --username USER --password TOKEN
+teachart status --check-updates --private-key ~/.ssh/id_ed25519
+```
+
+每次查询最多等待 30 秒。查询失败时（例如离线），命令以非零退出码结束，不会用本地旧数据代替。`status --check-updates` 仍会显示安装信息和容器。已是最新、有更新和无法判断时，退出码都是 0。
 
 #### 预览升级
 
@@ -338,8 +396,10 @@ teachart rollback 2 --wait
 | `teachart show` | 查看 chart 默认值和元数据 |
 | `teachart show chart REPO_NAME` | 输出 Chart.yaml |
 | `teachart show values REPO_NAME` | 输出默认的 values.yaml |
+| `teachart show versions CHART` | 列出 chart 的可用版本（`--devel` 包含预发布版） |
 | `teachart install REPO_NAME [SERVICE...]` | 安装 chart 或指定服务 |
 | `teachart status` | 显示当前项目的 chart、版本和各服务的状态 |
+| `teachart status --check-updates` | 同时检查 chart 有没有新版本（`--devel` 包含预发布版） |
 | `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
 | `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志 |
 | `teachart diff` | 预览升级会怎样改变生成的文件 |
@@ -397,7 +457,7 @@ teachart install REPO_NAME
   如果参数指向本地已有的路径，TeaChart 始终优先使用该路径。
   要使用同名 Git 仓库，请直接写仓库名，省略 `./`，
   并确保当前目录下没有同名目录。
-- `upgrade` 和 `diff` 使用安装时记录的来源，
+- `upgrade`、`diff` 和 `status --check-updates` 使用安装时记录的来源，
   不受同名文件或目录（例如 chart 创建的数据目录）影响。
 - `--repo` 和 `oci://` 地址不能同时使用。
 - Helm 仓库和 OCI 注册表都可使用 `--username` 和 `--password`。

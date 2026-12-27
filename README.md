@@ -147,9 +147,11 @@ If you cannot write to the old location, run `teachart repo add NAME URL --force
 
 Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs`, `diff`, `upgrade`, `history` and `rollback`.
 `show chart` prints `Chart.yaml` and `show values` prints the default `values.yaml`. Edit a copy and pass it to `install` with `--values` (`-f`), or override individual values with `--set`.
-For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show`, `template`, `lint`, `convert`, `install`, `diff` and `upgrade`. Supply authentication flags again when needed.
+`show versions` lists the versions you can pass to `--version`, see [Check for new versions](#check-for-new-versions).
+For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show chart`, `show values`, `template`, `lint`, `convert`, `install`, `diff` and `upgrade`. Supply authentication flags again when needed.
 
 ``` bash
+teachart show versions REPO_NAME
 teachart show chart REPO_NAME --version v1.2.3
 teachart show values REPO_NAME --commit COMMIT_SHA > values.yaml
 teachart install REPO_NAME --commit COMMIT_SHA -f values.yaml
@@ -202,10 +204,12 @@ Each successful `install`, `upgrade` or `rollback` saves the install record at `
 It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
 
 `status` reads the record and shows the current chart and container states. If the latest operation failed or was interrupted, it also shows that revision. `list` (`ls`) shows TeaChart projects on this machine.
+Add `--check-updates` to `status` to [check for a newer chart version](#check-for-new-versions).
 `logs` shows all services or just the ones you name. Follow output with `--follow` (`-f`), limit lines per container with `--tail` (`-n`) or select a time range with `--since` and `--until`. Use `--timestamps` (`-t`) for timestamps, `--no-color` for plain output and `--no-log-prefix` to hide container prefixes.
 
 ``` bash
 teachart status
+teachart status --check-updates
 teachart list
 teachart logs web --follow --tail 50 --timestamps
 teachart logs --since 1h --until 10m --no-color --no-log-prefix
@@ -225,6 +229,60 @@ teachart uninstall
 ```
 
 You can use `-h` flag to check more optional flags which are not mentioned here.
+
+#### Check for new versions
+
+`teachart show versions CHART` lists the versions of a chart, and `teachart status --check-updates` checks whether the installed chart has a newer one. Both only query the source: they never upgrade anything or change your repositories, install record or project files.
+
+``` text
+$ teachart show versions demo --devel
+VERSION      NOTE
+v2.1.0-rc.1  pre-release
+v2.0.0       latest
+v1.0.5
+v1.0.0
+```
+
+Pre-releases are hidden by default, and `--devel` includes them. `CHART` takes any [chart source](#chart-sources), and `--dir` works too. `show versions` rejects `--version`, `--commit` and `--chart-type`.
+
+``` bash
+teachart show versions demo
+teachart show versions --repo https://stefanprodan.github.io/podinfo podinfo
+teachart show versions oci://ghcr.io/stefanprodan/charts/podinfo --devel
+```
+
+`status --check-updates` adds the result after the installation details, before the containers:
+
+``` text
+$ teachart status --check-updates
+...
+Chart version: 6.5.0
+...
+Latest version: 6.7.1
+Update available: 6.5.0 -> 6.7.1, run `teachart upgrade --version 6.7.1`
+```
+
+Otherwise it prints `Up to date`, or `Cannot tell whether an update is available` with the reason. Add `--devel` to consider pre-releases as well.
+
+The suggested command records that version, so a later plain `teachart upgrade` stays on it. To follow the newest version again, run `teachart upgrade --version latest`.
+
+| Source | `show versions` | `status --check-updates` |
+| --- | --- | --- |
+| Git | Remote tags that are valid versions. If there are none, all tags, newest commit first | Compares the installed tag, or the remote tag that points to the installed commit. Without such a tag, it cannot tell, but still shows the latest version |
+| Helm repository | Versions in the remote index | Compares the recorded chart version |
+| OCI | Tags in the registry that are valid versions | Compares the recorded chart version. If the installed address contains a tag or digest, no upgrade command is given: install again with the new address |
+| Local directory or `.tgz` | Only its own version | Compares the version now at that path, including pre-releases, and suggests `teachart upgrade` if it is higher |
+
+For Git, `latest` follows the [tag selection rules](#add-and-update-git-repositories), applied to the remote tags. `install` without a version uses the tags already in the local repository, so run `teachart repo update` first to have it select a new version. The same applies to `upgrade --version latest`. The suggested `upgrade` command does not need this.
+
+Credentials are not recorded, so give them again for private sources: `--username` and `--password` for HTTPS Git, Helm repositories and OCI, or `--private-key` for SSH. OCI also uses saved Helm and Docker logins. On `status`, these flags and `--devel` require `--check-updates`.
+
+``` bash
+teachart show versions demo --username USER --password TOKEN
+teachart status --check-updates --private-key ~/.ssh/id_ed25519
+```
+
+Each query takes at most 30 seconds. If it fails, for example when you are offline, the command exits with a non-zero code instead of using old local data. `status --check-updates` still prints the installation and containers. Up to date, update available and cannot tell all exit with 0.
 
 #### Preview an upgrade
 
@@ -338,8 +396,10 @@ Run `teachart <command> -h` for all flags.
 | `teachart show` | Inspect chart defaults and metadata |
 | `teachart show chart REPO_NAME` | Print Chart.yaml |
 | `teachart show values REPO_NAME` | Print the default values.yaml |
+| `teachart show versions CHART` | List the available versions of a chart (`--devel` includes pre-releases) |
 | `teachart install REPO_NAME [SERVICE...]` | Install a chart or selected services |
 | `teachart status` | Show the current project's chart, version and service states |
+| `teachart status --check-updates` | Also check whether a newer chart version is available (`--devel` includes pre-releases) |
 | `teachart list` (`ls`) | List projects deployed by teachart on this machine |
 | `teachart logs [SERVICE...]` | Show Compose logs for all or selected services |
 | `teachart diff` | Preview how an upgrade would change the generated files |
@@ -397,7 +457,7 @@ teachart install REPO_NAME
   an existing local path is always used as a path.
   To use a git repository with the same name, write the bare name without `./`
   and make sure there is no directory with that name in the current directory.
-- `upgrade` and `diff` use the source recorded at install time. A file or directory
+- `upgrade`, `diff` and `status --check-updates` use the source recorded at install time. A file or directory
   with the same name, such as a data directory created by the chart, does not affect them.
 - `--repo` and an `oci://` address are mutually exclusive.
 - `--username` and `--password` are used for both Helm repositories and OCI registries.
