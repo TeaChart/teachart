@@ -21,6 +21,14 @@ jobs:
       - run: make build
       - run: make test
         timeout-minutes: 30
+      - name: Run upgrade hook Jobs on Docker
+        shell: bash
+        run: |
+          go test -count=1 -v -run '^TestUpgradeHooksOnDocker$' ./cmd/teachart | tee "$RUNNER_TEMP/hooks.log"
+          if grep -F -- '--- SKIP:' "$RUNNER_TEMP/hooks.log"; then
+            echo '::error::Expected the Docker test of upgrade hooks to run'
+            exit 1
+          fi
 
   e2e-kind:
     runs-on: ubuntu-latest
