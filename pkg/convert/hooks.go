@@ -31,7 +31,6 @@ const (
 
 var supportedHooks = []string{hookPreInstall, hookPostInstall, HookPreUpgrade, HookPostUpgrade}
 
-// UpgradeJob is a Job with a pre-upgrade or post-upgrade hook.
 type UpgradeJob struct {
 	// Job is namespace/name, which Jobs with different hooks can share.
 	Job    string
