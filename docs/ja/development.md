@@ -85,6 +85,7 @@ teachart version --format yaml
 | `pkg/values` | テンプレートで使う TeaChart のメタデータ |
 | `pkg/xkube` | `x-kubernetes` 拡張フィールド |
 | `tests/data` | テスト用データ |
+| `tests/docs` | ドキュメントのリンクと言語間の一致の検査 |
 | `tests/e2e` | 変換したチャートの kind と Docker でのテスト |
 | `tests/internal` | テストで共用するポート転送の補助コード |
 | `tests/kind` | kind クラスター用のスクリプトとストレージ設定 |

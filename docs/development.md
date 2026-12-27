@@ -85,6 +85,7 @@ teachart version --format yaml
 | `pkg/values` | TeaChart metadata for templates |
 | `pkg/xkube` | The `x-kubernetes` extension fields |
 | `tests/data` | Test fixtures |
+| `tests/docs` | Link and language checks for the documentation |
 | `tests/e2e` | Tests of converted charts on kind and Docker |
 | `tests/internal` | Port forwarding helper shared by the tests |
 | `tests/kind` | Scripts and storage configuration for the kind cluster |

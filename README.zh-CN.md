@@ -80,64 +80,62 @@ make build
 
 ## 快速开始
 
-两个示例都需要 Docker 处于运行状态。请分别在新建的空目录中操作。
+需要 Docker 正在运行，且 `teachart` 已加入 `PATH`。两个示例各用一个新的空目录。`curl` 命令会一直等到页面有响应，需要 curl 7.71 或更高版本。版本较旧时，请在浏览器中刷新页面，直到能够打开。
 
-### TeaChart chart 示例：Gitea
+### 从 TeaChart 仓库安装 Gitea
 
-此 chart 仅支持 Linux 宿主机，包含 PostgreSQL 和用于 Gitea Actions 的运行器。运行器会使用 Docker socket（`/var/run/docker.sock`），因此能够访问宿主机上的 Docker。
-
-新建目录并添加 chart 仓库：
+此 chart 仅支持 Linux 宿主机。它的 Actions runner 会挂载 Docker socket，因此能够访问宿主机的 Docker 守护进程。端口 3000（网页）和 2222（SSH）必须空闲，并会在所有网络接口上开放。
 
 ``` bash
-mkdir gitea-demo
-cd gitea-demo
+mkdir gitea-demo && cd gitea-demo
 teachart repo add gitea https://github.com/TeaChart/gitea
 ```
 
-在该目录中将以下内容保存为 `my-values.yaml`。把两个占位符换成自己的密码，只用字母和数字，并保留引号：
+将以下内容保存为 `my-values.yaml`。把占位符换成两个不同的随机密码，只用字母和数字，例如用 `openssl rand -hex 16` 生成。请保留引号，并妥善保管此文件。
 
-```yaml
+``` yaml
 gitea:
   admin:
-    password: "YOUR_ADMIN_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_ADMIN_PASSWORD"
 postgresql:
   auth:
-    password: "YOUR_DATABASE_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_DATABASE_PASSWORD"
 ```
-
-安装 chart：
 
 ``` bash
 teachart install gitea -f my-values.yaml
-```
-
-Gitea 就绪后，打开 <http://127.0.0.1:3000>，用 `gitea_admin` 和你设置的管理员密码登录。运行以下命令可以查看 chart 和各个服务的状态：
-
-``` bash
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS -o /dev/null http://127.0.0.1:3000
 teachart status
 ```
 
-要删除容器，请在同一目录中运行以下命令。数据卷会保留，加上 `--volumes` 才会一并删除：
+Gitea 启动期间，`curl` 可能会提示连接被重置，`runner` 也可能在几秒内显示为正在重启。初始化完成后，`gitea-init` 和 `gitea-config` 会以退出码 0 结束。
+
+打开 <http://127.0.0.1:3000>，用 `gitea_admin` 和你设置的管理员密码登录。要卸载，请在同一目录中运行：
 
 ``` bash
 teachart uninstall
 ```
 
-### 标准 Helm chart 示例：podinfo
+该命令会删除容器、网络和 `.teachart/`，保留 `gitea/`、`postgresql/` 和 `runner/` 中的数据、`my-values.yaml`、镜像和 Docker 匿名卷。加上 `-v` 可一并删除这些卷。`postgresql/` 和 `runner/` 归 root 所有，删除时需要 `sudo`。
 
-以下命令从 Helm 仓库安装 chart，不需要 Kubernetes 集群。`--publish-all` 会将它的端口发布到宿主机：
+### 从 Helm 仓库安装 podinfo
+
+TeaChart 也能运行标准 Helm chart，无需 Kubernetes 集群。端口 9898 和 9999 必须空闲。`--publish-all` 会在所有网络接口上开放这两个端口。
 
 ``` bash
-mkdir podinfo-demo
-cd podinfo-demo
+mkdir podinfo-demo && cd podinfo-demo
 teachart install --repo https://stefanprodan.github.io/podinfo podinfo --version 6.5.0 -p podinfo --publish-all
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
+teachart status -p podinfo
 ```
 
-打开 <http://127.0.0.1:9898> 即可看到 podinfo 页面。要卸载，请在同一目录中运行：
+打开 <http://127.0.0.1:9898>。`teachart status` 的 `PORTS` 列会显示已开放的端口。chart 输出的 `kubectl` 说明可以忽略。卸载时需要再次传入 `-p podinfo`：
 
 ``` bash
 teachart uninstall -p podinfo
 ```
+
+如果漏掉 `-p podinfo`，`uninstall` 不会停止容器，却仍会删除 `.teachart/`。上面的命令会删除容器、网络和 `.teachart/`，保留镜像和 Docker 匿名卷。加上 `-v` 可一并删除这些卷。
 
 ## 文档
 

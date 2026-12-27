@@ -85,6 +85,7 @@ teachart version --format yaml
 | `pkg/values` | 供模板使用的 TeaChart 元数据 |
 | `pkg/xkube` | `x-kubernetes` 扩展字段 |
 | `tests/data` | 测试数据 |
+| `tests/docs` | 文档的链接检查和语言一致性检查 |
 | `tests/e2e` | 在 kind 和 Docker 上测试转换后的 chart |
 | `tests/internal` | 测试共用的端口转发辅助代码 |
 | `tests/kind` | kind 集群的脚本和存储配置 |

@@ -80,64 +80,62 @@ make build
 
 ## クイックスタート
 
-どちらの例も、Docker が起動している必要があります。それぞれ新しい空のディレクトリで実行してください。
+Docker が起動していて、`teachart` に `PATH` が通っている必要があります。それぞれの例は、新しい空のディレクトリで実行してください。`curl` コマンドはページが応答するまで待ちます。これには curl 7.71 以降が必要です。古いバージョンの場合は、応答するまでブラウザーでページを再読み込みしてください。
 
-### TeaChart チャートの例：Gitea
+### TeaChart リポジトリから Gitea をインストール
 
-このチャートは Linux ホストのみに対応し、PostgreSQL と Gitea Actions 用のランナーを含みます。ランナーは Docker ソケット（`/var/run/docker.sock`）を使うため、ホストの Docker にアクセスできます。
-
-ディレクトリを作成し、チャートのリポジトリを追加します。
+このチャートは Linux ホストのみに対応しています。Actions runner は Docker ソケットをマウントするため、ホストの Docker デーモンにアクセスできます。ポート 3000（Web）と 2222（SSH）は空いている必要があり、すべてのネットワークインターフェースで公開されます。
 
 ``` bash
-mkdir gitea-demo
-cd gitea-demo
+mkdir gitea-demo && cd gitea-demo
 teachart repo add gitea https://github.com/TeaChart/gitea
 ```
 
-次の内容を、このディレクトリに `my-values.yaml` として保存します。2 つのプレースホルダーは英数字だけの自分のパスワードに置き換え、引用符は残してください。
+次の内容を `my-values.yaml` として保存します。プレースホルダーは、英数字だけの異なる 2 つのランダムなパスワードに置き換えてください。`openssl rand -hex 16` などで生成できます。引用符は残し、このファイルは他人に見られないように管理してください。
 
-```yaml
+``` yaml
 gitea:
   admin:
-    password: "YOUR_ADMIN_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_ADMIN_PASSWORD"
 postgresql:
   auth:
-    password: "YOUR_DATABASE_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_DATABASE_PASSWORD"
 ```
-
-チャートをインストールします。
 
 ``` bash
 teachart install gitea -f my-values.yaml
-```
-
-Gitea の準備ができたら <http://127.0.0.1:3000> を開き、`gitea_admin` と設定した管理者パスワードでサインインします。チャートと各サービスの状態は、次のコマンドで確認できます。
-
-``` bash
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS -o /dev/null http://127.0.0.1:3000
 teachart status
 ```
 
-コンテナを削除するには、同じディレクトリで次のコマンドを実行します。データボリュームは、`--volumes` を付けない限り残ります。
+Gitea の起動中は、`curl` が接続のリセットを報告したり、`runner` が数秒間再起動中と表示されたりすることがあります。セットアップが完了すると、`gitea-init` と `gitea-config` は終了コード 0 で終了します。
+
+<http://127.0.0.1:3000> を開き、`gitea_admin` と設定した管理者パスワードでサインインします。アンインストールするには、同じディレクトリで次のコマンドを実行します。
 
 ``` bash
 teachart uninstall
 ```
 
-### 標準の Helm チャートの例：podinfo
+このコマンドは、コンテナ、ネットワーク、`.teachart/` を削除します。`gitea/`、`postgresql/`、`runner/` のデータ、`my-values.yaml`、イメージ、匿名の Docker ボリュームは残ります。`-v` を付けると、これらのボリュームも削除されます。`postgresql/` と `runner/` の所有者は root なので、削除には `sudo` が必要です。
 
-Kubernetes クラスターを使わずに、Helm リポジトリのチャートをインストールします。`--publish-all` を付けると、チャートのポートがホストに公開されます。
+### Helm リポジトリから podinfo をインストール
+
+TeaChart では、Kubernetes クラスターなしで標準の Helm チャートも実行できます。ポート 9898 と 9999 は空いている必要があります。`--publish-all` を付けると、両方のポートがすべてのネットワークインターフェースで公開されます。
 
 ``` bash
-mkdir podinfo-demo
-cd podinfo-demo
+mkdir podinfo-demo && cd podinfo-demo
 teachart install --repo https://stefanprodan.github.io/podinfo podinfo --version 6.5.0 -p podinfo --publish-all
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
+teachart status -p podinfo
 ```
 
-<http://127.0.0.1:9898> を開くと podinfo のページが表示されます。削除するには、同じディレクトリで次のコマンドを実行します。
+<http://127.0.0.1:9898> を開きます。公開されたポートは `teachart status` の `PORTS` 列で確認できます。チャートが表示する `kubectl` の手順は無視してかまいません。アンインストールするときも `-p podinfo` を指定します。
 
 ``` bash
 teachart uninstall -p podinfo
 ```
+
+`-p podinfo` を付けないと、`uninstall` はコンテナを停止しないまま `.teachart/` を削除します。上のコマンドは、コンテナ、ネットワーク、`.teachart/` を削除し、イメージと匿名の Docker ボリュームを残します。`-v` を付けると、これらのボリュームも削除されます。
 
 ## ドキュメント
 

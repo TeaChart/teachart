@@ -80,64 +80,62 @@ Put the resulting executable on your `PATH` and run `teachart version --short` t
 
 ## Quick start
 
-Both examples need a running Docker. Run each one in its own new, empty directory.
+You need a running Docker and `teachart` on your `PATH`. Run each example in its own new, empty directory. The `curl` commands wait until the page answers and need curl 7.71 or later. With an older version, reload the page in your browser until it answers.
 
-### A TeaChart chart: Gitea
+### Gitea from a TeaChart repository
 
-This chart supports Linux hosts only. It includes PostgreSQL and a runner for Gitea Actions. The runner uses the Docker socket (`/var/run/docker.sock`), which gives it access to Docker on the host.
-
-Create a directory and add the chart repository:
+This chart supports only Linux hosts. Its Actions runner mounts the Docker socket, which grants access to the host's Docker daemon. Ports 3000 (web) and 2222 (SSH) must be free and are published on all network interfaces.
 
 ``` bash
-mkdir gitea-demo
-cd gitea-demo
+mkdir gitea-demo && cd gitea-demo
 teachart repo add gitea https://github.com/TeaChart/gitea
 ```
 
-Save the following as `my-values.yaml` in that directory. Replace both placeholders with your own passwords, using only letters and digits, and keep the quotes:
+Save the following as `my-values.yaml`. Replace the placeholders with two different random passwords of only letters and digits, for example from `openssl rand -hex 16`. Keep the quotes and keep the file private.
 
-```yaml
+``` yaml
 gitea:
   admin:
-    password: "YOUR_ADMIN_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_ADMIN_PASSWORD"
 postgresql:
   auth:
-    password: "YOUR_DATABASE_PASSWORD"
+    password: "REPLACE_WITH_RANDOM_DATABASE_PASSWORD"
 ```
-
-Install the chart:
 
 ``` bash
 teachart install gitea -f my-values.yaml
-```
-
-Once Gitea is ready, open <http://127.0.0.1:3000> and sign in as `gitea_admin` with your admin password. To see the chart and its services, run:
-
-``` bash
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS -o /dev/null http://127.0.0.1:3000
 teachart status
 ```
 
-To remove the containers, run the following in the same directory. The data volumes are kept unless you add `--volumes`:
+While Gitea starts, `curl` may report connection resets and `runner` may show as restarting for a few seconds. `gitea-init` and `gitea-config` exit with code 0 when setup is done.
+
+Open <http://127.0.0.1:3000> and sign in as `gitea_admin` with your admin password. To uninstall, run this in the same directory:
 
 ``` bash
 teachart uninstall
 ```
 
-### A standard Helm chart: podinfo
+This removes the containers, the network and `.teachart/`. It keeps your data in `gitea/`, `postgresql/` and `runner/`, `my-values.yaml`, the images and anonymous Docker volumes. Add `-v` to remove those volumes too. `postgresql/` and `runner/` belong to root, so deleting them needs `sudo`.
 
-This installs a chart from a Helm repository without a Kubernetes cluster. `--publish-all` publishes its ports on the host:
+### podinfo from a Helm repository
+
+TeaChart also runs standard Helm charts, without a Kubernetes cluster. Ports 9898 and 9999 must be free. `--publish-all` publishes both on all network interfaces.
 
 ``` bash
-mkdir podinfo-demo
-cd podinfo-demo
+mkdir podinfo-demo && cd podinfo-demo
 teachart install --repo https://stefanprodan.github.io/podinfo podinfo --version 6.5.0 -p podinfo --publish-all
+curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
+teachart status -p podinfo
 ```
 
-Open <http://127.0.0.1:9898> to see the podinfo page. To remove it, run this in the same directory:
+Open <http://127.0.0.1:9898>. The `PORTS` column of `teachart status` lists the published ports. Ignore the `kubectl` instructions printed by the chart. To uninstall, pass `-p podinfo` again:
 
 ``` bash
 teachart uninstall -p podinfo
 ```
+
+Without `-p podinfo`, `uninstall` leaves the container running but still deletes `.teachart/`. The command above removes the container, the network and `.teachart/`, and keeps the image and anonymous Docker volumes. Add `-v` to remove those volumes too.
 
 ## Documentation
 
