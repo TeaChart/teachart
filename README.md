@@ -313,7 +313,7 @@ teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 - **What counts as a failure:** an error after the upgrade starts changing project files, such as a failed image pull, a port conflict or an unhealthy dependency. Earlier errors, such as a render error, leave the project unchanged, so no rollback is needed.
 - **With `--wait`:** crashes, unhealthy containers and wait timeouts also count. Without it, a container that crashes after starting may not count as a failure.
 - **One-off Jobs:** with `--wait`, a Job that no other service depends on can be treated as failed even when it exits with `0`. This triggers the rollback and can also make the rollback's own wait fail.
-- **Result:** the failed upgrade stays in the history as `failed`, the rollback is saved as a new revision, and the command still exits with a non-zero code. If the rollback fails too, both errors are shown together with how to recover manually.
+- **Result:** the failed upgrade is recorded in the history as `failed`, and may be removed once the history is full. The rollback is saved as a new revision, and the command still exits with a non-zero code. If the rollback fails too, both errors are shown together with how to recover manually.
 - **Refused up front:** the upgrade does not start if the current revision cannot be restored, for example because it has no history.
 - **Not restored:** data in volumes is not restored and database migrations are not undone. `--scale` values are not kept in the rollback.
 - It cannot be combined with `--no-start`.
