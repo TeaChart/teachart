@@ -91,6 +91,13 @@ type Workload struct {
 	ReadinessProbe         *corev1.Probe       `json:"readinessProbe,omitempty"`
 	StartupProbe           *corev1.Probe       `json:"startupProbe,omitempty"`
 	TLSSecrets             []TLSSecret         `json:"tlsSecrets,omitempty"`
+	Hook                   *Hook               `json:"hook,omitempty"`
+}
+
+type Hook struct {
+	Job    string   `json:"job"`              // namespace/name of the Job
+	Types  []string `json:"types"`            // subset of pre-install, post-install, pre-upgrade, post-upgrade
+	Weight int      `json:"weight,omitempty"` // invalid or missing is 0
 }
 
 // TLSSecret describes a Secret that an Ingress uses. Data maps its keys to Compose secrets.
