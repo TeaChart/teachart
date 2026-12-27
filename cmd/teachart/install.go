@@ -46,6 +46,7 @@ type installOptions struct {
 	resetValues       bool
 	dryRun            bool
 	showSecrets       bool
+	rollbackOnFailure bool
 
 	newClient func(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error)
 }
@@ -165,6 +166,9 @@ func validateFlags(opts *installOptions) error {
 	}
 	if opts.noStart && opts.wait {
 		return fmt.Errorf("--no-start and --wait cannot be used together")
+	}
+	if opts.noStart && opts.rollbackOnFailure {
+		return fmt.Errorf("--no-start and --rollback-on-failure cannot be used together")
 	}
 	switch opts.Pull {
 	case "policy", "always", "missing", "never":
@@ -304,7 +308,14 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 		IngressService:    project.ingressService,
 	}
 	if _, err := startRevision(ctx, cmd, opts, history, current, entry); err != nil {
-		return err
+		switch {
+		case !isApplyError(err):
+			return err
+		case opts.rollbackOnFailure:
+			return rollbackFailedUpgrade(ctx, cmd, opts, current, entry, err)
+		default:
+			return withRollbackHint(err, opts.GetProjectName(), tempDir, current)
+		}
 	}
 	if project.notes != "" {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), project.notes)

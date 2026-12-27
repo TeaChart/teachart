@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/yp05327/teachart/pkg/compose"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
@@ -793,6 +795,306 @@ spec:
 
 	p.mustRun(newRollbackCmd, "1", "--scale", "web=2")
 	assert.Equal(t, map[string]int{"web": 2, "web-init-migrate": 1, "web-init-proxy": 2}, serviceScales(p.client.project))
+}
+
+func TestUpgradeRollbackOnFailure(t *testing.T) {
+	failing := []string{"--set", "message=broken", "--rollback-on-failure"}
+
+	for _, tc := range []struct {
+		name, version string
+		chart         func(*testing.T) string
+	}{
+		{"teachart", "0.1.0", teaTestChart},
+		{"helm", "1.0.0", helmTestChart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestProject(t)
+			p.client.services = []string{"web"}
+			p.installed(tc.chart(t), "v1")
+			want, before := p.generated(), p.record()
+
+			p.client.up = func() error {
+				if p.client.ups == 2 {
+					assert.NotEqual(t, want, p.generated())
+					return errUp
+				}
+				assert.Equal(t, []string{"3 Rollback to 1 pending", "2 Upgrade failed", "1 Install deployed"}, p.states())
+				return nil
+			}
+			stdout, stderr, err := p.run(newUpgradeCmd, failing...)
+			require.ErrorIs(t, err, errUp)
+			require.EqualError(t, err, "Execute docker compose up error: port is already allocated\n"+
+				"upgrade to revision 2 failed, rolled back to revision 1 (demo "+tc.version+") as revision 3. Data in volumes was not restored")
+			assert.Empty(t, stdout)
+			assert.Equal(t, 1, strings.Count(stderr, "NOTICE: upgrade to revision 2 failed, rolling back to revision 1 (demo "+tc.version+")\n"))
+
+			assert.Equal(t, 3, p.client.ups)
+			assert.Equal(t, []string{"3 Rollback to 1 deployed", "2 Upgrade failed", "1 Install deployed"}, p.states())
+			assert.Equal(t, want, p.generated())
+			assert.Equal(t, p.entry(1).Files, p.entry(3).Files)
+			after := p.record()
+			assert.Equal(t, 3, after.Revision)
+			assert.True(t, after.UpdatedAt.After(before.UpdatedAt))
+			assert.Equal(t, before.Values, after.Values)
+			assert.Equal(t, before.Chart, after.Chart)
+			assert.Equal(t, before.Services, after.Services)
+			assert.True(t, before.InstalledAt.Equal(after.InstalledAt))
+		})
+	}
+
+	failOnce := func(p *testProject) error {
+		p.t.Helper()
+		upgrade := p.client.ups + 1
+		p.client.up = func() error {
+			if p.client.ups == upgrade {
+				return errUp
+			}
+			return nil
+		}
+		_, _, err := p.run(newUpgradeCmd, failing...)
+		p.client.up = nil
+		require.ErrorIs(p.t, err, errUp)
+		return err
+	}
+
+	t.Run("after a failed upgrade", func(t *testing.T) {
+		p := newTestProject(t).installed(teaTestChart(t), "v1")
+		p.upgrade("v2")
+		_ = p.failUp(newUpgradeCmd, "--set", "message=v3")
+		before := map[int]string{}
+		for revision := 1; revision <= 3; revision++ {
+			content, err := os.ReadFile(p.entryPath(revision))
+			require.NoError(t, err)
+			before[revision] = string(content)
+		}
+
+		assert.ErrorContains(t, failOnce(p), "upgrade to revision 4 failed, rolled back to revision 2 (demo 0.1.0) as revision 5")
+		p.requireMessage("v2")
+		assert.Equal(t, 5, p.record().Revision)
+		assert.Equal(t, []string{
+			"5 Rollback to 2 deployed", "4 Upgrade failed", "3 Upgrade failed", "2 Upgrade deployed", "1 Install deployed",
+		}, p.states())
+		for revision, want := range before {
+			content, err := os.ReadFile(p.entryPath(revision))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(content), "revision %d", revision)
+		}
+	})
+
+	t.Run("full history", func(t *testing.T) {
+		p := newTestProject(t).installed(teaTestChart(t), "v1")
+		for range release.MaxHistory - 1 {
+			p.upgrade("v2")
+		}
+		require.Len(t, p.states(), release.MaxHistory)
+
+		assert.ErrorContains(t, failOnce(p), "rolled back to revision 10 (demo 0.1.0) as revision 12")
+		p.requireMessage("v2")
+		states := p.states()
+		assert.LessOrEqual(t, len(states), release.MaxHistory)
+		assert.Equal(t, "12 Rollback to 10 deployed", states[0])
+		assert.Contains(t, states, "10 Upgrade deployed")
+		assert.Equal(t, 12, p.record().Revision)
+	})
+
+	t.Run("partial upgrade", func(t *testing.T) {
+		p := newTestProject(t).installed(teaTestChart(t), "v1")
+		var selections, deployed [][]string
+		p.client.up = func() error {
+			selections = append(selections, p.client.selected)
+			deployed = append(deployed, p.client.project.ServiceNames())
+			if len(selections) == 1 {
+				return errUp
+			}
+			return nil
+		}
+		_, _, err := p.run(newUpgradeCmd, append(failing, "web")...)
+		require.ErrorIs(t, err, errUp)
+		require.Len(t, selections, 2)
+		assert.Equal(t, []string{"web"}, selections[0])
+		assert.ElementsMatch(t, []string{"web", "db"}, deployed[0])
+		assert.Empty(t, selections[1])
+		assert.ElementsMatch(t, []string{"web", "db", "worker"}, deployed[1])
+		assert.Empty(t, p.record().Services)
+		p.requireMessage("v1")
+	})
+}
+
+func TestUpgradeRollbackOnFailureFails(t *testing.T) {
+	const hint = "run `teachart rollback` to return to revision 1"
+	errRollback := errors.New("no such image")
+	for _, tc := range []struct {
+		name, reason string
+		fail         func(*fakeCompose) error
+		states       []string
+	}{
+		{"up", "Execute docker compose up error", func(c *fakeCompose) error {
+			if c.ups == 2 {
+				return errUp
+			}
+			return errRollback
+		}, []string{"3 Rollback to 1 failed", "2 Upgrade failed", "1 Install deployed"}},
+		{"client", "Create compose client error", func(c *fakeCompose) error {
+			c.connectErr = errRollback
+			return errUp
+		}, []string{"2 Upgrade failed", "1 Install deployed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestProject(t).installed(teaTestChart(t), "v1")
+			before, err := os.ReadFile(release.Path(p.path()))
+			require.NoError(t, err)
+
+			p.client.up = func() error { return tc.fail(p.client) }
+			stdout, _, err := p.run(newUpgradeCmd, "--set", "message=v2", "--rollback-on-failure")
+			require.ErrorIs(t, err, errUp)
+			require.ErrorIs(t, err, errRollback)
+			require.EqualError(t, err, "Execute docker compose up error: port is already allocated\n"+
+				"automatic rollback to revision 1 failed: "+tc.reason+": no such image\n"+
+				"revision 1 is still the recorded revision, but its services may not be running. Data in volumes was not restored\n"+hint)
+			assert.Empty(t, stdout)
+			assert.Equal(t, tc.states, p.states())
+			after, err := os.ReadFile(release.Path(p.path()))
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+
+			p.client.up, p.client.connectErr = nil, nil
+			stdout, _ = p.mustRun(newRollbackCmd)
+			assert.Contains(t, stdout, "Rolled back to revision 1 as revision ")
+			p.requireMessage("v1")
+		})
+	}
+}
+
+func TestUpgradeRollbackOnFailureBeforeChanges(t *testing.T) {
+	errClient := errors.New("daemon is gone")
+	for _, tc := range []struct {
+		name, values, want string
+		connectErr         error
+	}{
+		{"render", "message=v2,broken=true", "broken chart", nil},
+		{"client", "message=v2", "Create compose client error: daemon is gone", errClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestProject(t).installed(teaTestChart(t), "v1")
+			p.client.connectErr = tc.connectErr
+			plain := p.requireUnchanged(newUpgradeCmd, "--set", tc.values)
+			err := p.requireUnchanged(newUpgradeCmd, "--set", tc.values, "--rollback-on-failure")
+			require.ErrorContains(t, err, tc.want)
+			require.EqualError(t, err, plain.Error())
+			if tc.connectErr != nil {
+				require.ErrorIs(t, err, tc.connectErr)
+			}
+		})
+	}
+}
+
+func TestUpgradeRollbackOnFailureUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(*testing.T, *testProject)
+	}{
+		{"no history", "revision 1 has no history", func(t *testing.T, p *testProject) {
+			require.NoError(t, os.RemoveAll(release.HistoryPath(p.path())))
+		}},
+		{"corrupt history", "the history entry of revision 1 cannot be read: decode ", func(t *testing.T, p *testProject) {
+			require.NoError(t, os.WriteFile(p.entryPath(1), []byte("{bad"), 0600))
+		}},
+		{"wrong project name", `revision 1 belongs to project "demo", not "other"`, func(_ *testing.T, p *testProject) {
+			p.global.ProjectName = "other"
+		}},
+		{"moved directory", "old absolute path", func(t *testing.T, p *testProject) {
+			moved := filepath.Join(filepath.Dir(p.global.ProjectDir), "after")
+			require.NoError(t, os.Rename(p.global.ProjectDir, moved))
+			p.global.ProjectDir = moved
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chart := teaTestChart(t)
+			p := newTestProject(t)
+			p.global.ProjectDir = filepath.Join(p.global.ProjectDir, "before")
+			p.installed(chart, "v1")
+			tc.change(t, p)
+
+			// Resolving the chart would fail with another error.
+			hidden := chart + "-hidden"
+			require.NoError(t, os.Rename(chart, hidden))
+			err := p.requireUnchanged(newUpgradeCmd, "--set", "message=v2", "--rollback-on-failure")
+			require.ErrorContains(t, err, "cannot upgrade with --rollback-on-failure: ")
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, "\nleave out --rollback-on-failure to upgrade as usual")
+
+			require.NoError(t, os.Rename(hidden, chart))
+			p.upgrade("v2")
+			p.requireMessage("v2")
+		})
+	}
+}
+
+func TestUpgradeRollbackOnFailureFlags(t *testing.T) {
+	zero := time.Duration(0)
+	for _, tc := range []struct {
+		name              string
+		args              []string
+		upgrade, rollback api.CreateOptions
+		start             api.StartOptions
+		pull              string
+		scale             int
+	}{
+		{
+			name: "carried and dropped",
+			args: []string{
+				"--wait", "--wait-timeout=30", "--timeout=0", "--quiet-pull", "--remove-orphans=false", "--force-recreate",
+				"--always-recreate-deps", "--renew-anon-volumes", "--pull=always", "--scale=cache=2", "--scale=worker=3",
+			},
+			upgrade:  api.CreateOptions{Recreate: api.RecreateForce, RecreateDependencies: api.RecreateForce, Timeout: &zero, QuietPull: true},
+			rollback: api.CreateOptions{Recreate: api.RecreateForce, RecreateDependencies: api.RecreateForce, Timeout: &zero, QuietPull: true, Inherit: true},
+			start:    api.StartOptions{Wait: true, WaitTimeout: 30 * time.Second},
+			pull:     "always",
+			scale:    3,
+		},
+		{
+			name:     "no recreate",
+			args:     []string{"--no-recreate"},
+			upgrade:  api.CreateOptions{RemoveOrphans: true, Recreate: api.RecreateNever, RecreateDependencies: api.RecreateNever, Inherit: true},
+			rollback: api.CreateOptions{RemoveOrphans: true, Recreate: api.RecreateDiverged, RecreateDependencies: api.RecreateDiverged, Inherit: true},
+			pull:     "never",
+			scale:    1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chart := teaTestChart(t)
+			addChartFile(t, chart, "templates/policy.yaml", "services:\n  worker: {pull_policy: never}\n")
+			p := newTestProject(t).installed(chart, "v1")
+			addChartFile(t, chart, "templates/cache.yaml", "services:\n  cache: {image: busybox}\n")
+
+			var ups []compose.UpOptions
+			p.client.up = func() error {
+				ups = append(ups, p.client.options)
+				worker := p.client.project.Services["worker"]
+				if len(ups) == 1 {
+					assert.Contains(t, p.client.project.Services, "cache")
+					assert.Equal(t, tc.pull, worker.PullPolicy)
+					assert.Equal(t, tc.scale, worker.GetScale())
+					return errUp
+				}
+				assert.NotContains(t, p.client.project.Services, "cache")
+				assert.Equal(t, "never", worker.PullPolicy)
+				assert.Equal(t, 1, worker.GetScale())
+				return nil
+			}
+			_, _, err := p.run(newUpgradeCmd, append(tc.args, "--set=message=v2", "--rollback-on-failure")...)
+			require.ErrorIs(t, err, errUp)
+			require.ErrorContains(t, err, "rolled back to revision 1")
+			require.Len(t, ups, 2)
+			assert.Equal(t, tc.upgrade, ups[0].Create)
+			assert.Equal(t, tc.rollback, ups[1].Create)
+			for _, up := range ups {
+				assert.Equal(t, tc.start, up.Start)
+				assert.False(t, up.NoStart)
+			}
+			p.requireMessage("v1")
+		})
+	}
 }
 
 func TestRollbackHelp(t *testing.T) {

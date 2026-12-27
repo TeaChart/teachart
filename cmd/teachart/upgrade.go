@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -25,6 +26,12 @@ func newUpgradeCmd(ctx context.Context, opts *installOptions) *cobra.Command {
 		Long: `Upgrade an installed chart, reusing its recorded source, version, values and
 service selection.
 
+With --rollback-on-failure, an upgrade that fails after it started to change the
+project returns to the revision that was deployed before, like
+` + "`teachart rollback`" + `. The command still fails. Without --wait, a service that
+exits or becomes unhealthy after it started may not count as a failure. Data in
+volumes is not restored.
+
 With --dry-run, print how the upgrade would change the generated files, without
 changing the project directory or containers. Only the syntax of deployment flags
 such as --pull or --scale is checked. They have no effect on the preview, which
@@ -41,6 +48,11 @@ covers all generated files even if services are named.
 			}
 			if opts.dryRun {
 				return previewUpgrade(ctx, cmd, opts, args, record)
+			}
+			if opts.rollbackOnFailure {
+				if err := checkRollbackOnFailure(opts, record); err != nil {
+					return err
+				}
 			}
 			if err := opts.applyRelease(cmd.Flags(), args, record); err != nil {
 				return err
@@ -60,10 +72,30 @@ func readInstalled(tempDir string) (*release.Release, error) {
 	return record, err
 }
 
+func checkRollbackOnFailure(opts *installOptions, record *release.Release) error {
+	tempDir, err := filepath.Abs(opts.GetTempDir())
+	if err != nil {
+		return err
+	}
+	history, err := release.LoadHistory(tempDir)
+	if err != nil {
+		return fmt.Errorf("read release history: %w", err)
+	}
+	target, err := currentTarget(history, record)
+	if err == nil {
+		err = checkRollback(opts.GetProjectName(), tempDir, target)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot upgrade with --rollback-on-failure: %w\nleave out --rollback-on-failure to upgrade as usual", err)
+	}
+	return nil
+}
+
 func addUpgradeFlags(cmd *cobra.Command, opts *installOptions) {
 	f := cmd.Flags()
 	addUpgradeRenderFlags(f, opts)
 	f.BoolVar(&opts.dryRun, "dry-run", false, "Print the changes to the generated files without upgrading. Deployment flags have no effect")
+	f.BoolVar(&opts.rollbackOnFailure, "rollback-on-failure", false, "Return to the current revision if the upgrade fails. Add --wait to also detect services that exit or are unhealthy after starting. Data in volumes is not restored. Incompatible with --no-start.")
 	opts.removeOrphans = true
 	addContainerFlags(cmd, opts)
 }

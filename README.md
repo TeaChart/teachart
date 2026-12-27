@@ -360,7 +360,21 @@ Without `REVISION`, the target depends on the latest operation:
 - After a failed or interrupted install or upgrade, it is the last deployed revision.
 - After a failed or interrupted rollback, it is the same target again.
 
-A failed upgrade is not rolled back automatically. The install record stays at the last successful revision, and the error suggests `teachart rollback` if there is a revision to return to.
+By default, a failed upgrade is not rolled back automatically. The install record stays at the last successful revision, and the error suggests `teachart rollback` if there is a revision to return to.
+
+Add `--rollback-on-failure` (off by default) to return to that revision automatically when an upgrade fails:
+
+``` bash
+teachart upgrade --version 1.2.3 --wait --rollback-on-failure
+```
+
+- **What counts as a failure:** an error after the upgrade starts changing project files, such as a failed image pull, a port conflict or an unhealthy dependency. Earlier errors, such as a render error, leave the project unchanged, so no rollback is needed.
+- **With `--wait`:** crashes, unhealthy containers and wait timeouts also count. Without it, a container that crashes after starting may not count as a failure.
+- **One-off Jobs:** with `--wait`, a Job that no other service depends on can be treated as failed even when it exits with `0`. This triggers the rollback and can also make the rollback's own wait fail.
+- **Result:** the failed upgrade is recorded in the history as `failed`, and may be removed once the history is full. The rollback is saved as a new revision, and the command still exits with a non-zero code. If the rollback fails too, both errors are shown together with how to recover manually.
+- **Refused up front:** the upgrade does not start if the current revision cannot be restored, for example because it has no history.
+- **Not restored:** data in volumes is not restored and database migrations are not undone. `--scale` values are not kept in the rollback.
+- It cannot be combined with `--no-start`.
 
 `rollback` accepts the same deployment flags as `upgrade`, but no values, chart version or authentication flags.
 
@@ -403,7 +417,7 @@ Run `teachart <command> -h` for all flags.
 | `teachart list` (`ls`) | List projects deployed by teachart on this machine |
 | `teachart logs [SERVICE...]` | Show Compose logs for all or selected services |
 | `teachart diff` | Preview how an upgrade would change the generated files |
-| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values (`--dry-run` only previews the changes) |
+| `teachart upgrade [SERVICE...]` | Re-render and redeploy with a new version or values (`--dry-run` only previews the changes, `--rollback-on-failure` rolls back if the upgrade fails) |
 | `teachart history` | List the revisions of the current project |
 | `teachart rollback [REVISION]` | Return to an earlier successful revision |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | Remove the project or selected services |
