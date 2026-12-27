@@ -1,0 +1,20 @@
+# Image of the web page and every Job.
+image: busybox:1.37.0
+# Version shown on the web page.
+appVersion: "1"
+# Host port of the web page; Kubernetes only accepts 30000-32767.
+port: 30080
+# Value that Jobs read from the hook ConfigMap as an environment variable.
+config: config-ok
+# Dummy value that Jobs read from the hook Secret as a mounted file.
+secret: fake-secret-ok
+# Seconds that each Job with a pre-upgrade hook takes.
+preUpgradeSeconds: 0
+# Make pre-upgrade-b, the second pre-upgrade Job to run, fail.
+failPreUpgrade: false
+# Make the post-upgrade Job fail.
+failPostUpgrade: false
+
+persistence:
+  # Size of the volume that holds the log.
+  size: 16Mi

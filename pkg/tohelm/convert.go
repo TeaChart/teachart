@@ -51,10 +51,19 @@ type builder struct {
 	claims      map[string]string
 	claimNames  map[string]string
 	resources   map[string]string
+	manifests   map[string]manifestSource
 	tlsSecrets  []tlsSecret
 	preserved   map[string]bool
-	notes       strings.Builder
-	err         error
+	// hookClaims are the hook PVCs in the manifests by name. ordinaryClaims lose their hook.
+	hookClaims     map[string][]object
+	ordinaryClaims map[string]bool
+	hookJobs       map[string]bool
+	notes          strings.Builder
+	err            error
+}
+
+type manifestSource struct {
+	namespace, file string
 }
 
 type unit struct {
@@ -115,12 +124,41 @@ func (b *builder) registerResource(version, kind, name, file string) {
 	if name == "" {
 		return
 	}
-	key := apiGroup(version) + "/" + kind + "/" + name
-	if previous, exists := b.resources[key]; exists {
-		b.err = fmt.Errorf("duplicate generated resource %s in %s and %s; resources from different namespaces cannot have the same name in one chart", key, previous, file)
+	b.register(apiGroup(version)+"/"+kind+"/"+name, "", file)
+}
+
+func (b *builder) register(key, hooks, file string) {
+	id := key
+	if hooks != "" {
+		id += " with hook " + hooks
+	}
+	if previous, exists := b.resources[id]; exists {
+		b.duplicate(id, previous, file)
 		return
 	}
-	b.resources[key] = file
+	b.resources[id] = file
+}
+
+func (b *builder) duplicate(id, previous, file string) {
+	b.err = fmt.Errorf("duplicate generated resource %s in %s and %s; resources from different namespaces cannot have the same name in one chart", id, previous, file)
+}
+
+// registerManifest accepts resources of the same name if they have different hooks, as Helm does.
+func (b *builder) registerManifest(m, meta object, file string) {
+	name, _ := meta["name"].(string)
+	if name == "" {
+		return
+	}
+	version, _ := m["apiVersion"].(string)
+	kind, _ := m["kind"].(string)
+	namespace, _ := meta["namespace"].(string)
+	key := apiGroup(version) + "/" + kind + "/" + name
+	if previous, exists := b.manifests[key]; exists && previous.namespace != namespace {
+		b.duplicate(key, previous.file, file)
+		return
+	}
+	b.manifests[key] = manifestSource{namespace, file}
+	b.register(key, strings.Join(manifestHooks(m), ","), file)
 }
 
 func (b *builder) warn(kind convert.WarningKind, format string, args ...any) {
@@ -163,7 +201,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		Result:  Result{Files: map[string]string{}},
 		project: project, renderDir: renderDir, top: top,
 		units: map[string]*unit{}, replicas: map[string]bool{}, services: map[string]object{},
-		resources:   map[string]string{},
+		resources: map[string]string{}, manifests: map[string]manifestSource{},
 		preserved:   map[string]bool{},
 		persistence: object{}, volumes: map[string]xkube.Volume{}, claims: map[string]string{},
 	}
@@ -181,6 +219,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 			b.preserved[name] = true
 		}
 	}
+	b.readHooks()
 	if err := b.plan(); err != nil {
 		return nil, err
 	}
@@ -200,16 +239,17 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 			return nil, fmt.Errorf("services.%s: %w", u.key, err)
 		}
 	}
-	for i, m := range top.Manifests {
+	for i, m := range b.restoredManifests() {
 		file := fmt.Sprintf("templates/manifest.%d.yaml", i)
 		if meta, ok := m["metadata"].(object); ok {
+			b.registerManifest(m, meta, file)
 			delete(meta, "namespace")
-			version, _ := m["apiVersion"].(string)
-			kind, _ := m["kind"].(string)
-			name, _ := meta["name"].(string)
-			b.registerResource(version, kind, name, file)
 		}
-		b.addFile(file, b.yaml(m))
+		if isBinding(m) {
+			b.addFile(file, b.bindingYAML(m))
+		} else {
+			b.addFile(file, b.yaml(m))
+		}
 	}
 	b.addTLSSecrets()
 	b.addFile("templates/NOTES.txt", b.notes.String())
@@ -386,6 +426,7 @@ func (b *builder) plan() error {
 		}
 	}
 	b.nestInitContainers(keys)
+	b.renameHookedJobs(names)
 	if err := b.validateDependencies(keys, dependencies); err != nil {
 		return err
 	}

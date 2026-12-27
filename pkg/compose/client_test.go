@@ -8,6 +8,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,25 +18,34 @@ type recordingCompose struct {
 	calls []string
 }
 
-func (r *recordingCompose) Ps(_ context.Context, project string, opts api.PsOptions) ([]api.ContainerSummary, error) {
-	if project != "demo" || !opts.All || len(opts.Services) != 0 {
-		return nil, errors.New("expected all containers in demo")
+// realCompose makes client list containers like Compose does.
+func realCompose(t *testing.T, client *Client) *Client {
+	t.Helper()
+	service, err := compose.NewComposeService(client.dockerCli)
+	require.NoError(t, err)
+	client.composeService = service
+	return client
+}
+
+func listedContainer(id, service, oneOff string) map[string]any {
+	labels := map[string]string{api.ServiceLabel: service}
+	if oneOff != "" {
+		labels[api.OneoffLabel] = oneOff
 	}
-	return []api.ContainerSummary{
-		{Service: "web", State: "running", Labels: map[string]string{api.OneoffLabel: "False"}},
-		{Service: "db", State: "exited", Labels: map[string]string{api.OneoffLabel: "False"}},
-		{Service: "runner", State: "running", Labels: map[string]string{api.OneoffLabel: "True"}},
-		{Service: "job", State: "exited", Labels: map[string]string{api.OneoffLabel: "True"}},
-		{Service: "unlabeled"},
-	}, nil
+	return map[string]any{"Id": id, "Names": []string{"/" + id}, "State": "exited", "Labels": labels}
 }
 
 func TestContainerServices(t *testing.T) {
-	client := &Client{
-		ProjectOptions: &compose_cmd.ProjectOptions{ProjectName: "demo"},
-		composeService: &recordingCompose{},
-		services:       []string{"web", "runner"},
-	}
+	// The engine lists these containers, but answers requests to inspect them with "not found".
+	fake := &jobCompose{containers: []map[string]any{
+		listedContainer("web1", "web", "False"),
+		listedContainer("db1", "db", "False"),
+		listedContainer("runner1", "runner", "True"),
+		listedContainer("task1", "job", "True"),
+		listedContainer("other1", "unlabeled", ""),
+	}}
+	client := realCompose(t, newJobClient(t, fake, "demo_default", 0))
+	client.ProjectOptions = &compose_cmd.ProjectOptions{ProjectName: "Demo"}
 	services, err := client.ContainerServices(t.Context(), false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"web", "db"}, services)
@@ -43,6 +53,43 @@ func TestContainerServices(t *testing.T) {
 	all, err := client.ContainerServices(t.Context(), true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"web", "db", "runner", "job", "unlabeled"}, all)
+	assert.Equal(t, "1", fake.listQuery.Get("all"))
+	assert.JSONEq(t, `{"label": {"com.docker.compose.project=demo": true, "com.docker.compose.config-hash": true}}`, fake.listQuery.Get("filters"))
+}
+
+func TestPsListsAgain(t *testing.T) {
+	job := listedContainer("job1", "job", "False")
+	for name, tc := range map[string]struct {
+		// first is listed before job, at most the given number of times.
+		first  string
+		times  int
+		listed int
+		err    string
+	}{
+		"container vanishes":       {first: "task1", times: 1, listed: 2},
+		"never found":              {first: "task1", times: 100, listed: 5, err: "404"},
+		"other error of an engine": {first: "broken1", times: 100, listed: 1, err: "broken"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &jobCompose{}
+			fake.onList = func() {
+				fake.containers = []map[string]any{listedContainer(tc.first, "task", "True"), job}
+				if fake.listed > tc.times {
+					fake.containers = fake.containers[1:]
+				}
+			}
+			containers, err := realCompose(t, newJobClient(t, fake, "demo_default", 0)).Ps(t.Context(), "demo", true)
+			assert.Equal(t, tc.listed, fake.listed)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, containers, 1)
+			assert.Equal(t, "job", containers[0].Service)
+			assert.Equal(t, 3, containers[0].ExitCode)
+		})
+	}
 }
 
 func TestSelectedServices(t *testing.T) {

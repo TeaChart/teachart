@@ -5,9 +5,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -307,15 +309,21 @@ func deploy(ctx context.Context, cmd *cobra.Command, opts *installOptions, chart
 		ServiceIdentities: project.serviceIdentities,
 		IngressService:    project.ingressService,
 	}
+	if operation == release.OperationInstall {
+		if err := checkInstallSelection(entry, opts.services); err != nil {
+			return err
+		}
+	}
 	if _, err := startRevision(ctx, cmd, opts, history, current, entry); err != nil {
 		switch {
 		case !isApplyError(err):
 			return err
 		case opts.rollbackOnFailure:
-			return rollbackFailedUpgrade(ctx, cmd, opts, current, entry, err)
+			err = rollbackFailedUpgrade(ctx, cmd, opts, current, entry, err)
 		default:
-			return withRollbackHint(err, opts.GetProjectName(), tempDir, current)
+			err = withRollbackHint(err, opts.GetProjectName(), tempDir, current)
 		}
+		return withStartedJobsNotice(err)
 	}
 	if project.notes != "" {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), project.notes)
@@ -356,6 +364,8 @@ func renderProject(ctx context.Context, cmd *cobra.Command, opts *installOptions
 
 type composeClient interface {
 	Up(ctx context.Context, opts compose.UpOptions) error
+	CheckUp(ctx context.Context, configPaths []string, opts compose.UpOptions) error
+	RunJob(ctx context.Context, opts compose.JobOptions) (started bool, err error)
 	ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error)
 }
 
@@ -537,8 +547,22 @@ func prepareHelm(cmd *cobra.Command, chart *resolvedChart, opts *installOptions)
 	}, nil
 }
 
-// composeUp returns the deployed services, which include the dependencies of selected ones.
-func composeUp(ctx context.Context, client composeClient, opts *installOptions, chart release.Chart, identities map[string]release.ServiceIdentity) ([]string, error) {
+// composeUp returns the deployed services, which include the dependencies of selected ones, but never
+// those in disabled.
+func composeUp(ctx context.Context, client composeClient, opts *installOptions, entry *release.HistoryEntry, disabled []string) ([]string, error) {
+	var services []string
+	if err := client.Up(ctx, newUpOptions(opts, entry, disabled, &services)); err != nil {
+		return nil, wrapUpError(err)
+	}
+	return services, nil
+}
+
+func wrapUpError(err error) error {
+	return errors.Wrap(err, "Execute docker compose up error")
+}
+
+// newUpOptions sets services once Compose has loaded the project.
+func newUpOptions(opts *installOptions, entry *release.HistoryEntry, disabled []string, services *[]string) compose.UpOptions {
 	create := api.CreateOptions{
 		RemoveOrphans:        opts.removeOrphans,
 		IgnoreOrphans:        opts.ignoreOrphans,
@@ -552,18 +576,18 @@ func composeUp(ctx context.Context, client composeClient, opts *installOptions, 
 		Wait:        opts.wait,
 		WaitTimeout: opts.GetWaitTimeOut(),
 	}
-	var services []string
-	if err := client.Up(ctx, compose.UpOptions{
-		Create:  create,
-		Start:   start,
-		NoStart: opts.noStart,
+	adjust := *opts.createOptions
+	adjust.replicas = maps.Clone(opts.replicas)
+	maps.DeleteFunc(adjust.replicas, func(name string, _ int) bool { return slices.Contains(disabled, name) })
+	return compose.UpOptions{
+		Create:   create,
+		Start:    start,
+		NoStart:  opts.noStart,
+		Disabled: disabled,
 		AdjustProject: func(project *types.Project) error {
-			services = project.ServiceNames()
-			compose.AddTeachartLabels(project, chart.Name, chart.ChartVersion)
-			return opts.adjustProject(project, identities)
+			*services = project.ServiceNames()
+			compose.AddTeachartLabels(project, entry.Release.Chart.Name, entry.Release.Chart.ChartVersion)
+			return adjust.adjustProject(project, entry.ServiceIdentities)
 		},
-	}); err != nil {
-		return nil, errors.Wrap(err, "Execute docker compose up error")
 	}
-	return services, nil
 }

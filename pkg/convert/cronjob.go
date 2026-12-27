@@ -144,8 +144,8 @@ func zoneOffsets(location *time.Location) string {
 	return strings.Join(offsets, " ")
 }
 
-// convertCronJobs runs last, so that other workloads keep their service and volume names.
-func (c *converter) convertCronJobs() error {
+// convertIsolated runs last, so that other workloads keep their service and volume names.
+func (c *converter) convertIsolated() error {
 	mounted := map[string]bool{}
 	for _, svc := range c.services {
 		for _, volume := range svc.Volumes {
@@ -163,26 +163,24 @@ func (c *converter) convertCronJobs() error {
 		supported = append(supported, job)
 	}
 	for _, job := range supported {
-		c.isolateTasks(job)
+		c.isolate(job.workload, job.profile())
 	}
 	for _, job := range supported {
 		c.addScheduler(job)
+	}
+	if err := c.convertUpgradeJobs(); err != nil {
+		return err
 	}
 	c.keepReferences(mounted)
 	return nil
 }
 
-func (c *converter) isolateTasks(job *cronJob) {
-	w := job.workload
-	if w.nonRoot && len(w.sharedVolumes)+len(w.fsGroupVolumes) > 0 || len(w.claimSubPaths) > 0 {
-		c.addVolumePermissions(w)
+func (c *converter) isolatedWorkloads() []*workload {
+	workloads := slices.Clone(c.upgradeJobs)
+	for _, job := range c.cronJobs {
+		workloads = append(workloads, job.workload)
 	}
-	for _, name := range w.allServices {
-		svc := c.services[name]
-		svc.Profiles = []string{job.profile()}
-		svc.Restart = restartNever
-		svc.Extensions = types.Extensions{kubeKey: map[string]any{"composeOnly": true}}
-	}
+	return workloads
 }
 
 func (c *converter) addScheduler(job *cronJob) {
@@ -349,8 +347,8 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 	return name, whole
 }
 
-// keepReferences preserves what the CronJobs refer to, except claims that the conversion back to
-// Helm generates from the mounted volumes of other workloads.
+// keepReferences preserves what CronJobs and upgrade Jobs refer to, except hook resources, which are
+// already preserved, and claims that the conversion back to Helm generates from mounted volumes.
 func (c *converter) keepReferences(mounted map[string]bool) {
 	kept := map[string][]object{}
 	keep := func(key string) {
@@ -366,10 +364,11 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			c.manifests = append(c.manifests, obj)
 		}
 	}
-	for _, job := range c.cronJobs {
-		w := job.workload
+	for _, w := range c.isolatedWorkloads() {
 		for _, key := range podReferences(w.pod) {
-			keep(w.namespace + "/" + key)
+			if len(c.hookCandidates(w, key)) == 0 {
+				keep(w.namespace + "/" + key)
+			}
 		}
 		for _, volume := range w.pod.Volumes {
 			if volume.PersistentVolumeClaim == nil {
@@ -383,8 +382,16 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			// Compose does not create the volume if no service mounts it, as for a skipped CronJob.
 			name := c.reserveVolume(claim, owner)
 			c.recordClaimName(name, claim)
-			if !mounted[name] {
+			if !mounted[name] && len(c.hookCandidates(w, "PersistentVolumeClaim/"+claim)) == 0 {
 				keep(owner)
+			}
+		}
+	}
+	for _, resources := range c.hookResources {
+		for _, r := range resources {
+			name := c.volumeNames[claimOwner(r.source.namespace, r.source.name)]
+			if _, used := c.volumes[name]; used && r.source.kind == "PersistentVolumeClaim" {
+				c.recordClaimName(name, r.source.name)
 			}
 		}
 	}

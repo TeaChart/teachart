@@ -89,8 +89,15 @@ func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (stri
 	}
 	volumeName := p.allocate(name)
 	p.claims[source] = volumeName
-	if _, ok := b.claims[name]; !ok {
+	exists := ok
+	if !ok {
+		var err error
+		if exists, err = b.usesHookClaim(p.owner, key, name, v); err != nil {
+			return "", err
+		}
 		b.claims[name] = source
+	}
+	if !exists {
 		if len(v.AccessModes) == 0 {
 			v.AccessModes = []string{"ReadWriteOnce"}
 		}

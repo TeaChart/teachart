@@ -217,12 +217,17 @@ func (b *builder) selectEndpoints(selected []*unit, service xkube.Service) map[*
 
 func (b *builder) addServices() error {
 	manifestServices := map[string]bool{}
+	hookServices := map[string]bool{}
 	for _, m := range b.top.Manifests {
 		version, _ := m["apiVersion"].(string)
 		if m["kind"] == "Service" && apiGroup(version) == "" {
 			meta, _ := m["metadata"].(object)
 			name, _ := meta["name"].(string)
-			manifestServices[name] = true
+			if len(manifestHooks(m)) > 0 {
+				hookServices[name] = true
+			} else {
+				manifestServices[name] = true
+			}
 		}
 	}
 	for _, u := range b.workloads {
@@ -242,7 +247,7 @@ func (b *builder) addServices() error {
 		for _, p := range ports {
 			u.containerPort(p)
 		}
-		if b.top.Services != nil || manifestServices[u.name] {
+		if b.top.Services != nil || manifestServices[u.name] || hookServices[u.name] {
 			continue
 		}
 		if len(ports) == 0 {

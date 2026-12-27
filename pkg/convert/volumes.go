@@ -313,7 +313,7 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 		}
 		podVolumes[volume.Name] = volume
 	}
-	linked := c.linkedDirectories(w.namespace, podVolumes, ctr.VolumeMounts)
+	linked := c.linkedDirectories(w, podVolumes, ctr.VolumeMounts)
 
 	for _, mount := range ctr.VolumeMounts {
 		if name, found := w.claimVolumes[mount.Name]; found {
@@ -334,11 +334,11 @@ func (c *converter) applyVolumes(svc *types.ServiceConfig, w *workload, ctr core
 
 		switch {
 		case volume.ConfigMap != nil:
-			if err := c.mountConfigMap(svc, w.namespace, volume, mount, linked); err != nil {
+			if err := c.mountConfigMap(svc, w, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.Secret != nil:
-			if err := c.mountSecret(svc, w.namespace, volume, mount, linked); err != nil {
+			if err := c.mountSecret(svc, w, volume, mount, linked); err != nil {
 				return err
 			}
 		case volume.PersistentVolumeClaim != nil:
@@ -466,13 +466,14 @@ func (c *converter) mountClaimSubPath(svc *types.ServiceConfig, w *workload, vol
 
 func (c *converter) mountPersistentVolumeClaim(svc *types.ServiceConfig, w *workload, source *corev1.PersistentVolumeClaimVolumeSource, mount corev1.VolumeMount) {
 	name, whole := "", false
-	if w.cronJob != nil {
+	if w.isolated() {
 		name, whole = c.statefulSetVolume(w.namespace, source.ClaimName)
 	}
 	owner := ""
 	if name == "" {
 		owner = c.reservePVC(w.namespace, source.ClaimName)
 		name = c.reserveVolume(source.ClaimName, owner)
+		c.useHookResource(w, "PersistentVolumeClaim/"+source.ClaimName)
 	}
 	if mount.SubPathExpr != "" {
 		c.warn(WarningSkip, "skipped subPathExpr %s of volume mount %s in service %s: the whole volume is mounted instead", mount.SubPathExpr, mount.Name, svc.Name)
@@ -578,18 +579,17 @@ func configMapData(cm corev1.ConfigMap) map[string][]byte {
 	return content
 }
 
-func (c *converter) mountConfigMap(svc *types.ServiceConfig, namespace string, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
+func (c *converter) mountConfigMap(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.ConfigMap
-	cm, ok := c.configMaps[namespace+"/"+source.Name]
+	cm, origin, ok := c.findConfigMap(w, source.Name)
 	if !ok {
-		c.warnMissingVolumeSource(svc, "ConfigMap", namespace, source.Name, source.Optional)
+		c.warnMissingVolumeSource(svc, "ConfigMap", w.namespace, source.Name, source.Optional)
 		return nil
 	}
 	content := configMapData(cm)
 	if err := checkFileNames("ConfigMap", source.Name, content); err != nil {
 		return err
 	}
-	origin := fileSource{"ConfigMap", namespace, source.Name}
 	artifact, err := c.artifactName(origin)
 	if err != nil {
 		return err
@@ -618,18 +618,17 @@ func (c *converter) mountConfigMap(svc *types.ServiceConfig, namespace string, v
 	return nil
 }
 
-func (c *converter) mountSecret(svc *types.ServiceConfig, namespace string, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
+func (c *converter) mountSecret(svc *types.ServiceConfig, w *workload, volume corev1.Volume, mount corev1.VolumeMount, linked map[string][]string) error {
 	source := volume.Secret
-	secret, ok := c.secrets[namespace+"/"+source.SecretName]
+	secret, origin, ok := c.findSecret(w, source.SecretName)
 	if !ok {
-		c.warnMissingVolumeSource(svc, "Secret", namespace, source.SecretName, source.Optional)
+		c.warnMissingVolumeSource(svc, "Secret", w.namespace, source.SecretName, source.Optional)
 		return nil
 	}
 	content := secretData(secret)
 	if err := checkFileNames("Secret", source.SecretName, content); err != nil {
 		return err
 	}
-	origin := fileSource{"Secret", namespace, source.SecretName}
 	artifact, err := c.artifactName(origin)
 	if err != nil {
 		return err

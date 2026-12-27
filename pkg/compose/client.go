@@ -32,7 +32,6 @@ type Client struct {
 	services       []string
 }
 
-// Only Up and Config load Compose files from projectOpts.ConfigPaths.
 func NewClient(services []string, projectOpts *compose_cmd.ProjectOptions) (*Client, error) {
 	dockerCli, err := docker_cmd.NewDockerCli()
 	if err != nil {
@@ -68,10 +67,33 @@ func (c *Client) toProject(ctx context.Context, pofs []cli.ProjectOptionsFn) (*t
 }
 
 type UpOptions struct {
-	Create        api.CreateOptions
-	Start         api.StartOptions
-	NoStart       bool
+	Create  api.CreateOptions
+	Start   api.StartOptions
+	NoStart bool
+	// Disabled services do not start, and the selected services do not wait for them.
+	Disabled      []string
 	AdjustProject func(*types.Project) error
+}
+
+// CheckUp reports the errors that Up would find before it changes any container. It reads configPaths
+// instead of the files of the project and changes nothing.
+func (c *Client) CheckUp(ctx context.Context, configPaths []string, opts UpOptions) error {
+	projectOptions := *c.ProjectOptions
+	projectOptions.ConfigPaths = configPaths
+	check := *c
+	check.ProjectOptions = &projectOptions
+	project, err := check.toProject(ctx, []cli.ProjectOptionsFn{
+		cli.WithResolvedPaths(true),
+		cli.WithDiscardEnvFile,
+	})
+	if err != nil {
+		return err
+	}
+	if err := PrepareUp(project, opts); err != nil {
+		return err
+	}
+	_, err = c.networkHolders(ctx, project, opts)
+	return err
 }
 
 func (c *Client) Up(ctx context.Context, opts UpOptions) error {
@@ -86,11 +108,22 @@ func (c *Client) Up(ctx context.Context, opts UpOptions) error {
 	return c.upProject(ctx, project, opts)
 }
 
-func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpOptions) error {
+func PrepareUp(project *types.Project, opts UpOptions) error {
+	if len(opts.Disabled) > 0 {
+		disableServices(project, opts.Disabled)
+	}
 	if opts.AdjustProject != nil {
-		if err := opts.AdjustProject(project); err != nil {
-			return err
-		}
+		return opts.AdjustProject(project)
+	}
+	return nil
+}
+
+func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpOptions) error {
+	if err := PrepareUp(project, opts); err != nil {
+		return err
+	}
+	if err := c.releaseNetworks(ctx, project, opts); err != nil {
+		return err
 	}
 	opts.Create.Services = c.services
 	if opts.NoStart {
@@ -105,16 +138,16 @@ func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpO
 }
 
 func (c *Client) ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error) {
-	containers, err := c.Ps(ctx, c.ProjectName, true)
+	containers, err := c.projectContainers(ctx, c.ProjectName)
 	if err != nil {
-		return nil, fmt.Errorf("list containers for project %q: %w", c.ProjectName, err)
+		return nil, err
 	}
 	services := make([]string, 0, len(containers))
 	for _, container := range containers {
 		if !includeOneOff && container.Labels[api.OneoffLabel] != "False" {
 			continue
 		}
-		services = append(services, container.Service)
+		services = append(services, serviceOf(container))
 	}
 	return services, nil
 }

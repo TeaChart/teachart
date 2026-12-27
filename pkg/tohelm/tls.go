@@ -31,7 +31,10 @@ func (b *builder) readTLSSecrets() error {
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
 			name, _ := meta["name"].(string)
-			manifests[name] = m
+			// The proxy uses an ordinary Secret, or else that of an install hook.
+			if previous := manifests[name]; previous == nil || len(manifestHooks(m)) == 0 || len(manifestHooks(previous)) > 0 && hasInstallHook(m) {
+				manifests[name] = m
+			}
 		}
 	}
 	type entry struct {
@@ -58,9 +61,18 @@ func (b *builder) readTLSSecrets() error {
 		}
 		return 1
 	})
+	namespaces := b.ingressSecretNamespaces()
 	for _, saved := range entries {
 		secret := tlsSecret{name: saved.Name, kind: cmp.Or(saved.Type, string(core.SecretTypeTLS)), data: map[string][]byte{}}
 		manifest := manifests[saved.Name]
+		if manifest != nil && !saved.Manifest && len(manifestHooks(manifest)) > 0 {
+			// Helm allows an ordinary Secret next to the hook one, but not from another namespace.
+			meta, _ := manifest["metadata"].(object)
+			namespace, _ := meta["namespace"].(string)
+			if slices.Equal(namespaces[saved.Name], []string{namespace}) {
+				manifest = nil
+			}
+		}
 		if manifest != nil && saved.Manifest {
 			secret = manifestSecret(manifest)
 		}
@@ -100,7 +112,7 @@ func (b *builder) readTLSSecrets() error {
 			b.tlsSecrets = append(b.tlsSecrets, secret)
 		}
 	}
-	b.preservedTLSSecrets()
+	b.preservedTLSSecrets(namespaces)
 	return nil
 }
 
@@ -147,22 +159,29 @@ func updateManifest(m object, keys []string, content map[string][]byte) {
 	}
 }
 
-// preservedTLSSecrets finds the Secrets in the manifests that an Ingress names, except those of hooks,
-// which Helm can delete while workloads still need them.
-func (b *builder) preservedTLSSecrets() {
-	used := map[string]bool{}
+// ingressSecretNamespaces returns the distinct namespaces of the Ingresses that name each Secret.
+func (b *builder) ingressSecretNamespaces() map[string][]string {
+	namespaces := map[string][]string{}
 	for _, m := range b.top.Manifests {
 		var ingress networking.Ingress
 		if m["kind"] != "Ingress" || !decodeManifest(m, &ingress) {
 			continue
 		}
 		for _, entry := range ingress.Spec.TLS {
-			used[entry.SecretName] = true
+			if !slices.Contains(namespaces[entry.SecretName], ingress.Namespace) {
+				namespaces[entry.SecretName] = append(namespaces[entry.SecretName], ingress.Namespace)
+			}
 		}
 	}
+	return namespaces
+}
+
+// preservedTLSSecrets finds the Secrets in the manifests that an Ingress names, except those of hooks,
+// which Helm can delete while workloads still need them.
+func (b *builder) preservedTLSSecrets(used map[string][]string) {
 	for _, m := range b.top.Manifests {
 		var secret core.Secret
-		if m["kind"] != "Secret" || !decodeManifest(m, &secret) || !used[secret.Name] || secret.Annotations["helm.sh/hook"] != "" {
+		if m["kind"] != "Secret" || !decodeManifest(m, &secret) || used[secret.Name] == nil || secret.Annotations["helm.sh/hook"] != "" {
 			continue
 		}
 		b.tlsSecrets = append(b.tlsSecrets, manifestSecret(m))

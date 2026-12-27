@@ -11,10 +11,16 @@ import (
 // fileSource is the ConfigMap or Secret that mounted files come from.
 type fileSource struct {
 	kind, namespace, name string
+	// hooks joins the supported hooks of a hook resource with "-".
+	hooks string
 }
 
 func (s fileSource) String() string {
-	return fmt.Sprintf("%s %s in namespace %s", s.kind, s.name, s.namespace)
+	text := fmt.Sprintf("%s %s in namespace %s", s.kind, s.name, s.namespace)
+	if s.hooks != "" {
+		text += " with hook " + s.hooks
+	}
+	return text
 }
 
 func (c *converter) addNamespace(key, namespace string) {
@@ -28,13 +34,17 @@ func (c *converter) addNamespace(key, namespace string) {
 // names of Kubernetes resources and namespaces, so the result cannot equal the name of another resource.
 func (c *converter) artifactName(source fileSource) (string, error) {
 	prefix := strings.ToLower(source.kind) + "-"
-	if len(c.resourceNamespaces[source.kind+"/"+source.name]) < 2 || source.namespace == c.namespace() {
-		return prefix + source.name, nil
+	suffix := ""
+	if source.hooks != "" {
+		suffix = "__" + source.hooks
+	}
+	if source.namespace == c.namespace() || source.hooks == "" && len(c.resourceNamespaces[source.kind+"/"+source.name]) < 2 {
+		return prefix + source.name + suffix, nil
 	}
 	if isInvalidFileName(source.namespace) {
 		return "", fmt.Errorf("namespace %q of %s %s cannot be used as a file name", source.namespace, source.kind, source.name)
 	}
-	return prefix + source.namespace + "_" + source.name, nil
+	return prefix + source.namespace + "_" + source.name + suffix, nil
 }
 
 func (c *converter) claimDirectory(dir string, source fileSource) error {

@@ -94,7 +94,11 @@ func (c *converter) convertWorkloads() error {
 	c.markSidecarHealthchecks()
 	c.waitForHealthyWorkloads()
 	c.addProbeTools()
-	return c.convertCronJobs()
+	if err := c.convertIsolated(); err != nil {
+		return err
+	}
+	c.markHooks()
+	return nil
 }
 
 // markSidecarHealthchecks must run after assignPodIPs, which rebuilds the extensions of some services.
@@ -211,6 +215,9 @@ func (c *converter) convertWorkload(w *workload) error {
 	names := serviceNames(w, w.name)
 	if c.taken(names) {
 		renamed := w.name + "-" + strings.ToLower(w.kind)
+		for i := 1; w.upgradeOnly() && c.taken(serviceNames(w, renamed)); i++ {
+			renamed = fmt.Sprintf("%s-%s-%d", w.name, strings.ToLower(w.kind), i)
+		}
 		w.podName = renamed
 		names = serviceNames(w, renamed)
 		if c.taken(names) {
@@ -349,7 +356,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 		Image:      ctr.Image,
 		WorkingDir: ctr.WorkingDir,
 	}
-	inherited := c.resolveEnvFrom(w.namespace, svc.Name, ctr.EnvFrom)
+	inherited := c.resolveEnvFrom(w, svc.Name, ctr.EnvFrom)
 	resolve := func(ip string) {
 		env, literals := c.environment(w, svc.Name, ctr.Env, inherited, ip)
 		svc.Environment = env
@@ -357,7 +364,7 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 		svc.Entrypoint = expandCommand(ctr.Command, svc.Environment)
 		svc.Command = expandCommand(ctr.Args, svc.Environment)
 	}
-	if w.cronJob == nil && slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
+	if !w.isolated() && slices.ContainsFunc(ctr.Env, func(env corev1.EnvVar) bool {
 		return env.ValueFrom != nil && env.ValueFrom.FieldRef != nil && env.ValueFrom.FieldRef.FieldPath == "status.podIP"
 	}) {
 		// Dependent values need the final address, assigned in sorted service order.
@@ -367,9 +374,12 @@ func (c *converter) buildService(w *workload, n serviceName, mounts map[volumeKe
 	}
 	c.applySecurity(svc, w, ctr)
 	c.applyResources(svc, ctr)
-	if w.cronJob == nil {
+	switch {
+	case !w.isolated():
 		c.applyHealthCheck(svc, w, n)
-	} else if ctr.LivenessProbe != nil {
+	case w.upgradeOnly():
+		c.applyUpgradeJobProbes(svc, w, n)
+	case ctr.LivenessProbe != nil:
 		c.warn(WarningNotice, "livenessProbe of service %s has no effect: Compose does not restart unhealthy tasks of a CronJob", svc.Name)
 	}
 	if err := c.applyVolumes(svc, w, ctr, mounts); err != nil {
@@ -549,7 +559,7 @@ func (c *converter) secretEnvNames() map[string][]string {
 	return names
 }
 
-func (c *converter) resolveEnvFrom(namespace, service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
+func (c *converter) resolveEnvFrom(w *workload, service string, sources []corev1.EnvFromSource) []corev1.EnvVar {
 	var inherited []corev1.EnvVar
 	index := map[string]int{}
 	set := func(key, value string) {
@@ -564,18 +574,18 @@ func (c *converter) resolveEnvFrom(namespace, service string, sources []corev1.E
 	for _, from := range sources {
 		switch {
 		case from.ConfigMapRef != nil:
-			cm, ok := c.configMaps[namespace+"/"+from.ConfigMapRef.Name]
+			cm, _, ok := c.findConfigMap(w, from.ConfigMapRef.Name)
 			if !ok {
-				c.warnMissingReference(service, "ConfigMap", namespace, from.ConfigMapRef.Name, from.ConfigMapRef.Optional)
+				c.warnMissingReference(service, "ConfigMap", w.namespace, from.ConfigMapRef.Name, from.ConfigMapRef.Optional)
 				continue
 			}
 			for _, key := range sortedKeys(cm.Data) {
 				set(from.Prefix+key, cm.Data[key])
 			}
 		case from.SecretRef != nil:
-			secret, ok := c.secrets[namespace+"/"+from.SecretRef.Name]
+			secret, _, ok := c.findSecret(w, from.SecretRef.Name)
 			if !ok {
-				c.warnMissingReference(service, "Secret", namespace, from.SecretRef.Name, from.SecretRef.Optional)
+				c.warnMissingReference(service, "Secret", w.namespace, from.SecretRef.Name, from.SecretRef.Optional)
 				continue
 			}
 			data := secretData(secret)
@@ -607,7 +617,7 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			set(variable.Name, expandValue(variable.Value, env))
 		case source.ConfigMapKeyRef != nil:
 			ref := source.ConfigMapKeyRef
-			cm, ok := c.configMaps[w.namespace+"/"+ref.Name]
+			cm, _, ok := c.findConfigMap(w, ref.Name)
 			if !ok {
 				c.warnMissingReference(service, "ConfigMap", w.namespace, ref.Name, ref.Optional)
 				continue
@@ -623,7 +633,7 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			ref := source.SecretKeyRef
 			// The previous release may have had the value even if it is missing now.
 			c.markSecretEnv(service, variable.Name)
-			secret, ok := c.secrets[w.namespace+"/"+ref.Name]
+			secret, _, ok := c.findSecret(w, ref.Name)
 			if !ok {
 				c.warnMissingReference(service, "Secret", w.namespace, ref.Name, ref.Optional)
 				continue
@@ -644,6 +654,10 @@ func (c *converter) environment(w *workload, service string, explicit, inherited
 			case "status.podIP":
 				if w.cronJob != nil {
 					c.warn(WarningSkip, "skipped environment variable %s of service %s: concurrent runs of a CronJob cannot share a fixed pod IP", variable.Name, service)
+					continue
+				}
+				if w.upgradeOnly() {
+					c.warn(WarningSkip, "skipped environment variable %s of service %s: a Job that runs only during an upgrade has no fixed pod IP", variable.Name, service)
 					continue
 				}
 				set(variable.Name, ip)
