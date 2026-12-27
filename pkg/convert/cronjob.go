@@ -347,9 +347,8 @@ func (c *converter) statefulSetVolume(namespace, claim string) (name string, who
 	return name, whole
 }
 
-// keepReferences preserves what CronJobs and upgrade Jobs refer to, except claims that the conversion
-// back to Helm generates from the mounted volumes of other workloads. All hook resources are already
-// in the manifests.
+// keepReferences preserves what CronJobs and upgrade Jobs refer to, except hook resources, which are
+// already preserved, and claims that the conversion back to Helm generates from mounted volumes.
 func (c *converter) keepReferences(mounted map[string]bool) {
 	kept := map[string][]object{}
 	keep := func(key string) {

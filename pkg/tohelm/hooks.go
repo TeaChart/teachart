@@ -39,7 +39,6 @@ func hasInstallHook(m object) bool {
 	return slices.ContainsFunc(manifestHooks(m), func(hook string) bool { return strings.HasSuffix(hook, "-install") })
 }
 
-// readHooks finds the hook claims and Jobs in the manifests.
 func (b *builder) readHooks() {
 	b.hookClaims, b.ordinaryClaims, b.hookJobs = map[string][]object{}, map[string]bool{}, map[string]bool{}
 	for _, m := range b.top.Manifests {
