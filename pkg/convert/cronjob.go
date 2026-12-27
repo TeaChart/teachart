@@ -388,6 +388,14 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			}
 		}
 	}
+	for _, resources := range c.hookResources {
+		for _, r := range resources {
+			name := c.volumeNames[claimOwner(r.source.namespace, r.source.name)]
+			if _, used := c.volumes[name]; used && r.source.kind == "PersistentVolumeClaim" {
+				c.recordClaimName(name, r.source.name)
+			}
+		}
+	}
 
 	proxied := map[string]bool{}
 	for _, ingress := range c.proxiedIngresses() {

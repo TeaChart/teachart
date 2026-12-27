@@ -71,9 +71,9 @@ type converter struct {
 	cronJobs    []*cronJob
 	upgradeJobs []*workload
 	k8sService  []serviceInput
-	manifests  []object
-	claims     map[string]corev1.PersistentVolumeClaimSpec
-	onPodIP    map[string][]func(string)
+	manifests   []object
+	claims      map[string]corev1.PersistentVolumeClaimSpec
+	onPodIP     map[string][]func(string)
 	// configMaps and secrets are keyed by namespace/name.
 	configMaps map[string]corev1.ConfigMap
 	secrets    map[string]corev1.Secret
@@ -193,7 +193,9 @@ func (c *converter) collect(obj object) error {
 			if err := obj.decode(&secret); err != nil {
 				return err
 			}
-			c.collectTLSSecret(secret, true)
+			if _, ordinary := c.secrets[c.objectNamespace(obj)+"/"+secret.Name]; !ordinary {
+				c.collectTLSSecret(secret, true)
+			}
 		}
 		return nil
 	}

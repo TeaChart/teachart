@@ -31,7 +31,10 @@ func (b *builder) readTLSSecrets() error {
 	for _, m := range b.top.Manifests {
 		if meta, ok := m["metadata"].(object); ok && m["kind"] == "Secret" {
 			name, _ := meta["name"].(string)
-			manifests[name] = m
+			// The proxy uses an ordinary Secret, or else that of an install hook.
+			if previous := manifests[name]; previous == nil || len(manifestHooks(m)) == 0 || len(manifestHooks(previous)) > 0 && hasInstallHook(m) {
+				manifests[name] = m
+			}
 		}
 	}
 	type entry struct {
