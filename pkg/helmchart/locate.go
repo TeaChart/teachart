@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yp05327/teachart/internal/query"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/downloader"
 	"helm.sh/helm/v3/pkg/getter"
@@ -59,7 +60,7 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	chartURL, err := repo.FindChartInAuthAndTLSAndPassRepoURL(repoURL, username, password, name, version,
 		"", "", "", false, false, getter.All(settings))
 	if err != nil {
-		return "", describeFetchError(name, version, err)
+		return "", describeFetchError(name, version, redactURLs(err, repoURL))
 	}
 
 	if !sameHost(repoURL, chartURL) {
@@ -67,9 +68,22 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	}
 	located, err := download(chartURL, version, username, password, nil)
 	if err != nil {
-		return "", describeFetchError(name, version, err)
+		return "", describeFetchError(name, version, redactURLs(err, repoURL, chartURL))
 	}
 	return located, nil
+}
+
+// redactURLs hides credentials in err, for which it needs each URL that may hold some.
+func redactURLs(err error, urls ...string) error {
+	// The index or a redirect can name a URL that the caller does not know.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urls = append(urls, urlErr.URL)
+	}
+	for _, rawURL := range urls {
+		err = query.RedactError(err, rawURL)
+	}
+	return err
 }
 
 func locateFromOCI(ref, version, username, password string) (string, error) {
