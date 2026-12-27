@@ -1,0 +1,10 @@
+{{- $seconds := .Values.preUpgradeSeconds }}
+{{ include "upgrade-hooks-chart.job" (dict "root" . "name" "install-only" "hook" "pre-install" "weight" 0) }}
+---
+{{ include "upgrade-hooks-chart.job" (dict "root" . "name" "install-and-upgrade" "hook" "pre-install,pre-upgrade" "weight" -5 "seconds" $seconds) }}
+---
+{{ include "upgrade-hooks-chart.job" (dict "root" . "name" "pre-upgrade-b" "hook" "pre-upgrade" "weight" 0 "seconds" $seconds "fail" .Values.failPreUpgrade "failValue" "failPreUpgrade") }}
+---
+{{ include "upgrade-hooks-chart.job" (dict "root" . "name" "pre-upgrade-a" "hook" "pre-upgrade" "weight" 5 "seconds" $seconds) }}
+---
+{{ include "upgrade-hooks-chart.job" (dict "root" . "name" "post-upgrade" "hook" "post-upgrade" "weight" 0 "fail" .Values.failPostUpgrade "failValue" "failPostUpgrade") }}
