@@ -229,6 +229,21 @@ func TestDryRunSelectedServices(t *testing.T) {
 	assert.Contains(t, stderr, notice)
 }
 
+func TestDryRunRollbackOnFailure(t *testing.T) {
+	p := newTestProject(t).installed(teaTestChart(t), "v1")
+	for _, project := range []string{"demo", "other"} {
+		p.global.ProjectName = project
+		p.withoutEffects(func() {
+			args := []string{"--dry-run", "--set", "message=v2"}
+			wantOut, wantErr := p.mustRun(newUpgradeCmd, args...)
+			stdout, stderr := p.mustRun(newUpgradeCmd, append(args, "--rollback-on-failure")...)
+			assert.Contains(t, stdout, "v2")
+			assert.Equal(t, wantOut, stdout)
+			assert.Equal(t, wantErr, stderr)
+		})
+	}
+}
+
 func TestDiffHasNoSideEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name, tampered string

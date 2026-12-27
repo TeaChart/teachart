@@ -302,7 +302,21 @@ teachart rollback 2 --wait
 - 安装或升级失败、中断：回到最后一次成功部署的版本。
 - 回滚失败、中断：重试同一个目标版本。
 
-升级失败后不会自动回滚。安装记录仍为最后一次成功的版本，如果有可以回到的版本，错误信息会提示运行 `teachart rollback`。
+默认情况下，升级失败后不会自动回滚。安装记录仍为最后一次成功的版本，如果有可以回到的版本，错误信息会提示运行 `teachart rollback`。
+
+加上 `--rollback-on-failure`（默认关闭），升级失败时会自动回到该版本：
+
+``` bash
+teachart upgrade --version 1.2.3 --wait --rollback-on-failure
+```
+
+- **怎样算失败**：开始改动项目文件之后出现的错误，例如镜像拉取失败、端口冲突或依赖的服务不健康。在此之前的错误（例如渲染失败）不会改动项目，因此无需回滚。
+- **配合 `--wait`**：容器崩溃、不健康和等待超时也算失败。不加 `--wait` 时，容器启动后才崩溃，可能不算失败。
+- **一次性 Job**：使用 `--wait` 时，没有被其他服务依赖的 Job 即使以退出码 `0` 结束，也可能被判为失败，从而触发回滚，还可能让回滚自身的等待也失败。
+- **结果**：失败的升级在历史中记为 `failed`，历史存满后可能会被清理。回滚保存为一个新版本，命令的退出码仍为非零。如果回滚也失败，会同时显示两个错误和手动恢复的方法。
+- **提前拒绝**：如果当前版本无法恢复，例如没有历史记录，则不会开始升级，直接报错。
+- **不会恢复的内容**：不恢复数据卷中的数据，也不撤销已执行的数据库迁移。回滚时不保留 `--scale` 的值。
+- 不能与 `--no-start` 一起使用。
 
 `rollback` 支持与 `upgrade` 相同的部署选项，但不支持 values、chart 版本和认证选项。
 
@@ -343,7 +357,7 @@ teachart rollback 2 --wait
 | `teachart list` (`ls`) | 列出本机上由 TeaChart 部署的项目 |
 | `teachart logs [SERVICE...]` | 查看全部或指定服务的 Compose 日志 |
 | `teachart diff` | 预览升级会怎样改变生成的文件 |
-| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署（`--dry-run` 只预览变化） |
+| `teachart upgrade [SERVICE...]` | 使用新版本或新的 values 重新渲染并部署（`--dry-run` 只预览变化，`--rollback-on-failure` 在升级失败时自动回滚） |
 | `teachart history` | 列出当前项目的历史版本 |
 | `teachart rollback [REVISION]` | 回到之前某个成功的版本 |
 | `teachart uninstall [SERVICE...]` (`del`, `delete`, `un`) | 卸载整个项目或指定服务 |

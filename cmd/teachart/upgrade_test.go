@@ -635,25 +635,31 @@ func TestInstallReleaseHelm(t *testing.T) {
 
 // fakeCompose loads the generated files like the real client, but starts nothing.
 type fakeCompose struct {
-	up       func() error
-	upErr    error
-	services []string
-	oneOff   []string
-	listErr  error
+	connectErr error
+	up         func() error
+	upErr      error
+	services   []string
+	oneOff     []string
+	listErr    error
 
 	ups            int
+	options        compose.UpOptions
 	selected       []string
 	projectOptions *compose_cmd.ProjectOptions
 	project        *types.Project
 }
 
 func (f *fakeCompose) connect(services []string, projectOptions *compose_cmd.ProjectOptions) (composeClient, error) {
+	if f.connectErr != nil {
+		return nil, f.connectErr
+	}
 	f.selected, f.projectOptions = services, projectOptions
 	return f, nil
 }
 
 func (f *fakeCompose) Up(ctx context.Context, opts compose.UpOptions) error {
 	f.ups++
+	f.options = opts
 	loader, err := cli.NewProjectOptions(f.projectOptions.ConfigPaths,
 		cli.WithWorkingDirectory(f.projectOptions.ProjectDir), cli.WithName(f.projectOptions.ProjectName), cli.WithResolvedPaths(true))
 	if err != nil {
@@ -903,4 +909,10 @@ func TestUpgradeReleaseHelp(t *testing.T) {
 	}
 	assert.Contains(t, out, "--reset-values")
 	assert.Regexp(t, `--remove-orphans[^\n]*\(default true\)`, out)
+	assert.Regexp(t, `--rollback-on-failure\S* [^\n]*--wait[^\n]*Data in volumes is not restored`, out)
+	for _, command := range []string{"install", "rollback", "diff"} {
+		out, err := executeRoot(t, command, "--help")
+		require.NoError(t, err)
+		assert.NotContains(t, out, "rollback-on-failure", command)
+	}
 }

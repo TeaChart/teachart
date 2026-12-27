@@ -20,9 +20,21 @@ import (
 type startedRevision struct {
 	client   composeClient
 	services []string
+	entry    *release.HistoryEntry
 }
 
-// current is the record that entry replaces, or nil.
+// applyError means that files or containers may have changed, unlike earlier errors of startRevision.
+type applyError struct{ error }
+
+func (e *applyError) Unwrap() error { return e.error }
+
+func isApplyError(err error) bool {
+	var target *applyError
+	return errors.As(err, &target)
+}
+
+// startRevision returns an applyError if applying entry failed. current is the record that entry
+// replaces, or nil.
 func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions, history *release.History, current *release.Release, entry *release.HistoryEntry) (*startedRevision, error) {
 	tempDir := opts.GetTempDir()
 	projectOptions := opts.GetProjectOptions()
@@ -70,9 +82,9 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 		_, _ = fmt.Fprintf(stderr, "WARNING: old revisions remain in %s: %s\n", release.HistoryPath(tempDir), historyErr)
 	}
 	if err != nil {
-		return nil, withRollbackHint(err, opts.GetProjectName(), entry.TempDir, current)
+		return nil, &applyError{err}
 	}
-	return &startedRevision{client: client, services: services}, nil
+	return &startedRevision{client: client, services: services, entry: entry}, nil
 }
 
 func applyRevision(ctx context.Context, client composeClient, opts *installOptions, entry *release.HistoryEntry) ([]string, error) {
