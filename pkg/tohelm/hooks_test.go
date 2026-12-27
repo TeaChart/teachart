@@ -374,3 +374,386 @@ func TestRoleBindingNamespaceRoundTrip(t *testing.T) {
 		require.Equal(t, want[1:], got[1:])
 	})
 }
+
+func withAccount(account, doc string) string {
+	return strings.NewReplacer("spec: {restartPolicy", "spec: {serviceAccountName: "+account+", restartPolicy",
+		"spec: {containers", "spec: {serviceAccountName: "+account+", containers").Replace(doc)
+}
+
+func accountDoc(name, annotations string) string {
+	doc := namespacedDoc("", "v1", "ServiceAccount", name, "automountServiceAccountToken: true")
+	if annotations == "" {
+		return doc
+	}
+	return hooked(annotations, doc)
+}
+
+func roleDocs(name, annotations string) string {
+	const group = "rbac.authorization.k8s.io"
+	docs := []string{
+		namespacedDoc("", group+"/v1", "Role", name, `rules: [{apiGroups: [""], resources: [pods], verbs: [list]}]`),
+		namespacedDoc("", group+"/v1", "RoleBinding", name, "roleRef: {apiGroup: "+group+", kind: Role, name: "+name+"}\nsubjects: [{kind: ServiceAccount, name: "+name+", namespace: compose-ns}]"),
+	}
+	for i := range docs {
+		if annotations != "" {
+			docs[i] = hooked(annotations, docs[i])
+		}
+	}
+	return strings.Join(docs, "")
+}
+
+// requireRestored compares whole resources. The release namespace differs between the two conversions.
+func requireRestored(t *testing.T, manifest string, docs map[string]string, keys ...string) {
+	t.Helper()
+	source := hookDocuments(t, strings.ReplaceAll(manifest, "compose-ns", "test"))
+	for _, key := range keys {
+		require.Contains(t, source, key)
+		require.Contains(t, docs, key)
+		require.YAMLEq(t, source[key], docs[key], key)
+	}
+}
+
+// messagesOf leaves out what the conversion always reports for the applications in these tests.
+func messagesOf(r *Result, kind convert.WarningKind) []string {
+	messages := []string{}
+	for _, w := range r.Warnings {
+		if w.Kind == kind && !strings.Contains(w.Message, "no Service generated") && !strings.Contains(w.Message, "mapped anonymous volume") {
+			messages = append(messages, w.Message)
+		}
+	}
+	return messages
+}
+
+func restoredNotice(name, hooks, account string) string {
+	if account != "" {
+		account = " with ServiceAccount " + account
+	}
+	return "Job " + name + ": restored as its original " + hooks + " hook" + account + ", changes to its services in the Compose project are not included"
+}
+
+const noVolume = "emptyDir: {}"
+
+func TestInstallHookAccountRoundTrip(t *testing.T) {
+	t.Run("post-install", func(t *testing.T) {
+		annotations := func(weight string) string {
+			return `helm.sh/hook: post-install, helm.sh/hook-weight: "` + weight + `", helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"`
+		}
+		seed := withAccount("seed", hooked(annotations("5"), namespacedDoc("", "batch/v1", "Job", "seed", "spec: {backoffLimit: 2, template: {spec: {restartPolicy: Never, "+namespacedPod(noVolume)+"}}}")))
+		manifest := namespacedDeployment("", "web", noVolume) + accountDoc("seed", annotations("-5")) + roleDocs("seed", annotations("-4")) + seed
+		docs, r := roundTripHooks(t, manifest)
+		restored := []string{"Job/seed@post-install", "ServiceAccount/seed@post-install", "Role/seed@post-install", "RoleBinding/seed@post-install"}
+		requireRestored(t, manifest, docs, restored...)
+		require.ElementsMatch(t, append(restored, "Deployment/web"), slices.Collect(maps.Keys(docs)))
+		require.Equal(t, []string{restoredNotice("seed", "post-install", "seed")}, messagesOf(r, convert.WarningNotice))
+		require.Empty(t, messagesOf(r, convert.WarningSkip))
+	})
+
+	t.Run("pre-install", func(t *testing.T) {
+		const hook = "helm.sh/hook: pre-install"
+		web := namespacedDeployment("", "web", noVolume)
+		resources := accountDoc("migrate", hook) + roleDocs("migrate", hook)
+		for name, tc := range map[string]struct {
+			apps     string
+			jobs     string
+			restored []string
+			accounts map[string]string
+		}{
+			"one application": {web, withAccount("migrate", hookJob("migrate", "pre-install", noVolume)), []string{"Job/migrate@pre-install"}, map[string]string{"web": ""}},
+			"applications with other accounts": {withAccount("web", web) + withAccount("api", namespacedDeployment("", "api", noVolume)),
+				withAccount("migrate", hookJob("migrate", "pre-install", noVolume)), []string{"Job/migrate@pre-install"}, map[string]string{"web": "web", "api": "api"}},
+			"application with the same account": {withAccount("migrate", web), withAccount("migrate", hookJob("migrate", "pre-install", noVolume)),
+				[]string{"Job/migrate@pre-install"}, map[string]string{"web": "migrate"}},
+			"install and upgrade": {web, withAccount("migrate", hookJob("migrate", "pre-install,post-upgrade", noVolume)),
+				[]string{"Job/migrate@post-upgrade,pre-install"}, map[string]string{"web": ""}},
+			"same name as an upgrade Job": {web, withAccount("migrate", hookJob("migrate", "pre-install", noVolume)) + withAccount("migrate", hookJob("migrate", "pre-upgrade", noVolume)),
+				[]string{"Job/migrate@pre-install", "Job/migrate@pre-upgrade"}, map[string]string{"web": ""}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				manifest := tc.apps + resources + tc.jobs
+				docs, r := roundTripHooks(t, manifest)
+				restored := append(slices.Clone(tc.restored), "ServiceAccount/migrate@pre-install", "Role/migrate@pre-install", "RoleBinding/migrate@pre-install")
+				requireRestored(t, manifest, docs, restored...)
+				require.Len(t, docs, len(restored)+len(tc.accounts))
+				for app, account := range tc.accounts {
+					pod := decode[apps.Deployment](t, docs, "Deployment/"+app).Spec.Template.Spec
+					require.Empty(t, pod.InitContainers, app)
+					require.Equal(t, account, pod.ServiceAccountName, app)
+				}
+				require.Len(t, messagesOf(r, convert.WarningNotice), 1)
+				require.Empty(t, messagesOf(r, convert.WarningSkip))
+			})
+		}
+	})
+
+	t.Run("all containers of the Job", func(t *testing.T) {
+		job := hooked("helm.sh/hook: pre-install", namespacedDoc("", "batch/v1", "Job", "migrate", `spec:
+  template:
+    spec:
+      serviceAccountName: migrate
+      restartPolicy: Never
+      securityContext: {runAsUser: 1000}
+      initContainers:
+        - {name: wait, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+        - {name: proxy, image: busybox, restartPolicy: Always}
+      containers:
+        - {name: schema, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+        - {name: data, image: busybox}
+      volumes: [{name: work, emptyDir: {}}]`))
+		manifest := namespacedDeployment("", "web", noVolume) + job
+		docs, _ := roundTripHooks(t, manifest)
+		requireRestored(t, manifest, docs, "Job/migrate@pre-install")
+		require.Len(t, docs, 2)
+		pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+		require.Empty(t, pod.InitContainers)
+		require.Len(t, pod.Containers, 1)
+	})
+
+	t.Run("Service of the Job", func(t *testing.T) {
+		job := strings.Replace(withAccount("seed", hookJob("seed", "post-install", noVolume)), "template: {spec", "template: {metadata: {labels: {app: seed}}, spec", 1)
+		manifest := namespacedDeployment("", "web", noVolume) + job + namespacedDoc("", "v1", "Service", "seed", "spec: {selector: {app: seed}, ports: [{port: 80}]}")
+		docs, _ := roundTripHooks(t, manifest)
+		requireRestored(t, manifest, docs, "Job/seed@post-install", "Service/seed")
+		require.Len(t, docs, 3)
+	})
+}
+
+func TestInstallHookReferences(t *testing.T) {
+	const claim = "persistentVolumeClaim: {claimName: data}"
+	web := namespacedDeployment("", "web", claim)
+
+	t.Run("hook resources", func(t *testing.T) {
+		job := withAccount("migrate", strings.Replace(hookJob("migrate", "pre-install", claim), "image: busybox",
+			"image: busybox, envFrom: [{configMapRef: {name: settings}}, {secretRef: {name: login}}]", 1))
+		hook := func(doc string) string { return hooked("helm.sh/hook: pre-install", doc) }
+		manifest := web + job + hook(namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: full}")) +
+			hook(namespacedDoc("", "v1", "Secret", "login", "stringData: {password: fake}")) + hook(namespacedClaim("", "data"))
+		docs, _ := roundTripHooks(t, manifest)
+		requireRestored(t, manifest, docs, "Job/migrate@pre-install", "ConfigMap/settings@pre-install", "Secret/login@pre-install", "PersistentVolumeClaim/data@pre-install")
+		require.Len(t, docs, 5)
+	})
+
+	t.Run("ordinary resources of a post-install Job", func(t *testing.T) {
+		job := withAccount("seed", strings.Replace(hookJob("seed", "post-install,post-upgrade", claim), "image: busybox",
+			"image: busybox, envFrom: [{configMapRef: {name: settings}}, {secretRef: {name: login}}]", 1))
+		resources := namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: full}") +
+			namespacedDoc("", "v1", "Secret", "login", "stringData: {password: fake}") + namespacedClaim("", "data")
+
+		manifest := namespacedDeployment("", "web", noVolume) + job + resources
+		docs, _ := roundTripHooks(t, manifest)
+		requireRestored(t, manifest, docs, "Job/seed@post-install,post-upgrade", "ConfigMap/settings", "Secret/login", "PersistentVolumeClaim/data")
+		require.Len(t, docs, 5)
+
+		docs, _ = roundTripHooks(t, web+job+resources)
+		require.Equal(t, []string{"PersistentVolumeClaim/data"}, claimsOf(docs))
+		require.Len(t, docs, 5)
+
+		upgrade := hooked("helm.sh/hook: post-upgrade", namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: upgrade}"))
+		docs, _ = roundTripHooks(t, manifest+upgrade)
+		requireRestored(t, manifest+upgrade, docs, "ConfigMap/settings", "ConfigMap/settings@post-upgrade")
+	})
+
+	const changed = "PVC data: kept only its pre-install hook, without the delete policy hook-succeeded, because web needs the claim after that hook"
+	for name, tc := range map[string]struct {
+		claims      []string
+		annotations map[string]string
+		notice      bool
+	}{
+		"correct": {[]string{`helm.sh/hook: pre-install, helm.sh/hook-weight: "-3", helm.sh/hook-delete-policy: before-hook-creation`},
+			map[string]string{hookAnnotation: "pre-install", hookWeightAnnotation: "-3", hookDeleteAnnotation: "before-hook-creation"}, false},
+		"other hooks and policies": {[]string{`helm.sh/hook: "pre-install,pre-upgrade", helm.sh/hook-weight: "-3", helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"`},
+			map[string]string{hookAnnotation: "pre-install", hookWeightAnnotation: "-3", hookDeleteAnnotation: "before-hook-creation"}, true},
+		"only hook-succeeded": {[]string{"helm.sh/hook: pre-install, helm.sh/hook-delete-policy: hook-succeeded"},
+			map[string]string{hookAnnotation: "pre-install"}, true},
+		"several versions": {[]string{"helm.sh/hook: pre-upgrade", "helm.sh/hook: pre-install"}, map[string]string{hookAnnotation: "pre-install"}, true},
+	} {
+		t.Run("shared claim/"+name, func(t *testing.T) {
+			manifest := web + withAccount("migrate", hookJob("migrate", "pre-install", claim))
+			for _, annotations := range tc.claims {
+				manifest += hooked(annotations, namespacedClaim("", "data"))
+			}
+			docs, r := roundTripHooks(t, manifest)
+			requireRestored(t, manifest, docs, "Job/migrate@pre-install")
+			require.Equal(t, []string{"PersistentVolumeClaim/data@pre-install"}, claimsOf(docs))
+			pvc := decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/data@pre-install")
+			require.Equal(t, tc.annotations, pvc.Annotations)
+			require.Equal(t, "1Gi", pvc.Spec.Resources.Requests.Storage().String())
+			require.Equal(t, tc.notice, slices.Contains(messagesOf(r, convert.WarningNotice), changed))
+		})
+	}
+}
+
+func TestSharedHookAccounts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		manifest string
+		restored []string
+	}{
+		"install, upgrade and delete hooks": {
+			accountDoc("ops", `helm.sh/hook: "pre-install,pre-upgrade,pre-delete", helm.sh/hook-weight: "-5"`) + roleDocs("ops", `helm.sh/hook: "pre-install,pre-upgrade,pre-delete"`) +
+				withAccount("ops", hookJob("install", "post-install", noVolume)+hookJob("upgrade", "pre-upgrade", noVolume)+hookJob("delete", "pre-delete", noVolume)),
+			[]string{"ServiceAccount/ops@pre-delete,pre-install,pre-upgrade", "Role/ops@pre-delete,pre-install,pre-upgrade", "RoleBinding/ops@pre-delete,pre-install,pre-upgrade",
+				"Job/install@post-install", "Job/upgrade@pre-upgrade", "Job/delete@pre-delete"},
+		},
+		"accounts of the same name": {
+			accountDoc("ops", "helm.sh/hook: pre-install") + accountDoc("ops", `helm.sh/hook: "pre-upgrade,post-delete"`) + withAccount("ops", hookJob("install", "pre-install", noVolume)),
+			[]string{"ServiceAccount/ops@pre-install", "ServiceAccount/ops@post-delete,pre-upgrade", "Job/install@pre-install"},
+		},
+		"ordinary account with hook binding": {
+			accountDoc("ops", "") + roleDocs("ops", `helm.sh/hook: post-install, helm.sh/hook-weight: "-1"`) + withAccount("ops", hookJob("install", "post-install", noVolume)),
+			[]string{"ServiceAccount/ops", "Role/ops@post-install", "RoleBinding/ops@post-install", "Job/install@post-install"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest := namespacedDeployment("", "web", noVolume) + tc.manifest
+			docs, r := roundTripHooks(t, manifest)
+			requireRestored(t, manifest, docs, tc.restored...)
+			require.ElementsMatch(t, append(tc.restored, "Deployment/web"), slices.Collect(maps.Keys(docs)))
+			require.Empty(t, messagesOf(r, convert.WarningSkip))
+		})
+	}
+}
+
+func TestInstallHookOrder(t *testing.T) {
+	job := func(name, hooks, weight string) string {
+		return hooked(`helm.sh/hook-weight: "`+weight+`", helm.sh/hook: "`+hooks+`"`, namespacedDoc("", "batch/v1", "Job", name, "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(noVolume)+"}}}"))
+	}
+	docs := []string{
+		namespacedDeployment("", "web", noVolume), job("prepare", "pre-install", "-5"), withAccount("migrate", job("migrate", "pre-install", "0")),
+		withAccount("default", job("check", "pre-install", "3")), job("seed", "post-install", "7"),
+	}
+	manifest := strings.Join(docs, "")
+	convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+		require.NoError(t, err)
+		dir := t.TempDir()
+		require.NoError(t, r.Write(dir))
+		restored := hookDocuments(t, renderChart(t, dir))
+		requireRestored(t, manifest, restored, "Job/prepare@pre-install", "Job/migrate@pre-install", "Job/check@pre-install", "Job/seed@post-install")
+		require.Len(t, restored, 5)
+		require.ElementsMatch(t, []string{
+			restoredNotice("prepare", "pre-install", ""), restoredNotice("migrate", "pre-install", "migrate"),
+			restoredNotice("check", "pre-install", "default"), restoredNotice("seed", "post-install", ""),
+		}, messagesOf(r, convert.WarningNotice))
+	})
+}
+
+func TestInstallHookFallback(t *testing.T) {
+	const ignored = "migrate: skipped serviceAccountName migrate, the pod of web uses ServiceAccount default; " + accountRemedy
+	account := accountDoc("migrate", "helm.sh/hook: pre-install")
+	job := func(volume, container string) string {
+		return withAccount("migrate", strings.Replace(hookJob("migrate", "pre-install", volume), "image: busybox", "image: busybox"+container, 1))
+	}
+	env := func(kind, name, optional string) string {
+		return ", env: [{name: MODE, valueFrom: {" + kind + ": {name: " + name + ", key: mode" + optional + "}}}]"
+	}
+	settings := namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: full}")
+	login := namespacedDoc("", "v1", "Secret", "login", "stringData: {mode: fake}")
+	for name, tc := range map[string]struct {
+		docs     []string
+		restored bool
+	}{
+		"ordinary account":          {docs: []string{accountDoc("migrate", ""), job(noVolume, "")}},
+		"account of another hook":   {docs: []string{accountDoc("migrate", "helm.sh/hook: post-install"), job(noVolume, "")}},
+		"ordinary ConfigMap":        {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ""))}},
+		"ordinary Secret":           {docs: []string{account, login, job("secret: {secretName: login}", "")}},
+		"ordinary PVC":              {docs: []string{account, namespacedClaim("", "data"), job("persistentVolumeClaim: {claimName: data}", "")}},
+		"PVC of a StatefulSet":      {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-1}", "")}},
+		"another namespace":         {docs: []string{strings.Replace(job(noVolume, ""), "name: migrate", "name: migrate, namespace: other", 1)}},
+		"another Job falls back":    {docs: []string{account, job(noVolume, ""), settings, hookJob("prepare", "pre-install", "configMap: {name: settings}")}},
+		"resources not in chart":    {docs: []string{job("secret: {secretName: login}", env("configMapKeyRef", "settings", ""))}, restored: true},
+		"PVC not in chart":          {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-2}", "")}, restored: true},
+		"optional env":              {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ", optional: true"))}, restored: true},
+		"optional envFrom":          {docs: []string{account, login, job(noVolume, ", envFrom: [{secretRef: {name: login, optional: true}}]")}, restored: true},
+		"optional volume":           {docs: []string{account, login, job("secret: {secretName: login, optional: true}", "")}, restored: true},
+		"optional projected source": {docs: []string{account, settings, job("projected: {sources: [{configMap: {name: settings, optional: true}}]}", "")}, restored: true},
+		"several versions":          {docs: []string{accountDoc("migrate", "helm.sh/hook: pre-upgrade"), account, job(noVolume, "")}, restored: true},
+		"post-install Job":          {docs: []string{accountDoc("migrate", ""), settings, strings.Replace(job("configMap: {name: settings}", ""), "pre-install", "post-install", 1)}, restored: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convertBack(t, convert.Options{}, append(tc.docs, namespacedDeployment("", "web", noVolume)), func(t *testing.T, r *Result, err error) {
+				require.NoError(t, err)
+				dir := t.TempDir()
+				require.NoError(t, r.Write(dir))
+				docs := hookDocuments(t, renderChart(t, dir))
+				var jobs []string
+				for key := range docs {
+					if strings.HasPrefix(key, "Job/") {
+						jobs = append(jobs, key)
+					}
+				}
+				names := initNames(t, decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec)
+				if tc.restored {
+					require.Len(t, jobs, 1)
+					requireRestored(t, strings.Join(tc.docs, ""), docs, jobs...)
+					require.Empty(t, names)
+					require.NotContains(t, messagesOf(r, convert.WarningSkip), ignored)
+					return
+				}
+				require.Empty(t, jobs)
+				require.Contains(t, names, "migrate")
+				require.Contains(t, messagesOf(r, convert.WarningSkip), ignored)
+			})
+		})
+	}
+}
+
+// earlierExport removes what earlier versions of teachart did not write.
+func earlierExport(t *testing.T, manifest string) *types.Project {
+	t.Helper()
+	p := produce(t, manifest)
+	project := p.Extensions[xkube.Key].(object)
+	project["manifests"] = slices.DeleteFunc(slices.Clone(project["manifests"].([]any)), func(item any) bool {
+		m := item.(object)
+		return m["kind"] == "Job" && hasInstallHook(m)
+	})
+	for _, svc := range p.Services {
+		ext := svc.Extensions[xkube.Key].(object)
+		if ext["hook"] != nil {
+			delete(ext, "composeOnly")
+		}
+	}
+	return p
+}
+
+func TestServiceAccountWarnings(t *testing.T) {
+	web := namespacedDeployment("", "web", noVolume)
+	seed := withAccount("seed", hookJob("seed", "post-install", noVolume))
+	late := func(resource, hooks string) string {
+		return "seed: " + resource + " is available only during its " + hooks + " hook, so the Job can fail or block the installation; " + accountRemedy
+	}
+	merged := func(pod, account string) string {
+		return "migrate: skipped serviceAccountName migrate, the pod of " + pod + " uses ServiceAccount " + account + "; " + accountRemedy
+	}
+	for name, tc := range map[string]struct {
+		manifest string
+		want     []string
+	}{
+		"ignored": {web + withAccount("api", namespacedDeployment("", "api", noVolume)) + withAccount("migrate", namespacedDeployment("", "same", noVolume)) +
+			accountDoc("migrate", "helm.sh/hook: pre-install") + withAccount("migrate", hookJob("migrate", "pre-install", noVolume)),
+			[]string{merged("api", "api"), merged("web", "default")}},
+		"not created yet": {accountDoc("seed", "helm.sh/hook: post-install") + roleDocs("seed", "helm.sh/hook: post-install") + seed,
+			[]string{late("ServiceAccount seed", "post-install"), late("RoleBinding seed of ServiceAccount seed", "post-install")}},
+		"deleted":              {accountDoc("seed", "helm.sh/hook: pre-install, helm.sh/hook-delete-policy: hook-succeeded") + seed, []string{late("ServiceAccount seed", "pre-install")}},
+		"replaced":             {accountDoc("seed", `helm.sh/hook: "pre-install,post-install"`) + seed, []string{late("ServiceAccount seed", "post-install,pre-install")}},
+		"late binding":         {accountDoc("seed", "") + roleDocs("seed", "helm.sh/hook: post-install") + seed, []string{late("RoleBinding seed of ServiceAccount seed", "post-install")}},
+		"available":            {accountDoc("seed", "helm.sh/hook: pre-install") + roleDocs("seed", "") + seed, []string{}},
+		"one available":        {accountDoc("seed", "helm.sh/hook: pre-install") + accountDoc("seed", "helm.sh/hook: pre-upgrade") + seed, []string{}},
+		"upgrade binding":      {accountDoc("seed", "") + roleDocs("seed", `helm.sh/hook: "pre-upgrade,pre-delete"`) + seed, []string{}},
+		"account of the user":  {seed, []string{}},
+		"binding of another":   {accountDoc("seed", "") + roleDocs("other", "helm.sh/hook: post-install") + seed, []string{}},
+		"Job without accounts": {hookJob("seed", "post-install", noVolume) + accountDoc("seed", "helm.sh/hook: post-install"), []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := Convert(earlierExport(t, tc.manifest), "")
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, messagesOf(r, convert.WarningSkip))
+		})
+	}
+
+	t.Run("containers of one workload", func(t *testing.T) {
+		app := strings.Replace(withAccount("web", web), "containers: [", "initContainers: [{name: init, image: busybox}, {name: proxy, image: busybox, restartPolicy: Always}], containers: [{name: side, image: busybox}, ", 1)
+		docs, r := roundTripHooks(t, app)
+		pod := decode[apps.Deployment](t, docs, "Deployment/web-side").Spec.Template.Spec
+		require.Len(t, pod.InitContainers, 2)
+		require.Len(t, pod.Containers, 2)
+		require.Empty(t, messagesOf(r, convert.WarningSkip))
+	})
+}

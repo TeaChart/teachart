@@ -4,6 +4,7 @@ package convert
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,9 @@ func (c *converter) applyServices() {
 			c.skipResource("Service", " whose selector matches no workload", svc.Name)
 			c.manifests = append(c.manifests, input.object)
 			continue
+		}
+		if !slices.ContainsFunc(matched, func(w *workload) bool { return !w.restored }) {
+			c.manifests = append(c.manifests, input.object)
 		}
 
 		namespace := svc.Namespace

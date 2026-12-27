@@ -52,6 +52,9 @@ type workload struct {
 	preInstall     bool
 	hook           *jobHook
 	cronJob        *cronJob
+	// restored Jobs return to Helm from their manifest. Their services stay as they are in Compose.
+	restored bool
+	manifest object
 
 	// mainServices are in the order of pod.Containers.
 	mainServices []string
@@ -272,6 +275,7 @@ func (c *converter) collect(obj object) error {
 			return err
 		}
 		w = &workload{podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true}
+		w.manifest = obj
 		w.preInstall, w.hook = slices.Contains(supported, hookPreInstall), c.newJobHook(obj, supported)
 	case "CronJob":
 		return c.collectCronJob(obj)

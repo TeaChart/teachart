@@ -5,6 +5,7 @@ package convert
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,6 +28,8 @@ const (
 	hookAnnotation       = "helm.sh/hook"
 	hookWeightAnnotation = "helm.sh/hook-weight"
 	testsDirMarker       = "/templates/tests/"
+
+	defaultServiceAccount = "default"
 )
 
 var supportedHooks = []string{hookPreInstall, hookPostInstall, HookPreUpgrade, HookPostUpgrade}
@@ -244,6 +247,89 @@ func (w *workload) upgradeOnly() bool { return w.hook != nil && !w.hook.install(
 
 // isolated workloads have their own profile and no connection to the services of other workloads.
 func (w *workload) isolated() bool { return w.cronJob != nil || w.upgradeOnly() }
+
+// planRestoredJobs keeps the manifests of either all install Jobs or none, because the order of their
+// weights holds only among hooks.
+func (c *converter) planRestoredJobs() {
+	var jobs []*workload
+	for _, w := range c.workloads {
+		if w.hook != nil {
+			jobs = append(jobs, w)
+		}
+	}
+	if !slices.ContainsFunc(jobs, func(w *workload) bool {
+		return cmp.Or(w.pod.ServiceAccountName, defaultServiceAccount) != defaultServiceAccount
+	}) {
+		return
+	}
+	late := c.lateResources()
+	if slices.ContainsFunc(jobs, func(w *workload) bool {
+		return w.namespace != c.namespace() || w.preInstall && slices.ContainsFunc(w.requirements(), func(key string) bool { return late[key] })
+	}) {
+		return
+	}
+	for _, w := range jobs {
+		w.restored = true
+		c.manifests = append(c.manifests, w.manifest)
+	}
+}
+
+// lateResources returns the resources, as namespace/kind/name, that Helm does not create before pre-install Jobs.
+func (c *converter) lateResources() map[string]bool {
+	late := map[string]bool{}
+	for _, obj := range slices.Concat(c.manifests, slices.Collect(maps.Values(c.references))) {
+		key := c.objectNamespace(obj) + "/" + obj.kind + "/" + obj.meta.Name
+		early := slices.Contains(splitHooks(obj.meta.Annotations[hookAnnotation]), hookPreInstall)
+		previous, exists := late[key]
+		late[key] = !early && (previous || !exists)
+	}
+	for _, w := range c.workloads {
+		if w.stateful == nil {
+			continue
+		}
+		replicas := 1
+		if w.replicas != nil {
+			replicas = int(*w.replicas)
+		}
+		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
+			for ordinal := range replicas {
+				key := claimOwner(w.namespace, fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, ordinal))
+				if _, exists := late[key]; !exists {
+					late[key] = true
+				}
+			}
+		}
+	}
+	return late
+}
+
+// requirements returns the resources, as namespace/kind/name, without which the pod does not start.
+func (w *workload) requirements() []string {
+	keys := []string{w.namespace + "/ServiceAccount/" + cmp.Or(w.pod.ServiceAccountName, defaultServiceAccount)}
+	for _, ref := range podReferences(w.pod) {
+		if !ref.optional {
+			keys = append(keys, w.namespace+"/"+ref.key)
+		}
+	}
+	for _, volume := range w.pod.Volumes {
+		if claim := volume.PersistentVolumeClaim; claim != nil {
+			keys = append(keys, claimOwner(w.namespace, claim.ClaimName))
+		}
+	}
+	return keys
+}
+
+func (c *converter) restoredJobs() []*workload {
+	return slices.DeleteFunc(slices.Clone(c.workloads), func(w *workload) bool { return !w.restored })
+}
+
+func (c *converter) excludeRestoredJobs() {
+	for _, w := range c.restoredJobs() {
+		for _, name := range w.allServices {
+			c.services[name].Extensions[kubeKey].(map[string]any)["composeOnly"] = true
+		}
+	}
+}
 
 // convertUpgradeJobs runs after all other workloads, which therefore keep their names.
 func (c *converter) convertUpgradeJobs() error {

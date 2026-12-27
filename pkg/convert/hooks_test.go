@@ -312,3 +312,55 @@ func TestOtherHooksAreSkipped(t *testing.T) {
 		"Job/mixed (pre-rollback,post-upgrade)", "ServiceAccount/runner (pre-upgrade)", "Role/runner (pre-upgrade)", "ConfigMap/unused (pre-upgrade)",
 	}, hookManifests(t, r))
 }
+
+func TestInstallHookServices(t *testing.T) {
+	const migrate = `restartPolicy: Never
+serviceAccountName: migrate
+securityContext: {runAsUser: 1000}
+initContainers:
+- {name: wait, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+- {name: proxy, image: busybox, restartPolicy: Always}
+containers:
+- {name: schema, image: busybox, volumeMounts: [{name: work, mountPath: /work}]}
+- {name: data, image: busybox, env: [{name: IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}]}
+volumes: [{name: work, emptyDir: {}}]`
+	docs := []string{
+		deployment("web", "initContainers: [{name: init, image: busybox}]\ncontainers: [{name: web, image: nginx}]"),
+		hookJob("migrate", "pre-install,pre-upgrade", "-5", migrate),
+		hookJob("seed", "post-install", "", simpleTask),
+		hookJob("upgrade", "pre-upgrade", "", simpleTask),
+	}
+	// services leaves out what tells the conversion back to Helm to restore the Jobs.
+	services := func(r *Result) types.Services {
+		for _, svc := range r.Project.Services {
+			ext := svc.Extensions[kubeKey].(map[string]any)
+			delete(ext, "composeOnly")
+			delete(ext, "serviceAccountName")
+		}
+		return r.Project.Services
+	}
+	jobs := []string{"migrate-init-wait", "migrate-init-proxy", "migrate-schema", "migrate-data", "migrate-schema-volume-permissions", "seed"}
+	for _, order := range []string{"in order", "reversed"} {
+		t.Run(order, func(t *testing.T) {
+			manifest := joinDocs(docs...)
+			r := convertManifest(t, manifest)
+			for _, name := range jobs {
+				require.True(t, workloadExtension(t, r, name).ComposeOnly, name)
+				require.NotNil(t, workloadExtension(t, r, name).Hook, name)
+				require.Empty(t, r.Project.Services[name].Profiles, name)
+			}
+			require.Equal(t, "migrate", workloadExtension(t, r, "migrate-schema").ServiceAccountName)
+			require.False(t, workloadExtension(t, r, "web").ComposeOnly)
+			require.Equal(t, conditionCompleted, r.Project.Services["web"].DependsOn["migrate-schema"].Condition)
+			require.Equal(t, []string{UpgradeProfile}, r.Project.Services["upgrade"].Profiles)
+			require.ElementsMatch(t, []string{"Job/migrate (pre-install,pre-upgrade)", "Job/seed (post-install)", "Job/upgrade (pre-upgrade)"}, hookManifests(t, r))
+
+			plain := convertManifest(t, strings.Replace(manifest, "serviceAccountName: migrate", "serviceAccountName: default", 1))
+			require.Equal(t, []string{"Job/upgrade (pre-upgrade)"}, hookManifests(t, plain))
+			require.False(t, workloadExtension(t, plain, "seed").ComposeOnly)
+			require.Equal(t, plain.UpgradeJobs, r.UpgradeJobs)
+			require.Equal(t, services(plain), services(r))
+		})
+		slices.Reverse(docs)
+	}
+}
