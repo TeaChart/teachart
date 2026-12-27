@@ -45,7 +45,12 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 	for _, name := range entry.ComposeFiles {
 		projectOptions.ConfigPaths = append(projectOptions.ConfigPaths, filepath.Join(tempDir, filepath.FromSlash(name)))
 	}
-	client, err := opts.newClient(withIngressService(opts.services, entry.IngressService), projectOptions)
+	stderr := cmd.ErrOrStderr()
+	hooks, err := planHooks(stderr, opts, entry)
+	if err != nil {
+		return nil, err
+	}
+	client, err := opts.newClient(withIngressService(hooks.selected, entry.IngressService), projectOptions)
 	if err != nil {
 		return nil, errors.Wrap(err, "Create compose client error")
 	}
@@ -62,19 +67,18 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 		return nil, errors.Wrap(err, "Write release history error")
 	}
 
-	services, err := applyRevision(ctx, client, opts, entry)
+	services, err := applyRevision(ctx, stderr, client, opts, entry, hooks)
 	latest := current
 	entry.Status = release.StatusFailed
 	if err == nil {
 		latest = &entry.Release
 		entry.Status = release.StatusDeployed
 	}
-	stderr := cmd.ErrOrStderr()
 	if historyErr := release.WriteHistory(tempDir, entry); historyErr != nil {
 		_, _ = fmt.Fprintf(stderr, "WARNING: revision %d is not marked as %s in the history: %s\n", entry.Release.Revision, entry.Status, historyErr)
 	}
 	if err == nil {
-		if pruneErr := opts.pruneOutput(ctx, client, entry); pruneErr != nil {
+		if pruneErr := opts.pruneOutput(ctx, client, entry, hooks.idleSidecars); pruneErr != nil {
 			_, _ = fmt.Fprintf(stderr, "WARNING: stale files remain in %s: %s\n", tempDir, pruneErr)
 		}
 	}
@@ -87,16 +91,34 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 	return &startedRevision{client: client, services: services, entry: entry}, nil
 }
 
-func applyRevision(ctx context.Context, client composeClient, opts *installOptions, entry *release.HistoryEntry) ([]string, error) {
+// applyRevision returns the services that may have containers now.
+func applyRevision(ctx context.Context, stderr io.Writer, client composeClient, opts *installOptions, entry *release.HistoryEntry, hooks *hookPlan) (services []string, err error) {
 	tempDir := opts.GetTempDir()
 	if err := writeGenerated(tempDir, entry); err != nil {
 		return nil, errors.Wrap(err, "Write compose project error")
 	}
-	services, err := composeUp(ctx, client, opts, entry.Release.Chart, entry.ServiceIdentities)
+	jobsStarted := false
+	defer func() {
+		if err != nil && jobsStarted {
+			err = &startedJobsError{err}
+		}
+	}()
+	jobsStarted, err = runHookJobs(ctx, stderr, client, opts, entry, hookPreUpgrade, hooks.before)
 	if err != nil {
 		return nil, err
 	}
-	return services, errors.Wrap(release.Write(tempDir, &entry.Release), "Write release record error")
+	if !hooks.skipUp {
+		services, err = composeUp(ctx, client, opts, entry.Release.Chart, entry.ServiceIdentities, hooks.disabled)
+		if err != nil {
+			return nil, err
+		}
+	}
+	afterStarted, err := runHookJobs(ctx, stderr, client, opts, entry, hookPostUpgrade, hooks.after)
+	jobsStarted = jobsStarted || afterStarted
+	if err != nil {
+		return nil, err
+	}
+	return append(services, hooks.disabled...), errors.Wrap(release.Write(tempDir, &entry.Release), "Write release record error")
 }
 
 func isHelmRelease(r *release.Release) bool {
@@ -119,8 +141,9 @@ func convertFiles(files []release.File) []convert.File {
 }
 
 // pruneOutput removes files of earlier releases unless a container that may still mount them was not
-// subject to recreation. The next full deployment removes what is left.
-func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient, entry *release.HistoryEntry) error {
+// subject to recreation. The next full deployment removes what is left. Containers of finished Jobs do
+// not read the files again, but those of idleSidecars may still run.
+func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient, entry *release.HistoryEntry, idleSidecars []string) error {
 	if !isHelmRelease(&entry.Release) || opts.noRecreate || opts.noStart || len(opts.services) > 0 {
 		return nil
 	}
@@ -132,8 +155,10 @@ func (opts *installOptions) pruneOutput(ctx context.Context, client composeClien
 	if err != nil {
 		return err
 	}
-	orphan := func(service string) bool { return !slices.Contains(entry.ServiceNames, service) }
-	if len(all) != len(recreated) || slices.ContainsFunc(all, orphan) {
+	keepsFiles := func(service string) bool {
+		return !slices.Contains(entry.ServiceNames, service) || slices.Contains(idleSidecars, service)
+	}
+	if len(all) != len(recreated) || slices.ContainsFunc(all, keepsFiles) {
 		return nil
 	}
 	return convert.PruneFiles(opts.GetTempDir(), convertFiles(entry.Files), release.FileName, release.HistoryDirName)
