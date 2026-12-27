@@ -663,8 +663,8 @@ func (f *fakeCompose) connect(services []string, projectOptions *compose_cmd.Pro
 	return f, nil
 }
 
-func (f *fakeCompose) load(ctx context.Context, profiles []string) (*types.Project, error) {
-	loader, err := cli.NewProjectOptions(f.projectOptions.ConfigPaths,
+func (f *fakeCompose) load(ctx context.Context, configPaths, profiles []string) (*types.Project, error) {
+	loader, err := cli.NewProjectOptions(configPaths,
 		cli.WithWorkingDirectory(f.projectOptions.ProjectDir), cli.WithName(f.projectOptions.ProjectName), cli.WithResolvedPaths(true),
 		cli.WithProfiles(profiles))
 	if err != nil {
@@ -677,7 +677,7 @@ func (f *fakeCompose) RunJob(ctx context.Context, opts compose.JobOptions) (bool
 	name := strings.Join(opts.Main, ",")
 	f.events = append(f.events, "job "+name)
 	f.jobOptions = opts
-	project, err := f.load(ctx, []string{"*"})
+	project, err := f.load(ctx, f.projectOptions.ConfigPaths, []string{"*"})
 	if err != nil {
 		return false, err
 	}
@@ -692,21 +692,31 @@ func (f *fakeCompose) RunJob(ctx context.Context, opts compose.JobOptions) (bool
 	return true, nil
 }
 
+func (f *fakeCompose) loadUp(ctx context.Context, configPaths []string, opts compose.UpOptions) (*types.Project, error) {
+	project, err := f.load(ctx, configPaths, strings.Split(os.Getenv("COMPOSE_PROFILES"), ","))
+	if err != nil {
+		return nil, err
+	}
+	if project, err = project.WithServicesEnabled(f.selected...); err != nil {
+		return nil, err
+	}
+	if project, err = project.WithSelectedServices(f.selected); err != nil {
+		return nil, err
+	}
+	return project, compose.PrepareUp(project, opts)
+}
+
+func (f *fakeCompose) CheckUp(ctx context.Context, configPaths []string, opts compose.UpOptions) error {
+	_, err := f.loadUp(ctx, configPaths, opts)
+	return err
+}
+
 func (f *fakeCompose) Up(ctx context.Context, opts compose.UpOptions) error {
 	f.ups++
 	f.events = append(f.events, "up")
 	f.options = opts
-	project, err := f.load(ctx, strings.Split(os.Getenv("COMPOSE_PROFILES"), ","))
-	if err != nil {
-		return err
-	}
-	if project, err = project.WithServicesEnabled(f.selected...); err != nil {
-		return err
-	}
-	if f.project, err = project.WithSelectedServices(f.selected); err != nil {
-		return err
-	}
-	if err := opts.AdjustProject(f.project); err != nil {
+	var err error
+	if f.project, err = f.loadUp(ctx, f.projectOptions.ConfigPaths, opts); err != nil {
 		return err
 	}
 	if f.up != nil {

@@ -71,7 +71,26 @@ type UpOptions struct {
 	Create        api.CreateOptions
 	Start         api.StartOptions
 	NoStart       bool
+	// Disabled services do not start, and the selected services do not wait for them.
+	Disabled      []string
 	AdjustProject func(*types.Project) error
+}
+
+// CheckUp reports the errors that Up would find while loading the project. It reads configPaths
+// instead of the files of the project and changes nothing.
+func (c *Client) CheckUp(ctx context.Context, configPaths []string, opts UpOptions) error {
+	projectOptions := *c.ProjectOptions
+	projectOptions.ConfigPaths = configPaths
+	check := *c
+	check.ProjectOptions = &projectOptions
+	project, err := check.toProject(ctx, []cli.ProjectOptionsFn{
+		cli.WithResolvedPaths(true),
+		cli.WithDiscardEnvFile,
+	})
+	if err != nil {
+		return err
+	}
+	return PrepareUp(project, opts)
 }
 
 func (c *Client) Up(ctx context.Context, opts UpOptions) error {
@@ -86,11 +105,22 @@ func (c *Client) Up(ctx context.Context, opts UpOptions) error {
 	return c.upProject(ctx, project, opts)
 }
 
-func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpOptions) error {
+func PrepareUp(project *types.Project, opts UpOptions) error {
+	if len(opts.Disabled) > 0 {
+		disableServices(project, opts.Disabled)
+	}
 	if opts.AdjustProject != nil {
-		if err := opts.AdjustProject(project); err != nil {
-			return err
-		}
+		return opts.AdjustProject(project)
+	}
+	return nil
+}
+
+func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpOptions) error {
+	if err := PrepareUp(project, opts); err != nil {
+		return err
+	}
+	if err := c.releaseNetworks(ctx, project, opts.Disabled, opts.Create.Timeout); err != nil {
+		return err
 	}
 	opts.Create.Services = c.services
 	if opts.NoStart {

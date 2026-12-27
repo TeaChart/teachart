@@ -29,6 +29,9 @@ type jobCompose struct {
 	stopped []string
 	state   string
 	onStart func()
+
+	networkHash   string
+	engineStopped []string
 }
 
 func (f *jobCompose) LoadProject(_ context.Context, opts api.ProjectLoadOptions) (*types.Project, error) {
@@ -86,9 +89,17 @@ func newJobClient(t *testing.T, fake *jobCompose, networkName string, exitCode i
 	done := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		live := map[string]any{"Name": networkName, "Id": "net1", "IPAM": map[string]any{"Config": []any{map[string]any{"Subnet": "172.18.0.0/16"}}}}
+		live := map[string]any{
+			"Name": networkName, "Id": "net1", "IPAM": map[string]any{"Config": []any{map[string]any{"Subnet": "172.18.0.0/16"}}},
+			"Labels":     map[string]string{api.ConfigHashLabel: fake.networkHash},
+			"Containers": map[string]any{"web1": map[string]any{}, "job1": map[string]any{}},
+		}
 		var reply any
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			fake.engineStopped = append(fake.engineStopped, strings.Split(r.URL.Path, "/")[3]+" "+r.URL.Query().Get("t"))
+			w.WriteHeader(http.StatusNoContent)
+			return
 		case strings.HasSuffix(r.URL.Path, "/networks"):
 			reply = []any{live}
 		case strings.HasSuffix(r.URL.Path, "/networks/net1"):
@@ -174,9 +185,36 @@ func TestRunJobStops(t *testing.T) {
 func TestDisableServices(t *testing.T) {
 	project, err := (&jobCompose{}).LoadProject(t.Context(), api.ProjectLoadOptions{Profiles: []string{"*"}})
 	require.NoError(t, err)
-	DisableServices(project, []string{"job", "prepare"})
+	disableServices(project, []string{"job", "prepare"})
 	assert.Equal(t, []string{"web"}, project.ServiceNames())
 	assert.Empty(t, project.Services["web"].DependsOn)
 	assert.Contains(t, project.DisabledServices, "prepare")
 	assert.Empty(t, project.DisabledServices["job"].Networks)
+}
+
+func TestReleaseNetworks(t *testing.T) {
+	timeout := 3 * time.Second
+	for name, tc := range map[string]struct {
+		hash       string
+		unselected bool
+		want       []string
+	}{
+		"changed":                             {hash: "old", want: []string{"job1 3"}},
+		"unknown configuration":               {},
+		"kept for a service not in selection": {hash: "old", unselected: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &jobCompose{state: "running", networkHash: tc.hash}
+			c := newJobClient(t, fake, "demo_default", 0)
+			project, err := fake.LoadProject(t.Context(), api.ProjectLoadOptions{Profiles: []string{"*"}})
+			require.NoError(t, err)
+			if tc.unselected {
+				project = project.WithServicesDisabled("web")
+			}
+			disabled := []string{"job", "prepare"}
+			disableServices(project, disabled)
+			require.NoError(t, c.releaseNetworks(t.Context(), project, disabled, &timeout))
+			assert.Equal(t, tc.want, fake.engineStopped)
+		})
+	}
 }

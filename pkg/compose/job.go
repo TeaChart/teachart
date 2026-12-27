@@ -4,6 +4,8 @@ package compose
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -117,27 +119,92 @@ func (c *Client) reuseNetworks(ctx context.Context, project *types.Project) erro
 		if desired.External {
 			continue
 		}
-		found, err := c.dockerCli.Client().NetworkList(ctx, client.NetworkListOptions{
-			Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+project.Name, api.NetworkLabel+"="+key),
-		})
+		live, err := c.liveNetwork(ctx, project.Name, key, desired.Name)
 		if err != nil {
-			return fmt.Errorf("list networks: %w", err)
+			return err
 		}
-		if len(found.Items) == 0 {
+		if live == nil {
 			continue
 		}
-		live := found.Items[0]
-		if i := slices.IndexFunc(found.Items, func(n network.Summary) bool { return n.Name == desired.Name }); i >= 0 {
-			live = found.Items[i]
-		}
-		inspected, err := c.dockerCli.Client().NetworkInspect(ctx, live.ID, client.NetworkInspectOptions{})
-		if err != nil {
-			return fmt.Errorf("inspect network %s: %w", live.Name, err)
-		}
 		project.Networks[key] = types.NetworkConfig{Name: live.Name, External: true}
-		dropUnavailableAddresses(project, key, inspected.Network)
+		dropUnavailableAddresses(project, key, *live)
 	}
 	return nil
+}
+
+// liveNetwork returns nil if the project has no such network yet.
+func (c *Client) liveNetwork(ctx context.Context, projectName, key, name string) (*network.Inspect, error) {
+	found, err := c.dockerCli.Client().NetworkList(ctx, client.NetworkListOptions{
+		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+projectName, api.NetworkLabel+"="+key),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+	if len(found.Items) == 0 {
+		return nil, nil
+	}
+	live := found.Items[0]
+	if i := slices.IndexFunc(found.Items, func(n network.Summary) bool { return n.Name == name }); i >= 0 {
+		live = found.Items[i]
+	}
+	inspected, err := c.dockerCli.Client().NetworkInspect(ctx, live.ID, client.NetworkInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("inspect network %s: %w", live.Name, err)
+	}
+	return &inspected.Network, nil
+}
+
+// releaseNetworks stops containers of disabled services, such as sidecars of finished Jobs, if they are
+// attached to a network that Compose is about to recreate. Docker would refuse to remove it.
+func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, disabled []string, timeout *time.Duration) error {
+	if len(disabled) == 0 {
+		return nil
+	}
+	containers, err := c.Ps(ctx, project.Name, true)
+	if err != nil {
+		return err
+	}
+	var stopOptions client.ContainerStopOptions
+	if timeout != nil {
+		seconds := int(timeout.Seconds())
+		stopOptions.Timeout = &seconds
+	}
+	for key, desired := range project.Networks {
+		if desired.External {
+			continue
+		}
+		live, err := c.liveNetwork(ctx, project.Name, key, desired.Name)
+		if err != nil {
+			return err
+		}
+		if live == nil || !networkChanged(desired, live) {
+			continue
+		}
+		// Compose keeps a network that containers outside the service selection use.
+		if slices.ContainsFunc(containers, func(ctr api.ContainerSummary) bool {
+			_, uses := project.DisabledServices[ctr.Service].Networks[key]
+			return uses
+		}) {
+			continue
+		}
+		for _, ctr := range containers {
+			if _, attached := live.Containers[ctr.ID]; !attached || !slices.Contains(disabled, ctr.Service) {
+				continue
+			}
+			logrus.Warnf("stopping service %s of a hook Job, because network %s has changed and must be recreated", ctr.Service, live.Name)
+			if _, err := c.dockerCli.Client().ContainerStop(ctx, ctr.ID, stopOptions); err != nil {
+				return fmt.Errorf("stop service %s: %w", ctr.Service, err)
+			}
+		}
+	}
+	return nil
+}
+
+// networkChanged repeats the check of Compose, whose hash function is internal.
+func networkChanged(desired types.NetworkConfig, live *network.Inspect) bool {
+	recorded := live.Labels[api.ConfigHashLabel]
+	data, err := json.Marshal(&desired)
+	return err == nil && recorded != "" && recorded != fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func dropUnavailableAddresses(project *types.Project, key string, live network.Inspect) {
@@ -225,9 +292,9 @@ func (c *Client) waitContainer(ctx context.Context, ctr api.ContainerSummary) er
 	}
 }
 
-// DisableServices keeps services out of an Up without making their containers orphans. Selected services
+// disableServices keeps services out of an Up without making their containers orphans. Selected services
 // no longer wait for them.
-func DisableServices(project *types.Project, names []string) {
+func disableServices(project *types.Project, names []string) {
 	*project = *project.WithServicesDisabled(names...)
 	for _, name := range names {
 		if service, ok := project.DisabledServices[name]; ok {

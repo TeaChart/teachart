@@ -297,6 +297,23 @@ func TestUpgradeHooksWithSelection(t *testing.T) {
 	assert.Contains(t, stderr, onlyJobs)
 	assert.Equal(t, 4, p.record().Revision)
 
+	p.client.events = nil
+	const noUp = "Execute docker compose up error: "
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{noUp + "no such service: typo", []string{"typo"}},
+		{noUp + "no such service: typo", []string{"done", "typo"}},
+		{noUp + `invalid --scale: unknown service "worker"`, []string{"web", "--scale", "worker=2"}},
+		{noUp + `invalid --scale: unknown service "typo"`, []string{"--scale", "typo=2"}},
+		{noUp + `invalid --scale: unknown service "worker"`, []string{"done", "--scale", "worker=2"}},
+	} {
+		err := p.requireUnchanged(newUpgradeCmd, append(tc.args, "--rollback-on-failure", "--set", "message=v3")...)
+		assert.ErrorContains(t, err, tc.want)
+	}
+	assert.Empty(t, p.client.events)
+
 	p = installedHooks(t, "web", "early")
 	p.mustRun(newUpgradeCmd)
 	p.client.services = []string{"web", "early", "seed", "zero", "a-last"}
@@ -321,6 +338,25 @@ func TestUpgradeHooksNotStarted(t *testing.T) {
 	assert.True(t, p.client.options.NoStart)
 	assert.ElementsMatch(t, []string{"web", "worker", "plain"}, p.client.project.ServiceNames())
 	assert.Contains(t, stderr, "NOTICE: these upgrade Jobs do not run because of --no-start: default/early, default/done, default/zero, default/a-last\n")
+}
+
+func TestHookJobsOfTwoNamespaces(t *testing.T) {
+	entry := &release.HistoryEntry{ComposeFiles: []string{convert.ComposeFileName}, Files: []release.File{{
+		Path: convert.ComposeFileName,
+		Content: []byte(`services:
+  first: {x-kubernetes: {hook: {job: z/a-job, types: [pre-upgrade]}}}
+  second: {x-kubernetes: {hook: {job: a/b-job, types: [pre-upgrade]}}}
+  third: {x-kubernetes: {hook: {job: b/b-job, types: [pre-upgrade]}}}
+`),
+	}}}
+	entry.Release.Chart.DetectedType = "helm"
+	jobs, err := loadHookJobs(entry)
+	require.NoError(t, err)
+	var names []string
+	for _, job := range jobs {
+		names = append(names, job.Job)
+	}
+	assert.Equal(t, []string{"z/a-job", "a/b-job", "b/b-job"}, names)
 }
 
 func TestInstallRejectsUpgradeJob(t *testing.T) {

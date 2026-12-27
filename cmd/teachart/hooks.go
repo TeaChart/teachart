@@ -11,12 +11,14 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/yp05327/teachart/pkg/compose"
+	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/release"
 	"github.com/yp05327/teachart/pkg/xkube"
 	"gopkg.in/yaml.v3"
@@ -116,7 +118,7 @@ func loadHookJobs(entry *release.HistoryEntry) ([]*hookJob, error) {
 		job.shared = slices.Compact(job.shared)
 	}
 	return slices.SortedFunc(maps.Values(jobs), func(a, b *hookJob) int {
-		return cmp.Or(cmp.Compare(a.Weight, b.Weight), cmp.Compare(a.Job, b.Job), slices.Compare(a.services, b.services))
+		return cmp.Or(cmp.Compare(a.Weight, b.Weight), convert.CompareJobs(a.Job, b.Job), slices.Compare(a.services, b.services))
 	}), nil
 }
 
@@ -212,6 +214,36 @@ func planHooks(w io.Writer, opts *installOptions, entry *release.HistoryEntry) (
 		_, _ = fmt.Fprintln(w, "NOTICE: only services of hook Jobs are selected, so no other services are started")
 	}
 	return plan, nil
+}
+
+// checkUp finds mistakes in the service selection and --scale that Compose would report only after the
+// pre-upgrade Jobs have run.
+func checkUp(ctx context.Context, client composeClient, opts *installOptions, entry *release.HistoryEntry, hooks *hookPlan) error {
+	if len(hooks.before)+len(hooks.after) == 0 {
+		return nil
+	}
+	var services []string
+	up := newUpOptions(opts, entry, hooks.disabled, &services)
+	if hooks.skipUp {
+		return wrapUpError(compose.PrepareUp(&types.Project{}, up))
+	}
+	dir, err := os.MkdirTemp("", "teachart-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	var paths []string
+	for _, file := range entry.Files {
+		if !slices.Contains(entry.ComposeFiles, file.Path) {
+			continue
+		}
+		path := filepath.Join(dir, fmt.Sprintf("%d.yaml", len(paths)))
+		if err := os.WriteFile(path, file.Content, 0o600); err != nil {
+			return err
+		}
+		paths = append(paths, path)
+	}
+	return wrapUpError(client.CheckUp(ctx, paths, up))
 }
 
 // checkInstallSelection rejects Jobs that an install never runs.

@@ -54,6 +54,9 @@ func startRevision(ctx context.Context, cmd *cobra.Command, opts *installOptions
 	if err != nil {
 		return nil, errors.Wrap(err, "Create compose client error")
 	}
+	if err := checkUp(ctx, client, opts, entry, hooks); err != nil {
+		return nil, err
+	}
 
 	// Once another record replaces it, only the stored status tells that this entry succeeded.
 	if e := history.Current(current); e != nil && e.Status != release.StatusDeployed {
@@ -108,7 +111,7 @@ func applyRevision(ctx context.Context, stderr io.Writer, client composeClient, 
 		return nil, err
 	}
 	if !hooks.skipUp {
-		services, err = composeUp(ctx, client, opts, entry.Release.Chart, entry.ServiceIdentities, hooks.disabled)
+		services, err = composeUp(ctx, client, opts, entry, hooks.disabled)
 		if err != nil {
 			return nil, err
 		}
@@ -140,9 +143,8 @@ func convertFiles(files []release.File) []convert.File {
 	return converted
 }
 
-// pruneOutput removes files of earlier releases unless a container that may still mount them was not
-// subject to recreation. The next full deployment removes what is left. Containers of finished Jobs do
-// not read the files again, but those of idleSidecars may still run.
+// pruneOutput keeps the files of earlier releases if a container that was not subject to recreation, or
+// one of idleSidecars, may still mount them.
 func (opts *installOptions) pruneOutput(ctx context.Context, client composeClient, entry *release.HistoryEntry, idleSidecars []string) error {
 	if !isHelmRelease(&entry.Release) || opts.noRecreate || opts.noStart || len(opts.services) > 0 {
 		return nil

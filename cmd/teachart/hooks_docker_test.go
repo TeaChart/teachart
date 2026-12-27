@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,9 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      {{- if eq .name .root.Values.sidecarOf }}
+      initContainers: [{name: proxy, image: busybox:1.37, restartPolicy: Always, command: [sh, -c, "trap 'exit 0' TERM; sleep 600 & wait"]}]
+      {{- end }}
       {{- include "pod" . }}
 {{- end }}
 {{- include "app" (dict "root" . "name" .Values.app) }}
@@ -87,7 +91,7 @@ func newDockerProject(t *testing.T, name string) *dockerProject {
 	})
 	return &dockerProject{p, writePackageChart(t, map[string]string{
 		"Chart.yaml":         "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\nmigrate: echo migrate $VERSION\n",
+		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\nsidecarOf: ''\nmigrate: echo migrate $VERSION\n",
 		"templates/all.yaml": dockerHooksChart,
 	})}
 }
@@ -122,13 +126,35 @@ func (p *dockerProject) subnet() string {
 	return dockerOutput(p.t, "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}}{{end}}", p.global.ProjectName+"_default")
 }
 
+const waitForRelease = "migrate=while [ ! -e /go ]; do sleep 0.1; done; echo migrate $VERSION"
+
+// startUpgrade returns once the container of the pre-upgrade Job runs. The channel gets the result.
+func (p *dockerProject) startUpgrade(args ...string) <-chan error {
+	p.t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		_, err := p.run(newUpgradeCmd, args...)
+		result <- err
+	}()
+	require.Eventually(p.t, func() bool {
+		select {
+		case err := <-result:
+			p.t.Errorf("the upgrade ended before the Job was released: %v", err)
+			result <- err
+			return true
+		default:
+		}
+		id := p.container("migrate")
+		return id != "" && dockerOutput(p.t, "inspect", "-f", "{{.State.Running}}", id) == "true"
+	}, time.Minute, 200*time.Millisecond)
+	return result
+}
+
 // TestUpgradeHooksOnDocker checks that Compose leaves the old containers alone while upgrade Jobs run.
 func TestUpgradeHooksOnDocker(t *testing.T) {
 	if out, err := exec.Command("docker", "info", "--format", "{{.OSType}}").Output(); err != nil || strings.TrimSpace(string(out)) != "linux" {
 		t.Skip("needs a Docker engine with Linux containers")
 	}
-	const waitForRelease = "migrate=while [ ! -e /go ]; do sleep 0.1; done; echo migrate $VERSION"
-
 	for _, tc := range []struct {
 		name    string
 		upgrade []string
@@ -148,26 +174,11 @@ func TestUpgradeHooksOnDocker(t *testing.T) {
 			web, extra, seed, subnet := p.state("web"), p.state("extra"), p.state("web-seed"), p.subnet()
 			require.Contains(t, web, " running ")
 
-			result := make(chan error, 1)
 			script := waitForRelease
 			if tc.renamed {
 				script += "; exit 7"
 			}
-			go func() {
-				_, err := p.run(newUpgradeCmd, append(tc.upgrade, "--set", "version=v2", "--set-string", script)...)
-				result <- err
-			}()
-			require.Eventually(t, func() bool {
-				select {
-				case err := <-result:
-					t.Errorf("the upgrade ended before the Job was released: %v", err)
-					result <- err
-					return true
-				default:
-				}
-				id := p.container("migrate")
-				return id != "" && dockerOutput(t, "inspect", "-f", "{{.State.Running}}", id) == "true"
-			}, time.Minute, 200*time.Millisecond)
+			result := p.startUpgrade(append(tc.upgrade, "--set", "version=v2", "--set-string", script)...)
 			assert.Equal(t, web, p.state("web"))
 			assert.Equal(t, extra, p.state("extra"))
 			assert.Equal(t, subnet, p.subnet())
@@ -200,6 +211,60 @@ func TestUpgradeHooksOnDocker(t *testing.T) {
 			assert.Equal(t, strings.Fields(migrate)[:3], strings.Fields(p.state("migrate"))[:3])
 		})
 	}
+
+	for _, tc := range []struct{ name, job string }{
+		{"sidecar of an install Job", "web-seed"},
+		{"sidecar of a pre-upgrade Job", "migrate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newDockerProject(t, "sidecar")
+			sidecar := tc.job + "-init-proxy"
+			_, err := p.run(newInstallCmd, "--dir", p.chart, "--set", "sidecarOf="+tc.job)
+			require.NoError(t, err)
+			var before string
+			if tc.job == "web-seed" {
+				before = p.state(sidecar)
+			}
+			_, err = p.run(newUpgradeCmd, "--set", "version=v2")
+			require.NoError(t, err)
+			assert.Contains(t, p.state(sidecar), " running ")
+			if before != "" {
+				assert.Equal(t, before, p.state(sidecar))
+			}
+
+			_, err = p.run(newUpgradeCmd, "--set", "version=v3,podIP=true")
+			require.NoError(t, err)
+			assert.Contains(t, p.state("web"), " running ")
+			assert.Equal(t, "10.213.0.0/16", p.subnet())
+			assert.Contains(t, p.state(sidecar), " exited ")
+		})
+	}
+
+	t.Run("interrupt", func(t *testing.T) {
+		p := newDockerProject(t, "interrupt")
+		_, err := p.run(newInstallCmd, "--dir", p.chart)
+		require.NoError(t, err)
+		web := p.state("web")
+
+		// main exits at once on an interrupt that it still receives.
+		handledByMain := make(chan os.Signal, 1)
+		signal.Notify(handledByMain, os.Interrupt)
+		defer signal.Stop(handledByMain)
+		result := p.startUpgrade("--set", "version=v2", "--set-string", waitForRelease, "--timeout", "1")
+		self, err := os.FindProcess(os.Getpid())
+		require.NoError(t, err)
+		require.NoError(t, self.Signal(os.Interrupt))
+		err = <-result
+		require.ErrorContains(t, err, "pre-upgrade Job default/migrate failed: interrupted")
+		requireNoticeLast(t, err)
+		assert.Empty(t, handledByMain)
+		assert.Contains(t, p.state("migrate"), " exited ")
+		assert.Equal(t, web, p.state("web"))
+		assert.Empty(t, p.container("report"))
+		record, err := release.Read(p.path())
+		require.NoError(t, err)
+		assert.Equal(t, 1, record.Revision)
+	})
 
 	t.Run("failure and timeout", func(t *testing.T) {
 		p := newDockerProject(t, "fail")
