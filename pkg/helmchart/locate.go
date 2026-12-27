@@ -61,7 +61,7 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	chartURL, err := repo.FindChartInAuthAndTLSAndPassRepoURL(repoURL, username, password, name, version,
 		"", "", "", false, false, getter.All(settings))
 	if err != nil {
-		return "", describeRepoError(name, version, repoURL, "find the chart in", err)
+		return "", describeRepoError(name, version, repoURL, "", "find the chart in", err)
 	}
 
 	if !sameHost(repoURL, chartURL) {
@@ -69,12 +69,12 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	}
 	located, err := download(chartURL, version, username, password, nil)
 	if err != nil {
-		return "", describeRepoError(name, version, repoURL, "download the chart listed in", err)
+		return "", describeRepoError(name, version, repoURL, chartURL, "download the chart listed in", err)
 	}
 	return located, nil
 }
 
-func describeRepoError(name, version, repoURL, action string, err error) error {
+func describeRepoError(name, version, repoURL, chartURL, action string, err error) error {
 	shown := "the given chart"
 	if public, ok := publicName(name); ok {
 		shown = fmt.Sprintf("chart %q", public)
@@ -84,8 +84,9 @@ func describeRepoError(name, version, repoURL, action string, err error) error {
 	if isOrdinaryName(name) {
 		text = strings.ReplaceAll(text, strconv.Quote(name), "")
 	}
-	// Helm's text quotes URLs in forms that cannot be redacted reliably.
-	if strings.ContainsAny(text, "@?#") {
+	// Helm's text quotes URLs in forms that cannot be redacted reliably, or only a part of them, such
+	// as a token that was taken for the scheme.
+	if strings.ContainsAny(text+repoURL+chartURL, "@?#") {
 		repository := "the given Helm repository"
 		if address, ok := publicAddress(repoURL); ok {
 			repository = "Helm repository " + address

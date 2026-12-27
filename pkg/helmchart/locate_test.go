@@ -90,7 +90,7 @@ func TestLocateFromRepoHidesCredentials(t *testing.T) {
 		t.Helper()
 		requireNoCredentials(t, err)
 		for _, piece := range []string{"SECRET", "zz", "token="} {
-			require.NotContains(t, err.Error(), piece)
+			require.NotContains(t, strings.ToLower(err.Error()), strings.ToLower(piece))
 		}
 	}
 
@@ -124,6 +124,16 @@ func TestLocateFromRepoHidesCredentials(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run(use+"/token as the scheme", func(t *testing.T) {
+			for _, address := range []string{"SECRET1:SECRET2@example.org/charts", "SECRET1:@example.org/charts", "glpat-SECRET1:SECRET2@example.org/charts"} {
+				requireHidden(t, locate(address, "demo"))
+				chartURL = address + "/demo-0.1.0.tgz"
+				err := locate(served.URL, "demo")
+				requireHidden(t, err)
+				require.ErrorContains(t, err, "cannot download the chart listed in Helm repository "+served.URL)
+			}
+		})
 
 		t.Run(use+"/works", func(t *testing.T) {
 			chartURL = "demo-0.1.0.tgz"
