@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/yp05327/teachart/internal/query"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/registry"
@@ -84,7 +85,7 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 			var err error
 			sub, err = d.resolve(ch, dep, baseDir, depth)
 			if err != nil {
-				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
+				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", shownDependency(dep.Name), ch.Name(), err)
 			}
 			// Separate aliased checkouts can have the same chart version but different Git tags.
 			if d.teachart && dep.Alias != "" {
@@ -99,6 +100,13 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 		}
 	}
 	return nil
+}
+
+func shownDependency(name string) string {
+	if public, ok := publicName(name); ok {
+		return public
+	}
+	return "[hidden]"
 }
 
 func vendoredDir(ch *chart.Chart, dirs map[*byte]string) string {
@@ -238,6 +246,9 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 		return "", fmt.Errorf("not found in charts/ and no repository is declared")
 	}
 	scheme, _, hasScheme := strings.Cut(repository, "://")
+	if hasScheme && strings.EqualFold(scheme, registry.OCIScheme) && strings.Contains(repository, "@") {
+		return "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
+	}
 	if hasScheme {
 		switch scheme {
 		case "file":
@@ -256,10 +267,15 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 			}
 		}
 	}
-	if teachart {
-		return "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", scheme)
+	shown := scheme
+	// A leading @ marks a Helm repository alias such as @stable.
+	if !query.HasScheme(repository) && strings.LastIndex(repository, "@") > 0 {
+		shown = "[hidden]"
 	}
-	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
+	if teachart {
+		return "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", shown)
+	}
+	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", shown)
 }
 
 func fetchRemoteDependency(locate func() (string, error)) (*chart.Chart, error) {

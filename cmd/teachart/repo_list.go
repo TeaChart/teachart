@@ -57,6 +57,10 @@ func runRepoList(ctx context.Context, cmd *cobra.Command, opts *repoListOptions)
 		if err != nil {
 			continue
 		}
+		if charts, err := client.SubCharts(); err == nil && len(charts) > 0 {
+			// The checkout belongs to the chart used last, so it says nothing about the others.
+			version = "-"
+		}
 		if empty {
 			table.AddRow("NAME", "URL", "VERSION")
 			empty = false

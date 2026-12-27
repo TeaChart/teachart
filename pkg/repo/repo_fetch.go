@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-git/go-git/v5"
@@ -251,7 +252,7 @@ func (c *Client) advertisedRefs(ctx context.Context, auth transport.AuthMethod) 
 	return remote.ListContext(ctx, &git.ListOptions{Auth: auth})
 }
 
-func (c *Client) remoteDefaultVersion(ctx context.Context, auth transport.AuthMethod) (plumbing.ReferenceName, error) {
+func (c *Client) remoteDefaultVersion(ctx context.Context, auth transport.AuthMethod, dir string) (plumbing.ReferenceName, error) {
 	refs, err := c.advertisedRefs(ctx, auth)
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return "", ErrNoVersion
@@ -273,7 +274,7 @@ func (c *Client) remoteDefaultVersion(ctx context.Context, auth transport.AuthMe
 			return "", err
 		}
 		// Cached tags can outlive their remote refs.
-		name, err := c.latestFrom(storer.NewReferenceSliceIter(tags), plumbing.ZeroHash)
+		name, err := c.latestFrom(storer.NewReferenceSliceIter(tags), plumbing.ZeroHash, dir)
 		if !errors.Is(err, git.ErrTagNotFound) {
 			return plumbing.NewTagReferenceName(name), err
 		}
@@ -285,18 +286,28 @@ func (c *Client) remoteDefaultVersion(ctx context.Context, auth transport.AuthMe
 	return c.remoteRef(branch), c.fetchDefaultBranch(ctx, auth, branch)
 }
 
-func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, debug bool, ref plumbing.ReferenceName) error {
+// fetchTag fetches the first of refs that the remote has. Unless opts.QueryRemote is set, a local
+// tag is used as it is, but does not win over an earlier one that only the remote has.
+func (c *Client) fetchTag(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions, refs []plumbing.ReferenceName) (plumbing.ReferenceName, error) {
 	// go-git expands even fully qualified fetch sources when the exact ref is missing.
-	refs, err := c.advertisedRefs(ctx, auth)
+	advertised, err := c.advertisedRefs(ctx, auth)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for _, advertised := range refs {
-		if advertised.Name() == ref {
-			return c.fetch(ctx, auth, debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
+	for _, ref := range refs {
+		found, collision, err := c.localTag(ref)
+		if err != nil || (found && !opts.QueryRemote) {
+			return ref, err
 		}
+		if !slices.ContainsFunc(advertised, func(remote *plumbing.Reference) bool { return remote.Name() == ref }) {
+			continue
+		}
+		if collision != "" {
+			return "", fmt.Errorf("tag %q collides with existing local tag %q", ref.Short(), collision)
+		}
+		return ref, c.fetch(ctx, auth, opts.Debug, config.RefSpec("+"+ref.String()+":"+ref.String()))
 	}
-	return git.ErrTagNotFound
+	return "", git.ErrTagNotFound
 }
 
 // Keep lookup refs and negotiation state ephemeral, but write complete packs to the real object store.
