@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,6 @@ import (
 	"github.com/docker/cli/cli/flags"
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
-	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +35,8 @@ type jobCompose struct {
 	networkHash   string
 	oneOff        bool
 	containers    []map[string]any
+	onList        func()
+	listQuery     url.Values
 	listed        int
 	engineStopped []string
 }
@@ -113,7 +115,16 @@ func newJobClient(t *testing.T, fake *jobCompose, networkName string, exitCode i
 			return
 		case strings.HasSuffix(r.URL.Path, "/containers/json"):
 			fake.listed++
+			fake.listQuery = r.URL.Query()
+			if fake.onList != nil {
+				fake.onList()
+			}
 			reply = fake.list()
+		case strings.HasSuffix(r.URL.Path, "/containers/job1/json"):
+			reply = map[string]any{"Id": "job1", "State": map[string]any{"Status": "exited", "ExitCode": 3}}
+		case strings.HasSuffix(r.URL.Path, "/containers/broken1/json"):
+			http.Error(w, `{"message": "broken"}`, http.StatusInternalServerError)
+			return
 		case strings.HasSuffix(r.URL.Path, "/networks"):
 			reply = []any{live}
 		case strings.HasSuffix(r.URL.Path, "/networks/net1"):
@@ -322,17 +333,9 @@ func TestNetworkHoldersOfRuns(t *testing.T) {
 }
 
 func TestContainerVanishes(t *testing.T) {
-	ctr := func(id, service, oneOff string) map[string]any {
-		return map[string]any{"Id": id, "State": "exited", "Labels": map[string]string{api.ServiceLabel: service, api.OneoffLabel: oneOff}}
-	}
 	// The engine lists the task, but answers every other request about it with "not found".
-	fake := &jobCompose{containers: []map[string]any{ctr("task1", "task", "True"), ctr("job1", "job", "False")}}
-	c := newJobClient(t, fake, "demo_default", 0)
-	var err error
-	c.composeService, err = compose.NewComposeService(c.dockerCli)
-	require.NoError(t, err)
-	_, err = c.Ps(t.Context(), "demo", true)
-	require.Error(t, err)
+	fake := &jobCompose{containers: []map[string]any{listedContainer("task1", "task", "True"), listedContainer("job1", "job", "False")}}
+	c := realCompose(t, newJobClient(t, fake, "demo_default", 0))
 
 	project := &types.Project{
 		Name:     "demo",
@@ -341,14 +344,14 @@ func TestContainerVanishes(t *testing.T) {
 	}
 	require.NoError(t, c.waitForExit(t.Context(), project, []string{"job"}))
 	fake.networkHash, fake.listed = "", 0
-	_, err = c.networkHolders(t.Context(), project, UpOptions{})
+	_, err := c.networkHolders(t.Context(), project, UpOptions{})
 	require.NoError(t, err)
 	assert.Zero(t, fake.listed, "the network did not change")
 	fake.networkHash = "old"
 	_, err = c.networkHolders(t.Context(), project, UpOptions{})
 	require.ErrorContains(t, err, "still use it: task1. ")
 
-	fake.containers = append(fake.containers, ctr("job2", "job", "False"))
+	fake.containers = append(fake.containers, listedContainer("job2", "job", "False"))
 	require.Error(t, c.waitForExit(t.Context(), project, []string{"job"}), "a container of the Job is gone")
 	fake.containers = fake.containers[:1]
 	require.EqualError(t, c.waitForExit(t.Context(), project, []string{"job"}), `service "job" has 0 of 1 containers`)

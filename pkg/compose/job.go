@@ -253,10 +253,10 @@ func (c *Client) networkHolders(ctx context.Context, project *types.Project, opt
 func (c *Client) projectContainers(ctx context.Context, projectName string) ([]container.Summary, error) {
 	list, err := c.dockerCli.Client().ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+projectName, api.ConfigHashLabel),
+		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+strings.ToLower(projectName), api.ConfigHashLabel),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
+		return nil, fmt.Errorf("list containers for project %q: %w", projectName, err)
 	}
 	return list.Items, nil
 }

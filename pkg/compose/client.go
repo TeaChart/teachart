@@ -138,16 +138,16 @@ func (c *Client) upProject(ctx context.Context, project *types.Project, opts UpO
 }
 
 func (c *Client) ContainerServices(ctx context.Context, includeOneOff bool) ([]string, error) {
-	containers, err := c.Ps(ctx, c.ProjectName, true)
+	containers, err := c.projectContainers(ctx, c.ProjectName)
 	if err != nil {
-		return nil, fmt.Errorf("list containers for project %q: %w", c.ProjectName, err)
+		return nil, err
 	}
 	services := make([]string, 0, len(containers))
 	for _, container := range containers {
 		if !includeOneOff && container.Labels[api.OneoffLabel] != "False" {
 			continue
 		}
-		services = append(services, container.Service)
+		services = append(services, serviceOf(container))
 	}
 	return services, nil
 }

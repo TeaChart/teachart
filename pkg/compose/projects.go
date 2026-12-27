@@ -8,8 +8,10 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -33,8 +35,15 @@ func AddTeachartLabels(project *types.Project, chartName, chartVersion string) {
 	}
 }
 
+// Ps lists again if a container is removed before Compose inspects it, like the finished task of a CronJob.
 func (c *Client) Ps(ctx context.Context, projectName string, all bool) ([]api.ContainerSummary, error) {
-	return c.composeService.Ps(ctx, projectName, api.PsOptions{All: all})
+	for attempt := 1; ; attempt++ {
+		containers, err := c.composeService.Ps(ctx, projectName, api.PsOptions{All: all})
+		if attempt == 5 || !errdefs.IsNotFound(err) {
+			return containers, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 type ProjectSummary struct {
