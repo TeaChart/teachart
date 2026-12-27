@@ -19,6 +19,8 @@ type CheckOutOptions struct {
 	Version string
 	Commit  string
 	Debug   bool
+	// Dir selects the tags of the chart in this directory, which must exist in the selected version.
+	Dir string
 	// QueryRemote resolves the version on the remote even when it is available locally.
 	QueryRemote bool
 }
@@ -33,11 +35,13 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 	}
 	var branch plumbing.ReferenceName
 	var hash plumbing.Hash
+	var selected string
 	if opts.Commit != "" {
 		hash, err = c.resolveCommit(opts.Commit)
 		if err != nil {
 			return err
 		}
+		selected = "commit " + hash.String()
 	} else {
 		name, err := c.resolveVersion(ctx, auth, opts)
 		if err != nil {
@@ -50,6 +54,7 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 		hash = ref.Hash()
 		if short, ok := strings.CutPrefix(name.String(), c.remoteRef("").String()); ok {
 			branch = plumbing.NewBranchReferenceName(short)
+			selected = "branch " + short
 		} else {
 			commit, err := c.tagCommit(hash)
 			if err != nil {
@@ -59,12 +64,19 @@ func (c *Client) Checkout(ctx context.Context, auth transport.AuthMethod, opts C
 				return fmt.Errorf("tag %q does not point to a commit", name.Short())
 			}
 			hash = commit.Hash
+			selected = "version " + strings.TrimPrefix(name.String(), "refs/tags/")
 		}
 	}
 	if err := c.ensureCommit(ctx, auth, opts.Debug, hash); err != nil {
 		return fmt.Errorf("cannot find commit %s: %w", hash, err)
 	}
-	return c.applyCheckout(worktree, branch, hash)
+	if err := c.applyCheckout(worktree, branch, hash); err != nil || opts.Dir == "" {
+		return err
+	}
+	if err := checkChartDir(c.path, opts.Dir); err != nil {
+		return fmt.Errorf("%s: %w", selected, err)
+	}
+	return nil
 }
 
 func (c *Client) HeadCommit() (string, error) {
@@ -112,28 +124,52 @@ func (c *Client) applyCheckout(worktree *git.Worktree, target plumbing.Reference
 func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, opts CheckOutOptions) (plumbing.ReferenceName, error) {
 	if opts.Version == "" || opts.Version == "latest" {
 		if opts.QueryRemote {
-			return c.remoteDefaultVersion(ctx, auth)
+			return c.remoteDefaultVersion(ctx, auth, opts.Dir)
 		}
-		ref, err := c.defaultVersion()
+		ref, err := c.defaultVersion(opts.Dir)
 		if errors.Is(err, plumbing.ErrReferenceNotFound) {
 			if err := c.Sync(ctx, auth); err != nil {
 				return "", err
 			}
-			return c.defaultVersion()
+			ref, err = c.defaultVersion(opts.Dir)
+			if opts.Dir != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
+				err = ErrNoVersion
+			}
 		}
 		return ref, err
 	}
-	ref := plumbing.NewTagReferenceName(opts.Version)
-	if err := ref.Validate(); err != nil {
-		return "", fmt.Errorf("invalid tag %q: %w", opts.Version, err)
+	var refs []plumbing.ReferenceName
+	for _, name := range requestedTags(opts.Dir, opts.Version) {
+		ref := plumbing.NewTagReferenceName(name)
+		if err := ref.Validate(); err != nil {
+			return "", fmt.Errorf("invalid tag %q: %w", name, err)
+		}
+		refs = append(refs, ref)
 	}
+	found, collision, err := c.localTag(refs[0])
+	if err != nil || (found && !opts.QueryRemote) {
+		return refs[0], err
+	}
+	if collision != "" {
+		return "", fmt.Errorf("tag %q collides with existing local tag %q", refs[0].Short(), collision)
+	}
+	ref, err := c.fetchTag(ctx, auth, opts, refs)
+	if err != nil && opts.Dir != "" {
+		return "", fmt.Errorf("find version %q of %s: %w", opts.Version, opts.Dir, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("fetch tag %q: %w", opts.Version, err)
+	}
+	return ref, nil
+}
+
+// localTag also returns a different tag whose name differs from ref only in case.
+func (c *Client) localTag(ref plumbing.ReferenceName) (found bool, collision string, err error) {
 	// Loose ref paths can match a different tag on case-insensitive filesystems.
 	tags, err := c.gitRepo.Tags()
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
-	found := false
-	var collision string
 	err = tags.ForEach(func(tag *plumbing.Reference) error {
 		if tag.Name() == ref {
 			found = true
@@ -144,20 +180,11 @@ func (c *Client) resolveVersion(ctx context.Context, auth transport.AuthMethod, 
 		}
 		return nil
 	})
-	if err != nil || (found && !opts.QueryRemote) {
-		return ref, err
-	}
-	if collision != "" {
-		return "", fmt.Errorf("tag %q collides with existing local tag %q", opts.Version, collision)
-	}
-	if err := c.fetchTag(ctx, auth, opts.Debug, ref); err != nil {
-		return "", fmt.Errorf("fetch tag %q: %w", opts.Version, err)
-	}
-	return ref, nil
+	return found, collision, err
 }
 
-func (c *Client) defaultVersion() (plumbing.ReferenceName, error) {
-	tag, err := c.GetLatestTag()
+func (c *Client) defaultVersion(dir string) (plumbing.ReferenceName, error) {
+	tag, err := c.latestTag(plumbing.ZeroHash, dir)
 	if !errors.Is(err, git.ErrTagNotFound) {
 		return plumbing.NewTagReferenceName(tag), err
 	}

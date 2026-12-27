@@ -243,6 +243,9 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 		case "file":
 			return scheme, nil
 		case "http", "https", "oci":
+			if scheme == "oci" && strings.Contains(repository, "@") {
+				return "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
+			}
 			if teachart {
 				u, err := url.Parse(repository)
 				if err != nil || u.User != nil {

@@ -16,7 +16,7 @@ func (c *Client) GetLatestTag() (string, error) {
 	if err := c.LoadGitRepo(); err != nil {
 		return "", err
 	}
-	return c.latestTag(plumbing.ZeroHash)
+	return c.latestTag(plumbing.ZeroHash, "")
 }
 
 func (c *Client) tagCommit(hash plumbing.Hash) (*object.Commit, error) {
@@ -36,15 +36,15 @@ func (c *Client) tagCommit(hash plumbing.Hash) (*object.Commit, error) {
 	}
 }
 
-func (c *Client) latestTag(at plumbing.Hash) (string, error) {
+func (c *Client) latestTag(at plumbing.Hash, dir string) (string, error) {
 	tags, err := c.gitRepo.Tags()
 	if err != nil {
 		return "", err
 	}
-	return c.latestFrom(tags, at)
+	return c.latestFrom(tags, at, dir)
 }
 
-func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash) (string, error) {
+func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash, dir string) (string, error) {
 	var candidates []TagCandidate
 	err := tags.ForEach(func(ref *plumbing.Reference) error {
 		commit, err := c.tagCommit(ref.Hash())
@@ -60,6 +60,11 @@ func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash) (string
 	})
 	if err != nil {
 		return "", err
+	}
+	own, shared := splitChartTags(dir, candidates)
+	candidates = own
+	if len(own) == 0 {
+		candidates = shared
 	}
 	if len(candidates) == 0 {
 		return "", git.ErrTagNotFound
@@ -78,7 +83,7 @@ func (c *Client) CurrentVersion() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name, err := c.latestTag(head.Hash())
+	name, err := c.latestTag(head.Hash(), "")
 	if !errors.Is(err, git.ErrTagNotFound) {
 		return name, err
 	}

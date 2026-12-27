@@ -66,7 +66,15 @@ func runRepoAdd(ctx context.Context, cmd *cobra.Command, opts *repoAddOptions) e
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "repo `%s` added, checked out %s\n", opts.Name, version); err != nil {
+	charts, err := manager.SubChartRefs(opts.Name)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("repo `%s` added, checked out %s\n", opts.Name, version)
+	if len(charts) > 0 {
+		text = fmt.Sprintf("repo `%s` added, available charts:\n%s\n", opts.Name, chartRefList(charts))
+	}
+	if _, err := fmt.Fprint(cmd.OutOrStdout(), text); err != nil {
 		return err
 	}
 	if path, ok := manager.LegacyPath(opts.Name); ok {

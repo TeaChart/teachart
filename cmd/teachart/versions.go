@@ -40,6 +40,8 @@ type chartVersions struct {
 	latest string
 	// tags is set only for Git sources.
 	tags *repo.RemoteTags
+	// dir is the directory of the chart in its Git repository, empty for the root.
+	dir string
 }
 
 func newShowVersionsCmd(ctx context.Context, global *options.GlobalOptions, show *cobra.Command, chart *options.ChartOptions) *cobra.Command {
@@ -67,6 +69,11 @@ chart only has its own version.`,
 			if chart.Dir != "" {
 				kind = helmchart.SourceLocal
 			}
+			if kind == helmchart.SourceGit {
+				if err := checkVersionsRef(global, source.Ref); err != nil {
+					return err
+				}
+			}
 			versions, err := queryVersions(ctx, global, chart, source, kind)
 			if err != nil {
 				return err
@@ -82,6 +89,18 @@ chart only has its own version.`,
 		cmd.Flags().AddFlag(&hidden)
 	}
 	return cmd
+}
+
+func checkVersionsRef(global *options.GlobalOptions, ref string) error {
+	parsed, err := parseChartName(ref)
+	if err != nil || parsed.Dir != "" {
+		return err
+	}
+	manager, err := newRepoManager(global)
+	if err != nil {
+		return err
+	}
+	return checkRootChart(manager, parsed.Repo)
 }
 
 func queryVersions(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, source helmchart.Source, kind helmchart.SourceKind) (*chartVersions, error) {
@@ -118,7 +137,12 @@ func queryHelmVersions(ctx context.Context, source helmchart.Source, kind helmch
 	return versions, nil
 }
 
-func queryGitVersions(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name string) (*chartVersions, error) {
+func queryGitVersions(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, chartName string) (*chartVersions, error) {
+	ref, err := parseChartName(chartName)
+	if err != nil {
+		return nil, err
+	}
+	name := ref.Repo
 	url, err := gitRemoteURL(global, name)
 	if err != nil {
 		return nil, err
@@ -130,13 +154,13 @@ func queryGitVersions(ctx context.Context, global *options.GlobalOptions, chart 
 	var found *repo.VersionList
 	tags, err := repo.ListRemoteTags(ctx, url, auth)
 	if err == nil {
-		found, err = tags.Versions(ctx, tags.Candidates())
+		found, err = tags.ChartVersions(ctx, ref.Dir)
 	}
 	if err != nil {
 		endpoint, endpointErr := transport.NewEndpoint(url)
 		return nil, withAuthHint(fmt.Errorf("%s: %w", shownRepo(name), err), endpointErr == nil && endpoint.Protocol == "ssh")
 	}
-	versions := &chartVersions{kind: helmchart.SourceGit, tags: tags}
+	versions := &chartVersions{kind: helmchart.SourceGit, tags: tags, dir: ref.Dir}
 	for _, tag := range found.Versions {
 		versions.list = append(versions.list, chartVersion{tag.Version, repo.ClassifyVersion(tag.Version) == repo.KindPrerelease})
 	}

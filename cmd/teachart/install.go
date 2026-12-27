@@ -387,7 +387,7 @@ func releaseChart(chart *resolvedChart, opts *installOptions) (release.Chart, er
 	case helmchart.SourceLocal:
 		c.Ref, err = filepath.Abs(c.Ref)
 	case helmchart.SourceGit:
-		c.ResolvedCommit, err = repo.NewClient(chart.path, repo.NewClientOptions{}).HeadCommit()
+		c.ResolvedCommit, err = repo.NewClient(chart.repoPath, repo.NewClientOptions{}).HeadCommit()
 	}
 	return c, err
 }

@@ -54,9 +54,17 @@ func runRepoUpdate(ctx context.Context, cmd *cobra.Command, opts *repoOptions, c
 	var failed []string
 	for _, name := range names {
 		tag, err := manager.Update(ctx, name, auth)
+		var charts []string
+		if err == nil {
+			charts, err = manager.SubChartRefs(name)
+		}
 		if err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "repo `%s` update failed: %v\n", name, err)
 			failed = append(failed, name)
+			continue
+		}
+		if len(charts) > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "repo `%s` updated, available charts:\n%s\n", name, chartRefList(charts))
 			continue
 		}
 		if tag == "" {
