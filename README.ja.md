@@ -109,6 +109,7 @@ teachart repo update
 3. 有効なバージョンのタグがない場合は、コミット日時が最も新しいタグ。
 
 `v` は省略でき、`v2` や `1.4` もバージョンとして扱います。`v` がない場合は少なくとも「メジャー.マイナー」が必要なため、`20240105` は対象外です。`release-1.2.3` のように他の接頭辞が付いたタグも対象外です。
+サブディレクトリのチャートには[専用のタグ規則](#1-つの-git-リポジトリに複数のチャートを置く)があります。
 安定版がある場合にプレリリースをインストールするには、`--version v2.1.0-rc.1` のようにタグを指定します。
 
 タグがなければ、リモートが宣言するデフォルトブランチを使います。リモートが有効なデフォルトブランチを宣言していない場合は、`main` があればそれを使います。
@@ -122,6 +123,32 @@ TeaChart `v0.1.0` はコミット日時が最も新しいタグを選んでい�
 teachart diff
 teachart upgrade --version v1.2.3
 ```
+
+#### 1 つの Git リポジトリに複数のチャートを置く
+
+チャートはリポジトリのルートにもサブディレクトリにも置けます。サブディレクトリのチャートは、リポジトリ名、`//`、パスの順につなげて指定します。この書き方は `install`、`template`、`convert`、`show` で使え、TeaChart チャートと標準の Helm チャートの両方に対応しています。
+
+``` bash
+teachart repo add demo https://example.org/team/charts.git
+teachart show chart demo//charts/web
+teachart install demo//charts/web --version 1.2.0
+```
+
+リポジトリのルートに `Chart.yaml` がない場合、`repo add` と `repo update` はデフォルトブランチにあるチャートを、`demo//charts/web` のようにそのまま指定できる形で一覧表示します。1 つのタグですべてのチャートを表すことはできないため、このとき `repo update` は `latest tag` を表示しません。`teachart install demo` のようにリポジトリ名だけを指定するとエラーになり、同じ一覧が表示されます。
+
+チャートごとに `<ディレクトリ名>-<バージョン>` という形式のバージョンタグを付けられます。ディレクトリ名はパスの末尾の部分です。例えば `charts/web` なら `web-1.2.0` または `web-v1.2.0` です。バージョンは `x.y.z` の形で省略せずに書きます。バージョンを指定しない場合は、次の順序で選びます。
+
+1. チャート専用のタグがあれば、その中から最も高い安定版、安定版がなければ最も高いプレリリース。
+2. 専用のタグがなければ、`v1.2.0` のようなリポジトリ共通のバージョンタグから同じ順序で選択。
+3. どちらもなければ、デフォルトブランチの最新コミット。
+
+他のチャートのタグは無視します。`--version 1.2.0` を指定すると、まず `web-1.2.0`、次に `1.2.0` を探します。完全なタグ名や、`--commit` によるコミットの指定もできます。選ばれたバージョンにそのディレクトリがなければエラーになります。
+
+- タグがどのチャートのものかは、`Chart.yaml` の名前ではなくディレクトリ名で決まります。
+- チャートのディレクトリは、パスの末尾が重複しないように名付けてください。`stable/web` と `beta/web` は同じ `web-` タグを共有することになり、バージョンを区別できません。
+- ローカルに存在するパスが優先されます。現在のディレクトリに `demo/charts/web` があれば、`demo//charts/web` はそのローカルディレクトリを指します。`upgrade` と `diff` は記録された取得元を使うため、インストール済みのプロジェクトには影響しません。
+
+サブディレクトリのチャートは[依存関係](#teachart-の依存関係)としても使えます。
 
 #### リポジトリの保存場所
 
@@ -275,6 +302,13 @@ Update available: 6.5.0 -> 6.7.1, run `teachart upgrade --version 6.7.1`
 
 Git の `latest` は、リモートのタグから[タグの選択規則](#git-リポジトリの追加と更新)に従って選ばれます。一方、バージョンを指定しない `install` はローカルリポジトリにあるタグだけを使うため、新しいバージョンを選ばせるには先に `teachart repo update` を実行してください。`upgrade --version latest` も同様です。確認結果に表示される `upgrade` コマンドでは、この手順は不要です。
 
+[サブディレクトリのチャート](#1-つの-git-リポジトリに複数のチャートを置く)では、どちらのコマンドもそのチャートのバージョンだけを対象にします。専用のタグがあればそれを使い、なければリポジトリ共通のバージョンタグを使います。同じリポジトリにある他のチャートの新しいバージョンは、更新とはみなしません。バージョンはディレクトリ名を除いて表示され、そのまま `--version` に指定できます。
+
+``` bash
+teachart show versions demo//charts/web
+teachart status --check-updates
+```
+
 認証情報は記録されないため、非公開の取得元では再度指定します。HTTPS の Git、Helm リポジトリ、OCI では `--username` と `--password`、SSH では `--private-key` を使います。OCI では、Helm や Docker のログインで保存した認証情報も使います。`status` では、これらのオプションと `--devel` は `--check-updates` と一緒に指定する必要があります。
 
 ``` bash
@@ -402,6 +436,7 @@ teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 | `teachart convert INPUT` | 標準の Helm チャートを Compose に、または Compose プロジェクトや TeaChart チャートを Helm に変換します。 |
 | `teachart lint [PATHS]` | チャートを検査します。 |
 | `teachart package CHART_DIR` | チャートのディレクトリを `<name>-<version>.tgz` にパッケージ化します。 |
+| `teachart push ARCHIVE oci://HOST/PATH` | パッケージ化した TeaChart チャートを OCI レジストリにプッシュします（`--force` で既存のバージョンを上書き）。 |
 | `teachart repo` | チャートリポジトリの追加、削除、一覧表示、更新を行います。 |
 | `teachart repo add NAME URL` | チャートリポジトリを追加します。 |
 | `teachart repo list` | すべてのチャートリポジトリを一覧表示します。 |
@@ -465,17 +500,21 @@ teachart convert --repo https://stefanprodan.github.io/podinfo podinfo --version
 teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
 # git repository added by `teachart repo add` (existing behaviour)
 teachart install REPO_NAME
+# chart in a subdirectory of that repository
+teachart install REPO_NAME//charts/web
 ```
 
 - コマンドでチャートを指定する場合（`install`、`template`、`convert`、`lint`、`show`）、
   引数がローカルに存在するパスなら、常にそのパスを使います。
   同名の Git リポジトリを使うには、`./` を付けずにリポジトリ名だけを指定し、
   現在のディレクトリに同名のディレクトリがないことを確認してください。
+  同様に、ローカルに `demo/charts/web` があれば、`demo//charts/web` はそのディレクトリを指します。
 - `upgrade`、`diff`、`status --check-updates` は、インストール時に記録された取得元を使います。
   チャートが作成したデータディレクトリなど、同名のファイルやディレクトリがあっても影響を受けません。
 - `--repo` と `oci://` アドレスは併用できません。
 - `--username` と `--password` は、Helm リポジトリと OCI レジストリのどちらにも使えます。
   OCI では、`helm registry login` や `docker login` で保存した認証情報も使います。
+  認証情報を含む `oci://` アドレスは拒否されます。
 - 依存するサブチャートは `charts/` ディレクトリから読み込みます。
   `Chart.yaml` に宣言されている未取得の依存関係は、
   `helm dependency build` と同様に自動で取得します。`condition` と `tags` の動作は Helm と同じです。
@@ -1100,13 +1139,25 @@ dependencies:
 ```
 
 `file://` のパスは依存関係を宣言したチャートのディレクトリを基準にします。Helm リポジトリ（`http://`、`https://`）と `oci://` ではセマンティックバージョンの制約を使えます。
-`git+https://`、`git+ssh://`、`git+file://` の場合はチャートをリポジトリのルートに置きます。`version` には正確なタグ名を指定し、存在しないタグはエラーになります。省略するか `latest` を指定すると、[リポジトリと同じ規則](#git-リポジトリの追加と更新)でタグを選びます。優先順は、最も高い安定版、最も高いプレリリース、コミット日時が最も新しいタグです。タグがなければデフォルトブランチの最新コミットを使います。安定版がある場合にプレリリースを使うには、`version` にそのタグを指定します。対象になるのは、リモートに現在あるタグだけです。Git の依存関係では `Chart.lock` を無視します。
+`git+https://`、`git+ssh://`、`git+file://` でリポジトリのアドレスだけを書くと、ルートにあるチャートを使います。`version` には正確なタグ名を指定し、存在しないタグはエラーになります。省略するか `latest` を指定すると、[リポジトリと同じ規則](#git-リポジトリの追加と更新)でタグを選びます。優先順は、最も高い安定版、最も高いプレリリース、コミット日時が最も新しいタグです。タグがなければデフォルトブランチの最新コミットを使います。安定版がある場合にプレリリースを使うには、`version` にそのタグを指定します。対象になるのは、リモートに現在あるタグだけです。Git の依存関係では `Chart.lock` を無視します。
 
 この例では `cache.enabled` を `false` にすると、キャッシュサービスを除いて親チャートをレンダリングできます。
 
 ``` bash
 teachart template --dir ./demo --set cache.enabled=false
 ```
+
+サブディレクトリのチャートを使うには、Git アドレスの後ろに `//` とパスを付けます。この場合の `version` は[複数のチャートを置く場合のタグ規則](#1-つの-git-リポジトリに複数のチャートを置く)に従うため、次の例の `1.2.0` では、まず `worker-1.2.0` を探します。
+
+```yaml
+dependencies:
+  - name: worker
+    repository: git+https://example.org/team/charts.git//charts/worker
+    version: 1.2.0
+```
+
+`name` は依存先の `Chart.yaml` にある名前と一致させてください。同じリポジトリのチャート同士は `file://` で依存できます。`charts/worker` に `file://../db` と書くと、同じコミットの `charts/db` を読み込みます。
+Git アドレスのパスに最初に現れる `//` は、常にこの区切りとして扱われます。以前から使っているアドレスのリポジトリパスに余分なスラッシュがあれば、取り除いてください。
 
 依存先の TeaChart チャートを Helm リポジトリで公開する場合は、`Chart.yaml` をそのまま保持する `teachart package` でパッケージ化します。`helm package` は使わないでください。`apiVersion: v1` を追加するため、TeaChart はそのパッケージを標準の Helm チャートとみなし、読み込みを拒否します。
 `file://` の依存関係は、パッケージ化する前に `charts/` に置いてください。置かないとパッケージ化に失敗します。
@@ -1115,6 +1166,8 @@ teachart template --dir ./demo --set cache.enabled=false
 teachart package ./cache
 helm repo index .
 ```
+
+OCI レジストリで公開する場合は、[OCI レジストリへのプッシュ](#oci-レジストリへのプッシュ)を参照してください。
 
 #### 設定値とテンプレート
 
@@ -1199,6 +1252,43 @@ teachart lint ./demo
 ``` bash
 teachart install --dir ./demo
 ```
+
+#### OCI レジストリへのプッシュ
+
+チャートをパッケージ化し、レジストリにログインしてからアーカイブをプッシュします。TeaChart はアーカイブから名前とバージョンを読み取り、アドレスに付け加えます。この例では `ghcr.io/me/charts/demo:0.1.0` が作成されます。成功すると、`push` は完全なアドレスとダイジェストを表示します。
+
+``` bash
+teachart package ./demo
+docker login ghcr.io
+teachart push demo-0.1.0.tgz oci://ghcr.io/me/charts
+```
+
+バージョンは `0.1.0` のように `x.y.z` の形で省略せずに指定する必要があります。`package` は `1.0` も受け付けますが、`push` は受け付けません。`push` の対象は TeaChart チャートだけです。標準の Helm チャートには `helm push` を使ってください。
+
+プッシュしたチャートは、`oci://` アドレスからインストールできます。
+
+``` bash
+teachart install oci://ghcr.io/me/charts/demo --version 0.1.0
+```
+
+`Chart.yaml` で依存関係として宣言することもできます。この場合、アドレスにチャート名は含めません。
+
+```yaml
+dependencies:
+  - name: demo
+    repository: oci://ghcr.io/me/charts
+    version: 0.1.0
+```
+
+認証には `docker login` を推奨します。`push` では `--username`（`-u`）と `--password` も使えますが、指定したパスワードがシェルの履歴に残ります。認証情報を含む `oci://` アドレスは、プッシュ、インストール、依存関係のいずれでも拒否されます。
+
+同じバージョンがすでにレジストリにある場合、`push` はプッシュを拒否します。上書きするには `--force`（`-f`）を指定します。
+
+``` bash
+teachart push demo-0.1.0.tgz oci://ghcr.io/me/charts --force
+```
+
+読み取り権限がないなどの理由でバージョンの有無を確認できない場合も、`push` は中止します。`--force` を付けると確認を省略します。この確認はバージョンをロックするものではありません。2 人が同じバージョンを同時にプッシュすると、一方が他方を上書きすることがあります。
 
 ### TeaChart 開発者向けガイド
 

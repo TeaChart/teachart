@@ -109,6 +109,7 @@ Without `--version` or `--commit`, or with `--version latest`, TeaChart selects 
 3. If no tag is a valid version, the tag with the latest commit time.
 
 The `v` prefix is optional, and `v2` and `1.4` count as versions. Without `v`, a tag needs at least `major.minor`, so `20240105` does not count. Tags with other prefixes, such as `release-1.2.3`, do not count either.
+Charts in subdirectories have [their own tag rules](#several-charts-in-one-git-repository).
 To install a pre-release when a stable version exists, name its tag, for example `--version v2.1.0-rc.1`.
 
 If there are no tags, TeaChart uses the default branch declared by the remote. If the remote declares no usable default branch, TeaChart uses `main` when it exists.
@@ -122,6 +123,32 @@ TeaChart `v0.1.0` selected the tag with the latest commit time, so the default v
 teachart diff
 teachart upgrade --version v1.2.3
 ```
+
+#### Several charts in one Git repository
+
+A chart can be at the repository root or in a subdirectory. For a subdirectory, write the repository name, `//` and the path. This works for TeaChart charts and standard Helm charts with `install`, `template`, `convert` and `show`.
+
+``` bash
+teachart repo add demo https://example.org/team/charts.git
+teachart show chart demo//charts/web
+teachart install demo//charts/web --version 1.2.0
+```
+
+If the repository root has no `Chart.yaml`, `repo add` and `repo update` list the charts found on the default branch in the form you can use, such as `demo//charts/web`. `repo update` then shows no `latest tag`, because one tag cannot stand for all charts. Using only the repository name, as in `teachart install demo`, fails and lists the same forms.
+
+Each chart can have its own version tags, named `<directory name>-<version>`. The directory name is the last segment of the path: for `charts/web`, use `web-1.2.0` or `web-v1.2.0`. The version must be a full `x.y.z`. Without a version, TeaChart selects in this order:
+
+1. The chart's own tags, if it has any: the highest stable version, then the highest pre-release.
+2. Otherwise, version tags shared by the whole repository, such as `v1.2.0`, in the same order.
+3. Otherwise, the latest commit of the default branch.
+
+Tags of other charts are ignored. `--version 1.2.0` looks for `web-1.2.0` first, then `1.2.0`. You can also give the full tag, or select a commit with `--commit`. If the selected version does not contain the directory, the command fails.
+
+- The directory name decides which tags belong to a chart, not the name in `Chart.yaml`.
+- Give each chart directory a different last segment. `stable/web` and `beta/web` would share the `web-` tags, so their versions could not be told apart.
+- An existing local path takes precedence. If the current directory contains `demo/charts/web`, `demo//charts/web` means that local directory. Installed projects are not affected: `upgrade` and `diff` use the recorded source.
+
+Charts in subdirectories can also be used as [dependencies](#teachart-dependencies).
 
 #### Where repositories are stored
 
@@ -275,6 +302,13 @@ The suggested command records that version, so a later plain `teachart upgrade` 
 
 For Git, `latest` follows the [tag selection rules](#add-and-update-git-repositories), applied to the remote tags. `install` without a version uses the tags already in the local repository, so run `teachart repo update` first to have it select a new version. The same applies to `upgrade --version latest`. The suggested `upgrade` command does not need this.
 
+For a [chart in a subdirectory](#several-charts-in-one-git-repository), both commands consider only that chart's versions: its own tags, or the shared version tags if it has none. New versions of other charts in the repository are not reported as updates. Versions are shown without the directory name, and you can pass them to `--version` as shown.
+
+``` bash
+teachart show versions demo//charts/web
+teachart status --check-updates
+```
+
 Credentials are not recorded, so give them again for private sources: `--username` and `--password` for HTTPS Git, Helm repositories and OCI, or `--private-key` for SSH. OCI also uses saved Helm and Docker logins. On `status`, these flags and `--devel` require `--check-updates`.
 
 ``` bash
@@ -402,6 +436,7 @@ Run `teachart <command> -h` for all flags.
 | `teachart convert INPUT` | Convert a standard Helm chart to Compose, or a Compose project or TeaChart chart to Helm |
 | `teachart lint [PATHS]` | Lint charts. |
 | `teachart package CHART_DIR` | Package a chart directory as `<name>-<version>.tgz` |
+| `teachart push ARCHIVE oci://HOST/PATH` | Push a packaged TeaChart chart to an OCI registry (`--force` overwrites an existing version) |
 | `teachart repo` | Add, remove, list or update chart repositories |
 | `teachart repo add NAME URL` | Add a chart repo. |
 | `teachart repo list` | List all chart repos. |
@@ -465,17 +500,21 @@ teachart convert --repo https://stefanprodan.github.io/podinfo podinfo --version
 teachart convert oci://ghcr.io/stefanprodan/charts/podinfo --version 6.5.0
 # git repository added by `teachart repo add` (existing behaviour)
 teachart install REPO_NAME
+# chart in a subdirectory of that repository
+teachart install REPO_NAME//charts/web
 ```
 
 - When you name the chart in the command (`install`, `template`, `convert`, `lint`, `show`),
   an existing local path is always used as a path.
   To use a git repository with the same name, write the bare name without `./`
   and make sure there is no directory with that name in the current directory.
+  Likewise, `demo//charts/web` means the local directory `demo/charts/web` if it exists.
 - `upgrade`, `diff` and `status --check-updates` use the source recorded at install time. A file or directory
   with the same name, such as a data directory created by the chart, does not affect them.
 - `--repo` and an `oci://` address are mutually exclusive.
 - `--username` and `--password` are used for both Helm repositories and OCI registries.
   For OCI, credentials saved by `helm registry login` or `docker login` are used too.
+  An `oci://` address that contains credentials is rejected.
 - Subchart dependencies are used from the `charts/` directory.
   Dependencies declared in `Chart.yaml` but not downloaded yet are fetched automatically,
   like `helm dependency build`. `condition` and `tags` work as in Helm.
@@ -1107,13 +1146,25 @@ dependencies:
 ```
 
 `file://` paths are relative to the declaring chart. Helm repositories (`http://`, `https://`) and `oci://` use semver constraints.
-For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag, and a tag that does not exist is an error. Omit it or use `latest` to select a tag by the [same rules as for repositories](#add-and-update-git-repositories): the highest stable version, then the highest pre-release, then the tag with the latest commit time. If there are no tags, the newest commit of the default branch is used. To use a pre-release when a stable version exists, name its tag in `version`. Only tags currently on the remote are considered. Git dependencies ignore `Chart.lock`.
+For `git+https://`, `git+ssh://` and `git+file://`, the address of the repository alone means the chart at its root. `version` selects an exact tag, and a tag that does not exist is an error. Omit it or use `latest` to select a tag by the [same rules as for repositories](#add-and-update-git-repositories): the highest stable version, then the highest pre-release, then the tag with the latest commit time. If there are no tags, the newest commit of the default branch is used. To use a pre-release when a stable version exists, name its tag in `version`. Only tags currently on the remote are considered. Git dependencies ignore `Chart.lock`.
 
 In this example, set `cache.enabled` to `false` to render the parent chart without the cache service.
 
 ``` bash
 teachart template --dir ./demo --set cache.enabled=false
 ```
+
+For a chart in a subdirectory, add `//` and its path to the Git address. `version` then follows the [tag rules for several charts](#several-charts-in-one-git-repository), so `1.2.0` looks for `worker-1.2.0` first here:
+
+```yaml
+dependencies:
+  - name: worker
+    repository: git+https://example.org/team/charts.git//charts/worker
+    version: 1.2.0
+```
+
+`name` must match the name in the dependency's `Chart.yaml`. A chart can use `file://` to depend on another chart in the same repository: `file://../db` in `charts/worker` reads `charts/db` from the same commit.
+The first `//` in the path of a Git address is always this separator. If an older address has extra slashes in the repository path, remove them.
 
 To publish a TeaChart dependency in a Helm repository, package it with `teachart package`, which keeps `Chart.yaml` as it is. Do not use `helm package`: it adds `apiVersion: v1`, so TeaChart rejects the package as a standard Helm chart.
 Place `file://` dependencies in `charts/` before packaging, otherwise packaging fails.
@@ -1122,6 +1173,8 @@ Place `file://` dependencies in `charts/` before packaging, otherwise packaging 
 teachart package ./cache
 helm repo index .
 ```
+
+To publish it in an OCI registry instead, see [Push a chart to an OCI registry](#push-a-chart-to-an-oci-registry).
 
 #### Values and templates
 
@@ -1206,6 +1259,43 @@ Open <http://127.0.0.1:8080/> to see `Hello from demo`, then run `teachart unins
 ``` bash
 teachart install --dir ./demo
 ```
+
+#### Push a chart to an OCI registry
+
+Package the chart, log in to the registry and push the archive. TeaChart reads the name and version from the archive and adds them to the address. This example creates `ghcr.io/me/charts/demo:0.1.0`. On success, `push` prints the full address and the digest.
+
+``` bash
+teachart package ./demo
+docker login ghcr.io
+teachart push demo-0.1.0.tgz oci://ghcr.io/me/charts
+```
+
+The version must be a full `x.y.z`, such as `0.1.0`. `package` also accepts `1.0`, but `push` does not. `push` only takes TeaChart charts. For a standard Helm chart, use `helm push`.
+
+Others can then install the chart from its `oci://` address:
+
+``` bash
+teachart install oci://ghcr.io/me/charts/demo --version 0.1.0
+```
+
+They can also declare it as a dependency in `Chart.yaml`. Here the address does not include the chart name:
+
+```yaml
+dependencies:
+  - name: demo
+    repository: oci://ghcr.io/me/charts
+    version: 0.1.0
+```
+
+We recommend `docker login` for authentication. `push` also accepts `--username` (`-u`) and `--password`, but a password given this way stays in your shell history. `push`, `install` and dependencies reject `oci://` addresses that contain credentials.
+
+If the version already exists in the registry, `push` refuses to replace it. Use `--force` (`-f`) to overwrite it:
+
+``` bash
+teachart push demo-0.1.0.tgz oci://ghcr.io/me/charts --force
+```
+
+`push` also stops if it cannot check whether the version exists, for example because you have no read permission. `--force` skips the check. The check does not lock the version: if two people push the same version at the same time, one can overwrite the other.
 
 ### For TeaChart developer
 
