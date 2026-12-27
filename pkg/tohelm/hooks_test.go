@@ -735,6 +735,10 @@ func TestInstallHookFallback(t *testing.T) {
 	labeled := func(doc string) string {
 		return strings.Replace(doc, "template: {spec", "template: {metadata: {labels: {app: migrate}}, spec", 1)
 	}
+	hookClaim := func(namespace, hooks string) string {
+		return hooked("helm.sh/hook: "+hooks, namespacedClaim(namespace, "data"))
+	}
+	const hookClaimErr = "volume data and a hook in the manifests both map to PVC data"
 	const settingsVolume, loginVolume = "configMap: {name: settings}", "secret: {secretName: login}"
 	for name, tc := range map[string]struct {
 		docs     []string
@@ -742,26 +746,38 @@ func TestInstallHookFallback(t *testing.T) {
 		restored bool
 		// reversed is set if the Job converts first, so that the claim of the application gets another name.
 		reversed bool
+		// wantErr is the error that the chart causes without restored Jobs too.
+		wantErr string
 	}{
-		"absent PVC of pre-install Job":   {docs: []string{namespacedDeployment("other", "api", data), hookIn("pre-install", data)}, reversed: true},
-		"absent PVC of post-install Job":  {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data)}, reversed: true},
-		"PVC only in the other namespace": {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data), namespacedClaim("other", "data")}},
-		"PVC of a StatefulSet":            {docs: []string{namespacedStatefulSet("other"), hookIn("post-install", "persistentVolumeClaim: {claimName: data-db-1}")}},
-		"ConfigMap of a CronJob":          {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}},
-		"Secret of a CronJob":             {docs: []string{cronJob(loginVolume), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
-		"ConfigMap of a hook":             {docs: []string{hookIn("post-install", settingsVolume), config("a"), in("other", hooked("helm.sh/hook: pre-upgrade", config("b")))}},
-		"Secret of an Ingress":            {docs: []string{namespacedIngress("other", "v1", "web", "login"), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
-		"Secret of a proxied Ingress":     {options: convert.Options{Ingress: true}, docs: []string{namespacedIngress("other", "v1", "web", "login"), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
-		"Job of the same name":            {docs: []string{in("other", hookJob("migrate", "pre-upgrade", noVolume)), hookIn("post-install", noVolume)}},
-		"Service of the same name":        {docs: []string{labeled(hookIn("pre-install", noVolume)), service("migrate"), in("other", service("missing"))}},
-		"PVC of the same namespace":       {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data")}, restored: true},
-		"PVC with another generated name": {docs: []string{namespacedDeployment("other", "api", "persistentVolumeClaim: {claimName: data.v1}"), hookIn("post-install", "persistentVolumeClaim: {claimName: data.v1}"), namespacedClaim("", "data.v1")}, restored: true},
-		"equal ConfigMaps":                {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("a"))}, restored: true},
-		"ConfigMap of an application":     {docs: []string{namespacedDeployment("other", "api", settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}, restored: true},
-		"Service without the same name":   {docs: []string{labeled(hookIn("pre-install", noVolume)), service("migrate"), in("other", strings.Replace(service("missing"), "name: job", "name: other", 1))}, restored: true},
+		"absent PVC of pre-install Job":        {docs: []string{namespacedDeployment("other", "api", data), hookIn("pre-install", data)}, reversed: true},
+		"absent PVC of post-install Job":       {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data)}, reversed: true},
+		"PVC only in the other namespace":      {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data), namespacedClaim("other", "data")}},
+		"PVC of a StatefulSet":                 {docs: []string{namespacedStatefulSet("other"), hookIn("post-install", "persistentVolumeClaim: {claimName: data-db-1}")}},
+		"ConfigMap of a CronJob":               {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}},
+		"Secret of a CronJob":                  {docs: []string{cronJob(loginVolume), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
+		"ConfigMap of a hook":                  {docs: []string{hookIn("post-install", settingsVolume), config("a"), in("other", hooked("helm.sh/hook: pre-upgrade", config("b")))}},
+		"Secret of an Ingress":                 {docs: []string{namespacedIngress("other", "v1", "web", "login"), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
+		"Secret of a proxied Ingress":          {options: convert.Options{Ingress: true}, docs: []string{namespacedIngress("other", "v1", "web", "login"), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
+		"Job of the same name":                 {docs: []string{in("other", hookJob("migrate", "pre-upgrade", noVolume)), hookIn("post-install", noVolume)}},
+		"Service of the same name":             {docs: []string{labeled(hookIn("pre-install", noVolume)), service("migrate"), in("other", service("missing"))}},
+		"hook PVC, pre-install Job":            {docs: []string{hookIn("pre-install", data), hookClaim("other", "post-install")}, wantErr: hookClaimErr},
+		"hook PVC, post-install Job":           {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-install")}, wantErr: hookClaimErr},
+		"PVC of a delete hook":                 {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-delete")}, wantErr: hookClaimErr},
+		"hook PVC and ordinary PVC of the Job": {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data"), hookClaim("other", "post-install")}, wantErr: hookClaimErr},
+		"hook PVCs in both namespaces":         {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), hookClaim("other", "post-install")}},
+		"hook PVC of the Job":                  {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), namespacedClaim("other", "data")}, restored: true},
+		"PVC of the same namespace":            {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data")}, restored: true},
+		"PVC with another generated name":      {docs: []string{namespacedDeployment("other", "api", "persistentVolumeClaim: {claimName: data.v1}"), hookIn("post-install", "persistentVolumeClaim: {claimName: data.v1}"), namespacedClaim("", "data.v1")}, restored: true},
+		"equal ConfigMaps":                     {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("a"))}, restored: true},
+		"ConfigMap of an application":          {docs: []string{namespacedDeployment("other", "api", settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}, restored: true},
+		"Service without the same name":        {docs: []string{labeled(hookIn("pre-install", noVolume)), service("migrate"), in("other", strings.Replace(service("missing"), "name: job", "name: other", 1))}, restored: true},
 	} {
 		t.Run("another namespace/"+name, func(t *testing.T) {
 			convertBack(t, tc.options, append(tc.docs, namespacedDeployment("", "web", noVolume)), func(t *testing.T, r *Result, err error) {
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					return
+				}
 				require.NoError(t, err)
 				dir := t.TempDir()
 				require.NoError(t, r.Write(dir))

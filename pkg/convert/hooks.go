@@ -279,8 +279,19 @@ func (c *converter) restoreInstallJobs() {
 	}
 }
 
-// claimsConflict reports whether the conversion back to Helm would reject two claims of the same name.
+// claimsConflict reports whether the conversion back to Helm would reject two claims of the same name, or
+// give a restored Job the claim of another namespace.
 func (c *converter) claimsConflict(mounted map[string]bool) bool {
+	for _, w := range c.restoredJobs() {
+		for _, volume := range w.pod.Volumes {
+			claim := volume.PersistentVolumeClaim
+			if claim != nil && slices.ContainsFunc(c.manifests, func(obj object) bool {
+				return obj.kind == "PersistentVolumeClaim" && obj.meta.Name == claim.ClaimName && c.objectNamespace(obj) != w.namespace
+			}) {
+				return true
+			}
+		}
+	}
 	claimNames, templates := map[string]string{}, map[string]bool{}
 	for name, volume := range c.volumes {
 		ext, _ := volume.Extensions[kubeKey].(map[string]any)
