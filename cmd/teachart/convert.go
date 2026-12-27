@@ -102,6 +102,7 @@ func runConvert(cmd *cobra.Command, chart *resolvedChart, opts *convertOptions) 
 		return errors.Wrap(err, "Remove stale files error")
 	}
 	noticeZeroReplicas(cmd.ErrOrStderr(), result)
+	noticeUpgradeJobs(cmd.ErrOrStderr(), result.UpgradeJobs)
 
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), outputDir)
 	return err
@@ -130,6 +131,41 @@ func noticeZeroReplicas(w io.Writer, result *convert.Result) {
 		_, _ = fmt.Fprintf(w, "NOTICE: %s has 0 replicas. To start it, run `%s` in the output directory. Compose skips the services you leave out\n",
 			strings.Replace(kindAndName, "/", " ", 1), command.String())
 	}
+}
+
+func noticeUpgradeJobs(w io.Writer, jobs []convert.UpgradeJob) {
+	var before, after, automatic []string
+	for _, job := range jobs {
+		_, name, _ := strings.Cut(job.Job, "/")
+		if job.Install {
+			automatic = append(automatic, name)
+			continue
+		}
+		if slices.Contains(job.Types, convert.HookPreUpgrade) {
+			before = append(before, upgradeJobCommand(job))
+		}
+		if slices.Contains(job.Types, convert.HookPostUpgrade) {
+			after = append(after, upgradeJobCommand(job))
+		}
+	}
+	if len(before)+len(after) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "NOTICE: `docker compose up` does not run the Jobs that are only for upgrades. To upgrade a running project, run these commands in the output directory in this order, and stop if one fails:")
+	for _, command := range slices.Concat(before, []string{"docker compose up -d"}, after) {
+		_, _ = fmt.Fprintln(w, "  "+command)
+	}
+	if len(automatic) > 0 {
+		_, _ = fmt.Fprintf(w, "These Jobs are for installs and upgrades. `docker compose up -d` runs them, so they need no command of their own: %s\n", strings.Join(automatic, ", "))
+	}
+}
+
+func upgradeJobCommand(job convert.UpgradeJob) string {
+	if len(job.Services) == 1 {
+		return "docker compose run --rm " + job.Services[0]
+	}
+	// "run" starts only one service, but the containers of a pod run together.
+	return "docker compose up --abort-on-container-failure " + strings.Join(job.Services, " ")
 }
 
 // checkOutputDir returns the directory to write to, with symbolic links and junctions resolved.

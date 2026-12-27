@@ -68,6 +68,60 @@ func TestConvertWritesComposeProject(t *testing.T) {
 	assert.Equal(t, outputDir, lastLine(stdout))
 }
 
+func TestConvertListsUpgradeJobs(t *testing.T) {
+	const header = "NOTICE: `docker compose up` does not run the Jobs that are only for upgrades."
+	job := func(name, hooks string, weight int, containers ...string) string {
+		manifest := fmt.Sprintf(`apiVersion: batch/v1
+kind: Job
+metadata: {name: %s, annotations: {helm.sh/hook: %q, helm.sh/hook-weight: "%d"}}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+`, name, hooks, weight)
+		for _, container := range containers {
+			manifest += fmt.Sprintf("      - {name: %s, image: busybox}\n", container)
+		}
+		return manifest
+	}
+	convertJobs := func(t *testing.T, jobs ...string) (stderr string) {
+		t.Helper()
+		chart := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0o755))
+		for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": strings.Join(jobs, "---\n")} {
+			require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+		}
+		_, stderr, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", filepath.Join(t.TempDir(), "out"))
+		require.NoError(t, err)
+		return stderr
+	}
+
+	stderr := convertJobs(t,
+		job("late", "pre-upgrade", 5, "main"),
+		job("b", "pre-upgrade", 0, "main"),
+		job("a", "pre-upgrade,post-upgrade", 0, "main"),
+		job("early", "pre-upgrade", -5, "schema", "data"),
+		job("notify", "post-upgrade", -1, "main"),
+		job("setup", "pre-install,pre-upgrade", -9, "main"),
+		job("seed", "post-install", 0, "main"),
+	)
+	require.Contains(t, stderr, header)
+	require.Contains(t, stderr, `
+  docker compose up --abort-on-container-failure early-schema early-data
+  docker compose run --rm a
+  docker compose run --rm b
+  docker compose run --rm late
+  docker compose up -d
+  docker compose run --rm notify
+  docker compose run --rm a
+These Jobs are for installs and upgrades. `+"`docker compose up -d`"+` runs them, so they need no command of their own: setup
+`)
+
+	stderr = convertJobs(t, job("setup", "pre-install,pre-upgrade", 0, "main"), job("seed", "post-install", 0, "main"))
+	require.NotContains(t, stderr, "upgrades")
+}
+
 func TestConvertRefusesNonEmptyOutputUnlessForced(t *testing.T) {
 	outputDir, _, _, err := convertHelmTestChart(t)
 	require.NoError(t, err)
