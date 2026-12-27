@@ -72,13 +72,19 @@ func buildCLI(t *testing.T, dir string) string {
 
 func install(t *testing.T, release string, input ...string) string {
 	t.Helper()
+	ns, _ := installChart(t, release, input...)
+	return ns
+}
+
+func installChart(t *testing.T, release string, input ...string) (ns, chart string) {
+	t.Helper()
 	dir := t.TempDir()
 	cli := buildCLI(t, dir)
-	chart := filepath.Join(dir, "chart")
+	chart = filepath.Join(dir, "chart")
 	run(t, exec.Command(cli, append([]string{"convert", "-p", release, "-o", chart}, input...)...))
 	run(t, exec.Command("helm", "lint", chart))
 
-	ns := "teachart-" + release + "-" + strings.ToLower(rand.Text()[:10])
+	ns = "teachart-" + release + "-" + strings.ToLower(rand.Text()[:10])
 	run(t, kubectl(ns, "create", "namespace", ns))
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -88,7 +94,7 @@ func install(t *testing.T, release string, input ...string) string {
 	})
 	run(t, exec.Command("helm", "install", release, chart, "--kube-context", kubeContext,
 		"--namespace", ns, "--wait", "--wait-for-jobs", "--timeout", "12m"))
-	return ns
+	return ns, chart
 }
 
 func eventuallyForward(t *testing.T, ns, service, port string, check func(context.Context, string) error) {
