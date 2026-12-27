@@ -284,11 +284,16 @@ func (c *converter) upgradeJobList() []UpgradeJob {
 		}
 	}
 	slices.SortStableFunc(jobs, func(a, b UpgradeJob) int {
-		_, nameA, _ := strings.Cut(a.Job, "/")
-		_, nameB, _ := strings.Cut(b.Job, "/")
-		return cmp.Or(cmp.Compare(a.Weight, b.Weight), cmp.Compare(nameA, nameB), cmp.Compare(a.Job, b.Job))
+		return cmp.Or(cmp.Compare(a.Weight, b.Weight), CompareJobs(a.Job, b.Job))
 	})
 	return jobs
+}
+
+// CompareJobs orders Jobs of the same weight, given as namespace/name, by name like Helm.
+func CompareJobs(a, b string) int {
+	_, nameA, _ := strings.Cut(a, "/")
+	_, nameB, _ := strings.Cut(b, "/")
+	return cmp.Or(cmp.Compare(nameA, nameB), cmp.Compare(a, b))
 }
 
 // isolate must run after all services of the workload are built.
