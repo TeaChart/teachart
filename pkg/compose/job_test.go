@@ -33,6 +33,7 @@ type jobCompose struct {
 
 	networkHash   string
 	oneOff        bool
+	containers    []map[string]any
 	engineStopped []string
 }
 
@@ -77,10 +78,14 @@ func (f *jobCompose) Ps(context.Context, string, api.PsOptions) ([]api.Container
 	if f.oneOff {
 		oneOff = "True"
 	}
-	data, err := json.Marshal([]map[string]any{
+	list := []map[string]any{
 		{"ID": "web1", "Service": "web", "State": "running", "Labels": map[string]string{api.OneoffLabel: "False"}},
 		{"ID": "job1", "Name": "demo-job-1", "Service": "job", "State": f.state, "Labels": map[string]string{api.OneoffLabel: oneOff}},
-	})
+	}
+	if f.containers != nil {
+		list = f.containers
+	}
+	data, err := json.Marshal(list)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +98,16 @@ func (f *jobCompose) Ps(context.Context, string, api.PsOptions) ([]api.Container
 func newJobClient(t *testing.T, fake *jobCompose, networkName string, exitCode int) *Client {
 	t.Helper()
 	done := make(chan struct{})
+	attached := map[string]any{"web1": map[string]any{}, "job1": map[string]any{}}
+	for _, ctr := range fake.containers {
+		attached[ctr["ID"].(string)] = map[string]any{}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		live := map[string]any{
 			"Name": networkName, "Id": "net1", "IPAM": map[string]any{"Config": []any{map[string]any{"Subnet": "172.18.0.0/16"}}},
 			"Labels":     map[string]string{api.ConfigHashLabel: fake.networkHash},
-			"Containers": map[string]any{"web1": map[string]any{}, "job1": map[string]any{}},
+			"Containers": attached,
 		}
 		var reply any
 		switch {
@@ -243,6 +252,72 @@ func TestReleaseNetworks(t *testing.T) {
 			} else {
 				assert.Empty(t, fake.engineStopped)
 			}
+		})
+	}
+}
+
+func TestNetworkHoldersOfRuns(t *testing.T) {
+	ctr := func(id, service string, labels ...string) map[string]any {
+		all := map[string]string{api.OneoffLabel: "False"}
+		for i := 0; i < len(labels); i += 2 {
+			all[labels[i]] = labels[i+1]
+		}
+		return map[string]any{"ID": id, "Name": id, "Service": service, "State": "running", "Labels": all}
+	}
+	web, scheduler, proxy := ctr("web", "web"), ctr("scheduler", "scheduler"), ctr("proxy", "proxy")
+	task := ctr("task", "task", api.OneoffLabel, "True", schedulerLabel, "scheduler")
+	manual := ctr("manual", "task", api.OneoffLabel, "True")
+	jobRun := ctr("job-run", "job", jobRunLabel, "1")
+
+	for name, tc := range map[string]struct {
+		containers []map[string]any
+		// removed lists enabled services that are not in the new version.
+		removed []string
+		// moved is an enabled service that leaves the network.
+		moved string
+		want  []string
+		kept  string
+	}{
+		"task of an enabled scheduler":        {containers: []map[string]any{task, web, scheduler, proxy}, want: []string{"proxy"}},
+		"task of a removed scheduler":         {containers: []map[string]any{task, web, scheduler}, removed: []string{"scheduler"}, want: []string{"scheduler"}},
+		"task without a running scheduler":    {containers: []map[string]any{task, web}, kept: "task"},
+		"manual run":                          {containers: []map[string]any{web, scheduler, proxy, manual, task}, kept: "manual"},
+		"container of an unselected service":  {containers: []map[string]any{ctr("other", "task"), web, proxy}},
+		"pre_start hook of an unselected one": {containers: []map[string]any{ctr("hook", "task", api.HookLabel, "pre_start"), proxy}, kept: "hook"},
+		"run of a Compose job":                {containers: []map[string]any{web, jobRun}, kept: "job-run"},
+		"service that leaves the network":     {containers: []map[string]any{web, scheduler}, moved: "web", want: []string{"web"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &jobCompose{networkHash: "old", containers: tc.containers}
+			service := func(name string) types.ServiceConfig {
+				s := types.ServiceConfig{Name: name}
+				if name != tc.moved {
+					s.Networks = map[string]*types.ServiceNetworkConfig{"default": nil}
+				}
+				return s
+			}
+			project := &types.Project{
+				Name:             "demo",
+				Networks:         types.Networks{"default": {Name: "demo_default"}},
+				Services:         types.Services{"web": service("web"), "scheduler": service("scheduler"), "proxy": service("proxy")},
+				DisabledServices: types.Services{"task": service("task")},
+			}
+			for _, name := range tc.removed {
+				delete(project.Services, name)
+			}
+			opts := UpOptions{Create: api.CreateOptions{RemoveOrphans: true}, Disabled: []string{"proxy"}}
+			require.NoError(t, PrepareUp(project, opts))
+			holders, err := newJobClient(t, fake, "demo_default", 0).networkHolders(t.Context(), project, opts)
+			if tc.kept != "" {
+				require.ErrorContains(t, err, "these containers still use it: "+tc.kept+". ")
+				return
+			}
+			require.NoError(t, err)
+			var names []string
+			for _, holder := range holders {
+				names = append(names, holder.Name)
+			}
+			assert.Equal(t, tc.want, names)
 		})
 	}
 }

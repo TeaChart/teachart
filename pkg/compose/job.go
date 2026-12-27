@@ -22,6 +22,13 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const (
+	// schedulerLabel is set by the scheduler script of pkg/convert.
+	schedulerLabel = "io.teachart.cronjob.scheduler"
+	// jobRunLabel is set by Docker on the runs of Compose jobs.
+	jobRunLabel = "com.docker.job.id"
+)
+
 type JobOptions struct {
 	// Services get new containers for every run.
 	Services []string
@@ -144,6 +151,8 @@ func (c *Client) liveNetwork(ctx context.Context, projectName, key, name string)
 	if len(found.Items) == 0 {
 		return nil, nil
 	}
+	// Compose prefers the same name, then the first in this order.
+	slices.SortFunc(found.Items, func(a, b network.Summary) int { return strings.Compare(a.Name, b.Name) })
 	live := found.Items[0]
 	if i := slices.IndexFunc(found.Items, func(n network.Summary) bool { return n.Name == name }); i >= 0 {
 		live = found.Items[i]
@@ -200,24 +209,36 @@ func (c *Client) networkHolders(ctx context.Context, project *types.Project, opt
 		// Compose keeps a network that containers outside the service selection use.
 		if slices.ContainsFunc(containers, func(ctr api.ContainerSummary) bool {
 			_, uses := project.DisabledServices[ctr.Service].Networks[key]
-			return uses
+			return uses && !isOneOff(ctr) && ctr.Labels[api.HookLabel] == ""
 		}) {
 			continue
 		}
 		var kept []string
+		var runs []api.ContainerSummary
+		stopping := map[string]bool{}
 		for _, ctr := range containers {
 			if _, attached := live.Containers[ctr.ID]; !attached {
 				continue
 			}
-			_, enabled := project.Services[ctr.Service]
+			service, enabled := project.Services[ctr.Service]
+			_, uses := service.Networks[key]
 			_, unselected := project.DisabledServices[ctr.Service]
+			_, jobRun := ctr.Labels[jobRunLabel]
 			switch {
-			case ctr.Labels[api.OneoffLabel] == "True":
-				kept = append(kept, ctr.Name)
-			case enabled:
-			case slices.Contains(opts.Disabled, ctr.Service), !unselected && opts.Create.RemoveOrphans:
+			case isOneOff(ctr), jobRun && !enabled && !unselected:
+				runs = append(runs, ctr)
+			case uses:
+				stopping[ctr.Service] = true
+			case enabled, slices.Contains(opts.Disabled, ctr.Service), !unselected && opts.Create.RemoveOrphans:
 				holders = append(holders, ctr)
+				stopping[ctr.Service] = true
 			default:
+				kept = append(kept, ctr.Name)
+			}
+		}
+		for _, ctr := range runs {
+			// The scheduler of a CronJob removes its tasks when it stops.
+			if !stopping[ctr.Labels[schedulerLabel]] {
 				kept = append(kept, ctr.Name)
 			}
 		}
@@ -227,6 +248,11 @@ func (c *Client) networkHolders(ctx context.Context, project *types.Project, opt
 		}
 	}
 	return holders, nil
+}
+
+func isOneOff(ctr api.ContainerSummary) bool {
+	value, ok := ctr.Labels[api.OneoffLabel]
+	return ok && value != "False"
 }
 
 // networkChanged repeats the check of Compose, whose hash function is internal.

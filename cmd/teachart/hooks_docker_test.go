@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,22 @@ spec:
 {{- if .Values.extra }}
 {{- include "app" (dict "root" . "name" "extra") }}
 {{- end }}
+{{- if .Values.cron }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: tick}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 1
+          containers: [{name: tick, image: busybox:1.37, command: [sleep, "600"]}]
+{{- end }}
 {{- include "job" (dict "root" . "name" (print .Values.app "-seed") "hook" "pre-install" "run" "echo seed") }}
 {{- include "job" (dict "root" . "name" .Values.job "hook" "pre-upgrade" "run" .Values.migrate) }}
 {{- include "job" (dict "root" . "name" "report" "hook" "post-upgrade" "run" "echo report $VERSION") }}
@@ -91,7 +108,7 @@ func newDockerProject(t *testing.T, name string) *dockerProject {
 	})
 	return &dockerProject{p, writePackageChart(t, map[string]string{
 		"Chart.yaml":         "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\nsidecarOf: ''\njob: migrate\nmigrate: echo migrate $VERSION\n",
+		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\ncron: false\nsidecarOf: ''\njob: migrate\nmigrate: echo migrate $VERSION\n",
 		"templates/all.yaml": dockerHooksChart,
 	})}
 }
@@ -261,6 +278,35 @@ func TestUpgradeHooksOnDocker(t *testing.T) {
 		assert.Contains(t, p.state("web"), " running ")
 		assert.Equal(t, "10.213.0.0/16", p.subnet())
 		assert.Empty(t, p.container("migrate-v2-init-proxy"))
+	})
+
+	t.Run("running CronJob task", func(t *testing.T) {
+		p := newDockerProject(t, "cron")
+		t.Cleanup(func() {
+			ids := dockerOutput(t, "ps", "-aq", "--filter", "label=com.docker.compose.project="+p.global.ProjectName)
+			if ids != "" {
+				dockerOutput(t, append([]string{"rm", "-f"}, strings.Fields(ids)...)...)
+			}
+		})
+		_, err := p.run(newInstallCmd, "--dir", p.chart, "--set", "cron=true,sidecarOf=migrate")
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			id := p.container("tick")
+			return id != "" && dockerOutput(t, "inspect", "-f", "{{.State.Running}}", id) == "true"
+		}, 2*time.Minute, time.Second)
+		_, err = p.run(newUpgradeCmd, "--set", "podIP=true")
+		require.NoError(t, err)
+		assert.Equal(t, "10.213.0.0/16", p.subnet())
+		assert.Contains(t, p.state("web"), " running ")
+		assert.Contains(t, p.state("tick-scheduler"), " running ")
+
+		manual := p.global.ProjectName + "-manual"
+		dockerOutput(t, "compose", "-p", p.global.ProjectName, "-f", filepath.Join(p.path(), "compose.yaml"), "run", "-d", "--no-deps", "--name", manual, "tick")
+		web, migrate := p.state("web"), p.state("migrate")
+		_, err = p.run(newUpgradeCmd, "--set", "podIP=false")
+		require.ErrorContains(t, err, "these containers still use it: "+manual+". ")
+		assert.Equal(t, web, p.state("web"))
+		assert.Equal(t, migrate, p.state("migrate"), "the upgrade must fail before its Jobs run")
 	})
 
 	t.Run("interrupt", func(t *testing.T) {
