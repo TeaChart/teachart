@@ -854,7 +854,7 @@ Helm に戻すと、元の CronJob と、それが使う ConfigMap、Secret、PV
 
 #### フックの Job
 
-teachart は、`helm.sh/hook` に次の値を持つ Job を実行します。アップグレード用 Job とは、`pre-upgrade` または `post-upgrade` が付いた Job のことです。
+teachart は、`helm.sh/hook` に次の値を持つ Job を実行します。インストール用 Job とは `pre-install` または `post-install` が付いた Job、アップグレード用 Job とは `pre-upgrade` または `post-upgrade` が付いた Job のことです。
 
 | フック | 実行するコマンド | タイミング |
 |---|---|---|
@@ -904,7 +904,20 @@ docker compose run --rm post-migrate
 
 メインコンテナが複数ある Job では、`docker compose up --abort-on-container-failure` にそれらのサービスをすべて付けたコマンドが表示されます。
 インストールのフックも付いた Job は `docker compose up` で起動するため、個別に実行する必要はありません。このコマンドは、インストールのフックが付いたすべての Job を毎回再実行します。
-CronJob と同様に、`compose.yaml` にはアップグレードのフックだけが付いた Job の Secret が含まれます。フックが付いた Secret もすべて含まれます。機密情報として扱ってください。
+CronJob と同様に、`compose.yaml` には、アップグレードのフックだけが付いた Job の Secret と、後述のとおり Helm への逆変換用に保存されるインストール用 Job の Secret が含まれます。フックが付いた Secret もすべて含まれます。機密情報として扱ってください。
+
+Helm に逆変換すると、アップグレードのフックだけが付いた Job は元のフックの Job として復元されます。チャートのインストール用 Job のうち 1 つでも `default` 以外の ServiceAccount を指定していれば、そのチャートのインストール用 Job もすべて復元されます。アカウント、フック、重み、削除ポリシーに加え、Job が使う通常の ConfigMap、Secret、PVC も元に戻ります。
+
+- 復元される Job のサービスに Compose プロジェクトで加えた変更は反映されません。
+- `helm uninstall` はフックのリソースを削除しないため、復元された Job やフックの ServiceAccount は、元のチャートと同様にアンインストール後も残ることがあります。
+
+次のいずれかに当てはまる場合、インストール用 Job は 1 つも復元されず、initContainer またはフックのない Job に変換されます（「Compose を Helm に変換する」のマッピングを参照）。
+
+- `pre-install` Job に必要な ServiceAccount、ConfigMap、Secret、PVC がチャートに含まれているものの、`pre-install` フックが付いたものがない。任意（optional）の参照は対象外。
+- リリースの名前空間の外にあるインストール用 Job がある。
+- Compose プロジェクトが手書きであるか、古いバージョンの teachart で生成された。
+
+このように変換された Job は、自身の ServiceAccount を失ったり、アカウントを利用できない時点で起動したりすることがあります。teachart はどちらの場合も警告を表示し、`--strict` では失敗します（未対応の機能の「Compose → Helm」を参照）。
 
 #### レプリカと環境変数
 
@@ -990,8 +1003,8 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `--ingress` で追加したプロキシ | ポート、設定、ボリュームとともに省く。元の Ingress をすべてのアノテーションとともに復元し、チャートに含まれていた TLS Secret も復元 |
 | CronJob のスケジューラーとタスク用サービス | 省き、元の CronJob を復元。「CronJob」を参照 |
 | アップグレードのフックだけが付いた Job | 元の Job を、フック、重み、削除ポリシー、使用する ConfigMap、Secret、PVC とともに復元。`compose.yaml` でそのサービスに加えた変更は反映しない |
-| インストールのフックが付いた Job | 上記の `restart: "no"` の規則に従い、initContainer またはフックのない Job に変換。アップグレードのフックも付いていた場合、`helm upgrade` はフックとして実行しなくなる。復元したフックの Job と同名の Job は `<name>-install` に改名し、通知を表示 |
-| 生成されたワークロードがマウントするフック付き PVC | フックが `pre-install` だけで、削除ポリシーに `hook-succeeded` を含まない場合に限りフックを維持。それ以外は通常の PVC に変換し、通知を表示。この PVC がフックのリソースとしてまだ存在する場合、`helm upgrade` に `--take-ownership` が必要になることがある |
+| インストールのフックが付いた Job | チャートのインストール用 Job のうち 1 つでも `default` 以外の ServiceAccount を指定していれば、アップグレードのフックだけが付いた Job と同様に、すべて元の Job として復元。例外は「フックの Job」を参照。それ以外は上記の `restart: "no"` の規則に従い、initContainer またはフックのない Job に変換。この場合、アップグレードのフックも付いていた Job を `helm upgrade` はフックとして実行しなくなる。復元したフックの Job と同名であれば `<name>-install` に改名し、通知を表示 |
+| 生成されたワークロードがマウントするフック付き PVC | 復元した `pre-install` Job も使う場合は、`pre-install` フックだけを残し、削除ポリシーから `hook-succeeded` を除く。使わない場合は、フックが `pre-install` だけで、削除ポリシーに `hook-succeeded` を含まないときに限りフックを維持。それ以外は通常の PVC に変換し、通知を表示。この PVC がフックのリソースとしてまだ存在する場合、`helm upgrade` に `--take-ownership` が必要になることがある |
 
 #### `x-kubernetes`
 
@@ -1035,7 +1048,7 @@ x-kubernetes:
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定。`publishNotReadyAddresses: true` で準備が完了していない Pod の DNS レコードも維持 |
-| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。ロールバインディングの ServiceAccount サブジェクトも、元のリリースとは別の名前空間を指定していない限り同様。Helm → Compose の変換では、各 CronJob とアップグレードのフックだけが付いた各 Job、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存。フックが付いた ConfigMap、Secret、PVC は、使われていなくても必ず保存 |
+| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。ロールバインディングの ServiceAccount サブジェクトも、元のリリースとは別の名前空間を指定していない限り同様。Helm → Compose の変換では、各 CronJob と復元対象の各フックの Job（「フックの Job」を参照）、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存。フックが付いた ConfigMap、Secret、PVC は、使われていなくても必ず保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
@@ -1151,7 +1164,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
-| 異なる名前空間の ConfigMap、Secret、PVC | CronJob やアップグレードのフックだけが付いた Job が使う ConfigMap や Secret、または Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap や Secret と重複する場合、内容が同じものは一つのリソースにまとめ、内容が異なれば変換はエラーで終了。CronJob やアップグレードのフックだけが付いた Job が使う PVC はデータが異なる可能性があるためまとめない。その名前空間で別の PVC と名前が重複する場合、変換はエラーで終了。`manifests` にあるフック付きの ConfigMap と Secret も、互いに、または `manifests` のほかの同名リソースとまとめることはない |
+| 異なる名前空間の ConfigMap、Secret、PVC | CronJob や復元したフックの Job が使う ConfigMap や Secret、または Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap や Secret と重複する場合、内容が同じものは一つのリソースにまとめ、内容が異なれば変換はエラーで終了。CronJob や復元したフックの Job が使う PVC はデータが異なる可能性があるためまとめない。その名前空間で別の PVC と名前が重複する場合、変換はエラーで終了。`manifests` にあるフック付きの ConfigMap と Secret も、互いに、または `manifests` のほかの同名リソースとまとめることはない |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
@@ -1162,6 +1175,8 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `root` 以外のユーザー名またはグループ名 | ユーザーとグループを個別に確認し、未対応の名前ごとに警告を表示してスキップ |
 | 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。ただし、依存先が同じ Pod のネイティブサイドカーになる場合は除く。変換時に見つからない依存先は通知して無視。循環依存はエラー |
 | 複数のサービスが同じ一度限りの処理またはネイティブサイドカーに依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略。ネイティブサイドカーのポートとプローブは保持 |
+| サービスの統合先の Pod が別の ServiceAccount を使う場合 | 該当する Pod ごとに、サービスの `serviceAccountName` をスキップ。コンテナは Pod のアカウントで動くため、権限が不足することがある。このバージョンの teachart で元のチャートから変換し直すか、アカウントを自分で調整する |
+| 生成されたフックのない Job の ServiceAccount またはそのバインディングが、フックの実行中しか利用できない場合 | 警告を表示し、スキップとして扱う。Job が失敗したり、インストールが完了しなかったりすることがある。対処法は上の行と同じ |
 | `ports`、`expose`、拡張のポートがすべてない場合 | 通知し、Service を自動生成しない |
 | 匿名ボリューム | `<service>: mapped anonymous volume at <path> to emptyDir` と通知。ボリュームの寿命は Pod と同じ。この変換は `--strict` でも成功する |
 | `/var/run/docker.sock`、`tmpfs` など未対応のマウント種別 | マウントをスキップ。対象パスを明示的に除外すればスキップに数えない。`excludeVolumes` に一致するマウントがなければ通知 |
