@@ -105,31 +105,43 @@ func lastingClaim(m object) bool {
 // restoredManifests returns the manifests for the chart. Of the hook claims that must be ordinary ones,
 // it keeps one per name, preferably that of an install hook.
 func (b *builder) restoredManifests() []object {
+	b.keepAccounts()
 	kept := map[string]object{}
 	for name := range b.ordinaryClaims {
 		claims := b.hookClaims[name]
 		kept[name] = claims[max(0, slices.IndexFunc(claims, hasInstallHook))]
 	}
 	var manifests []object
-	for _, m := range b.top.Manifests {
+	for i, m := range b.top.Manifests {
+		if b.replaced[i] {
+			continue
+		}
 		meta, _ := m["metadata"].(object)
 		name, _ := meta["name"].(string)
 		if m["kind"] == "PersistentVolumeClaim" && b.ordinaryClaims[name] && len(manifestHooks(m)) > 0 {
-			annotations := meta["annotations"].(object)
 			if hooks := manifestHooks(kept[name]); !slices.Equal(hooks, manifestHooks(m)) {
 				continue
 			}
-			m, meta, annotations = maps.Clone(m), maps.Clone(meta), maps.Clone(annotations)
-			for _, key := range []string{hookAnnotation, hookWeightAnnotation, hookDeleteAnnotation} {
-				delete(annotations, key)
-			}
-			meta["annotations"] = annotations
-			if len(annotations) == 0 {
-				delete(meta, "annotations")
-			}
-			m["metadata"] = meta
+			m = withoutHook(m)
+		} else if b.unhooked[i] {
+			m = withoutHook(m)
 		}
 		manifests = append(manifests, m)
 	}
 	return manifests
+}
+
+func withoutHook(m object) object {
+	m = maps.Clone(m)
+	meta := maps.Clone(m["metadata"].(object))
+	annotations := maps.Clone(meta["annotations"].(object))
+	for _, key := range []string{hookAnnotation, hookWeightAnnotation, hookDeleteAnnotation} {
+		delete(annotations, key)
+	}
+	meta["annotations"] = annotations
+	if len(annotations) == 0 {
+		delete(meta, "annotations")
+	}
+	m["metadata"] = meta
+	return m
 }

@@ -58,8 +58,10 @@ type builder struct {
 	hookClaims     map[string][]object
 	ordinaryClaims map[string]bool
 	hookJobs       map[string]bool
-	notes          strings.Builder
-	err            error
+	// unhooked and replaced are indexes of manifests that lose their hook or are left out.
+	unhooked, replaced map[int]bool
+	notes              strings.Builder
+	err                error
 }
 
 type manifestSource struct {
