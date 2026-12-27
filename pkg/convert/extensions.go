@@ -39,7 +39,14 @@ func (c *converter) projectExtensions() types.Extensions {
 		})
 		var manifests []any
 		for _, obj := range c.manifests {
-			manifests = append(manifests, cleanManifest(obj.raw))
+			manifest := cleanManifest(obj.raw)
+			// The conversion back to Helm does not know the release namespace.
+			if meta, ok := manifest["metadata"].(map[string]any); ok && meta["namespace"] == c.namespace() {
+				meta = maps.Clone(meta)
+				delete(meta, "namespace")
+				manifest["metadata"] = meta
+			}
+			manifests = append(manifests, manifest)
 		}
 		ext["manifests"] = manifests
 	}

@@ -3,6 +3,7 @@
 package tohelm
 
 import (
+	"encoding/base64"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -265,5 +266,72 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
 		require.Contains(t, docs, "ConfigMap/settings@pre-install")
 		require.Equal(t, []string{"PersistentVolumeClaim/data@pre-install"}, claimsOf(docs))
 		require.Len(t, docs, 6)
+	})
+}
+
+func TestHookTLSSecretRoundTrip(t *testing.T) {
+	encode := base64.StdEncoding.EncodeToString
+	secret := func(hook string, certificate, private []byte) string {
+		doc := namespacedDoc("", "v1", "Secret", "cert", "type: kubernetes.io/tls\ndata: {tls.crt: "+encode(certificate)+", tls.key: "+encode(private)+"}")
+		if hook == "" {
+			return doc
+		}
+		return hooked("helm.sh/hook: "+hook, doc)
+	}
+	first, firstKey := testCertificate(t)
+	second, secondKey := testCertificate(t)
+	ingress := namespacedIngress("", "v1", "web", "cert")
+	for name, tc := range map[string]struct {
+		docs []string
+		want map[string][]byte
+	}{
+		"ordinary and install hook, same content": {[]string{secret("", first, firstKey), secret("pre-install", first, firstKey)},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-install": first}},
+		"ordinary and install hook, different content": {[]string{secret("", first, firstKey), secret("pre-install", second, secondKey)},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-install": second}},
+		"ordinary and upgrade hook, same content": {[]string{secret("", first, firstKey), secret("pre-upgrade", first, firstKey)},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-upgrade": first}},
+		"ordinary and upgrade hook, different content": {[]string{secret("", first, firstKey), secret("pre-upgrade", second, secondKey)},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-upgrade": second}},
+		"ordinary of an upgrade Job and install hook": {[]string{secret("", first, firstKey), secret("pre-install", second, secondKey), hookJob("migrate", "pre-upgrade", "secret: {secretName: cert}")},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-install": second}},
+		"install and upgrade hooks": {[]string{secret("pre-install", first, firstKey), secret("pre-upgrade", second, secondKey)},
+			map[string][]byte{"Secret/cert@pre-install": first, "Secret/cert@pre-upgrade": second}},
+		"explicit release namespace": {[]string{strings.Replace(secret("", first, firstKey), "name: cert", "name: cert, namespace: compose-ns", 1), secret("pre-install", second, secondKey)},
+			map[string][]byte{"Secret/cert": first, "Secret/cert@pre-install": second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convertBack(t, convert.Options{Ingress: true}, append(tc.docs, ingress), func(t *testing.T, r *Result, err error) {
+				require.NoError(t, err)
+				dir := t.TempDir()
+				require.NoError(t, r.Write(dir))
+				docs := hookDocuments(t, renderChart(t, dir))
+				got := map[string][]byte{}
+				for key := range docs {
+					if strings.HasPrefix(key, "Secret/cert") {
+						got[key] = decode[core.Secret](t, docs, key).Data["tls.crt"]
+					}
+				}
+				require.Equal(t, tc.want, got)
+			})
+		})
+	}
+}
+
+func TestHooksInReleaseNamespace(t *testing.T) {
+	const settings = "configMap: {name: settings}"
+	docs := []string{
+		namespacedDoc("compose-ns", "v1", "ConfigMap", "settings", "data: {mode: ordinary}"),
+		hooked("helm.sh/hook: pre-install", namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: install}")),
+		hookJob("migrate", "post-upgrade", settings),
+		strings.Replace(hookJob("migrate", "pre-upgrade", settings), "name: migrate", "name: migrate, namespace: compose-ns", 1),
+	}
+	convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+		require.NoError(t, err)
+		dir := t.TempDir()
+		require.NoError(t, r.Write(dir))
+		restored := hookDocuments(t, renderChart(t, dir))
+		require.ElementsMatch(t, []string{"ConfigMap/settings", "ConfigMap/settings@pre-install", "Job/migrate@post-upgrade", "Job/migrate@pre-upgrade"},
+			slices.Collect(maps.Keys(restored)))
 	})
 }
