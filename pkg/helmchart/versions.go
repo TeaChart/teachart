@@ -79,6 +79,10 @@ func localVersions(ctx context.Context, path string) ([]ChartVersion, error) {
 }
 
 func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
+	if scheme, _, _ := strings.Cut(s.RepoURL, "://"); strings.Contains(scheme, "@") {
+		// Any part of such a value can be a password.
+		return nil, fmt.Errorf("cannot list versions of chart %q in the given Helm repository: the URL must start with a scheme such as \"https://\"", query.PublicURL(s.Ref))
+	}
 	repoURL, err := url.Parse(s.RepoURL)
 	if err != nil {
 		// The parse error quotes the URL, which may contain a password.

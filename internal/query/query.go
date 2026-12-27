@@ -58,13 +58,10 @@ func PublicURL(rawURL string) string {
 	if !found {
 		return rawURL
 	}
-	address, suffix := rest, ""
-	if at := strings.LastIndex(rest, "@"); at >= 0 && digest.MatchString(rest[at:]) {
-		address, suffix = rest[:at], rest[at:]
-	}
-	if hasLateAt(scheme + "://" + address) {
+	if hasLateAt(rawURL) {
 		return hiddenURL
 	}
+	address, suffix := cutDigest(rest)
 	end := strings.IndexAny(address, "/?#")
 	if end < 0 {
 		end = len(address)
@@ -103,6 +100,14 @@ func RedactError(err error, rawURL string) error {
 
 func hasLateAt(rawURL string) bool {
 	scheme, rest, _ := strings.Cut(rawURL, "://")
-	end := strings.IndexAny(rest, "/?#")
-	return scheme != "file" && end >= 0 && strings.Contains(rest[end:], "@")
+	address, _ := cutDigest(rest)
+	end := strings.IndexAny(address, "/?#")
+	return scheme != "file" && end >= 0 && strings.Contains(address[end:], "@")
+}
+
+func cutDigest(ref string) (address, suffix string) {
+	if at := strings.LastIndex(ref, "@"); at >= 0 && digest.MatchString(ref[at:]) {
+		return ref[:at], ref[at:]
+	}
+	return ref, ""
 }

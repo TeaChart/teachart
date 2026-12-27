@@ -408,6 +408,18 @@ func TestVersionsRedactsURL(t *testing.T) {
 		check(t, out, err)
 		assert.NotContains(t, err.Error(), "url-s3")
 	})
+	t.Run("without ://", func(t *testing.T) {
+		for _, url := range []string{
+			"url-user:url-s3cret@127.0.0.1:1/charts",
+			"https:/url-user:url-s3cret@127.0.0.1:1/charts",
+			"//url-user:url-s3cret@127.0.0.1:1/charts",
+			"url-user:url-s3cret@127.0.0.1:1/charts?next=http://example.org",
+		} {
+			out, err := executeRoot(t, "show", "versions", "demo", "--repo", url)
+			check(t, out, err)
+			assert.ErrorContains(t, err, `chart "demo" in the given Helm repository: the URL must start with a scheme such as "https://"`)
+		}
+	})
 	t.Run("as the chart name", func(t *testing.T) {
 		out, err := executeRoot(t, "show", "versions", "https://url-user:url-s3cret@example.org/demo.git")
 		check(t, out, err)
@@ -457,6 +469,11 @@ func TestVersionsHidesURLWithLateAt(t *testing.T) {
 		})
 	}
 
+	t.Run("digest", func(t *testing.T) {
+		ref := "https://127.0.0.1:1/demo@sha256:" + strings.Repeat("a", 64)
+		_, err := executeRoot(t, "show", "versions", ref)
+		require.EqualError(t, err, "`"+ref+"` is neither an existing path nor a valid repo name")
+	})
 	t.Run("timeout", func(t *testing.T) {
 		original := versionQueryTimeout
 		versionQueryTimeout = 0
