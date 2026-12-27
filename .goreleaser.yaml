@@ -22,6 +22,10 @@ archives:
     files:
       - LICENSE
       - README.md
+      - README.zh-CN.md
+      - README.ja.md
+      # docs/**/* would leave out the files directly in docs/.
+      - docs/**
 
 checksum:
   name_template: checksums.txt
