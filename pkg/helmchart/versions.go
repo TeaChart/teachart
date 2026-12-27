@@ -82,7 +82,7 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	repoURL, err := url.Parse(s.RepoURL)
 	if err != nil {
 		// The parse error quotes the URL, which may contain a password.
-		return nil, errors.New("invalid Helm repository URL")
+		return nil, errors.New("invalid Helm repository URL" + query.EscapeHint(s.RepoURL))
 	}
 	username, password := s.Username, s.Password
 	secrets := []string{password, username}
@@ -93,11 +93,16 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 			username, password = repoURL.User.Username(), urlPassword
 		}
 	}
-	// The query can hold an access token.
-	shownURL, _, _ := strings.Cut(query.PublicURL(s.RepoURL), "?")
-	shownURL, _, _ = strings.Cut(shownURL, "#")
+	hint := query.EscapeHint(s.RepoURL)
+	shownRepo := "the given Helm repository"
+	if hint == "" {
+		// The query can hold an access token.
+		shownURL, _, _ := strings.Cut(query.PublicURL(s.RepoURL), "?")
+		shownURL, _, _ = strings.Cut(shownURL, "#")
+		shownRepo = "Helm repository " + shownURL
+	}
 	shownRef := query.PublicURL(s.Ref)
-	action := fmt.Sprintf("cannot list versions of chart %q in Helm repository %s", shownRef, shownURL)
+	action := fmt.Sprintf("cannot list versions of chart %q in %s", shownRef, shownRepo)
 
 	var index []byte
 	if repoURL.Scheme == "http" || repoURL.Scheme == "https" {
@@ -117,7 +122,7 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	}
 	entries := indexFile.Entries[s.Ref]
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("chart %q not found in Helm repository %s", shownRef, shownURL)
+		return nil, fmt.Errorf("chart %q not found in %s%s", shownRef, shownRepo, hint)
 	}
 	versions := make([]string, len(entries))
 	for i, entry := range entries {
@@ -264,11 +269,11 @@ func chartVersions(sorted []string) []ChartVersion {
 	return versions
 }
 
-// queryError wraps only ctx errors and ErrAuth, because err can hold credentials. In secrets, list a
+// queryError matches only ctx errors and ErrAuth, as err can hold credentials. In secrets, list a
 // password before its user name, which it may start with. See query.RedactError for rawURL.
 func queryError(ctx context.Context, action string, err error, rawURL string, secrets ...string) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%s: %w", action, ctxErr)
+		return fmt.Errorf("%s: %w", action, query.RedactError(ctxErr, rawURL))
 	}
 	cause := redact(query.RedactError(err, rawURL).Error(), secrets)
 	if isAuthError(err) {

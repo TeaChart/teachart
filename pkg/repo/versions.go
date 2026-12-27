@@ -39,7 +39,7 @@ type VersionList struct {
 func ListRemoteTags(ctx context.Context, url string, auth transport.AuthMethod) (*RemoteTags, error) {
 	if _, err := transport.NewEndpoint(url); err != nil || url == "" {
 		// The parse error would repeat the URL with its credentials.
-		return nil, errors.New("invalid Git repository URL")
+		return nil, errors.New("invalid Git repository URL" + query.EscapeHint(url))
 	}
 	r := &RemoteTags{url: url, auth: auth, targets: make(map[string]plumbing.Hash)}
 	refs, err := query.Await(ctx, func() ([]*plumbing.Reference, error) {

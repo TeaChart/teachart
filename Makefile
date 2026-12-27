@@ -25,7 +25,7 @@ KUBECTL_VERSION := v1.38.0
 HELM_VERSION := v4.3.3
 KIND_NODE_IMAGE := kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-GO_DIRS := build cmd pkg tests
+GO_DIRS := build cmd internal pkg tests
 
 ifeq ($(IS_WINDOWS),yes)
 	GOFLAGS := -v -buildmode=exe

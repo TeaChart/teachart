@@ -1253,6 +1253,7 @@ teachart version --format yaml
 | ディレクトリ | 内容 |
 | --- | --- |
 | `cmd/teachart` | CLI コマンドとオプション |
+| `internal/query` | Git と Helm の取得元へのバージョン問い合わせで共用する補助関数 |
 | `pkg/app` | デフォルト値とチャートの初期ファイル |
 | `pkg/compose` | Docker Compose クライアント |
 | `pkg/convert` | Kubernetes リソースから Compose プロジェクトへの変換 |

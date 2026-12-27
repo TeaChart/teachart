@@ -21,11 +21,19 @@ func TestPublicURL(t *testing.T) {
 		"https://example.org/demo":                   "https://example.org/demo",
 		"https://user:secret@example.org/demo":       "https://example.org/demo",
 		"https://user@example.org/demo":              "https://example.org/demo",
-		"https://user:se/cr@et@example.org/demo":     "https://example.org/demo",
+		"https://user:se@cr@et@example.org/demo":     "https://example.org/demo",
+		"https://user:se/cr@et@example.org/demo":     hiddenURL,
+		"https://example.org/@team/charts":           hiddenURL,
+		"https://example.org/none?token=abc@tail":    hiddenURL,
+		"https://example.org?token=abc@tail":         hiddenURL,
+		"https://example.org#abc@tail":               hiddenURL,
+		"file:///home/a@b/demo":                      "file:///home/a@b/demo",
+		"oci://example.org" + digest:                 "oci://example.org" + digest,
 		"https://user:se cr\"et@example.org/demo":    "https://example.org/demo",
 		"oci://example.org/demo" + digest:            "oci://example.org/demo" + digest,
 		"oci://example.org/demo:1.0.0" + digest:      "oci://example.org/demo:1.0.0" + digest,
-		"oci://user:se/c@ret@example.org/d" + digest: "oci://example.org/d" + digest,
+		"oci://user:se@cret@example.org/d" + digest:  "oci://example.org/d" + digest,
+		"oci://user:se/c@ret@example.org/d" + digest: hiddenURL,
 		"https://user:x" + digest + "@example.org/d": "https://example.org/d",
 	} {
 		require.Equal(t, want, PublicURL(raw), raw)
@@ -34,9 +42,9 @@ func TestPublicURL(t *testing.T) {
 
 func TestRedactError(t *testing.T) {
 	digest := "@sha256:" + strings.Repeat("a", 64)
-	cause := fmt.Errorf(`get "https://user:se/cr@et@example.org/demo", oci://example.org/demo%s: %w`, digest, os.ErrNotExist)
+	cause := fmt.Errorf(`get "https://user:se@cr@et@example.org/demo", "https://user:se/cret@example.org", oci://example.org/demo%s: %w`, digest, os.ErrNotExist)
 	err := RedactError(cause, "")
-	require.EqualError(t, err, `get "https://example.org/demo", oci://example.org/demo`+digest+": "+os.ErrNotExist.Error())
+	require.EqualError(t, err, `get "https://example.org/demo", "[hidden URL]", oci://example.org/demo`+digest+": "+os.ErrNotExist.Error())
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, errors.Unwrap(err))
 

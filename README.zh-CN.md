@@ -1248,6 +1248,7 @@ teachart version --format yaml
 | 目录 | 内容 |
 | --- | --- |
 | `cmd/teachart` | 命令行命令和选项 |
+| `internal/query` | Git 和 Helm 来源查询版本时共用的辅助函数 |
 | `pkg/app` | 默认值和 chart 初始文件 |
 | `pkg/compose` | Docker Compose 客户端 |
 | `pkg/convert` | 将 Kubernetes 资源转换为 Compose 项目 |

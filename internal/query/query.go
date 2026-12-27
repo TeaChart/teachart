@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	urlText = regexp.MustCompile(`://[^\s"]+`)
+	urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"]+`)
 	digest  = regexp.MustCompile(`^@[A-Za-z0-9+._-]+:[0-9a-fA-F]{32,}([^0-9A-Za-z/]|$)`)
 )
 
@@ -49,18 +49,36 @@ func Await[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	}
 }
 
-// PublicURL removes everything before the last "@" that does not start a digest, since a password
-// may contain an unescaped "/" or "@". Text that is not a URL is returned as is.
+const hiddenURL = "[hidden URL]"
+
+// PublicURL removes the user name and password. It hides a whole URL with an "@" after the host,
+// other than that of a digest, since that may be part of a password or token.
 func PublicURL(rawURL string) string {
 	scheme, rest, found := strings.Cut(rawURL, "://")
 	if !found {
 		return rawURL
 	}
-	at := strings.LastIndex(rest, "@")
-	if at >= 0 && digest.MatchString(rest[at:]) {
-		at = strings.LastIndex(rest[:at], "@")
+	address, suffix := rest, ""
+	if at := strings.LastIndex(rest, "@"); at >= 0 && digest.MatchString(rest[at:]) {
+		address, suffix = rest[:at], rest[at:]
 	}
-	return scheme + "://" + rest[at+1:]
+	if hasLateAt(scheme + "://" + address) {
+		return hiddenURL
+	}
+	end := strings.IndexAny(address, "/?#")
+	if end < 0 {
+		end = len(address)
+	}
+	return scheme + "://" + address[strings.LastIndex(address[:end], "@")+1:] + suffix
+}
+
+// EscapeHint returns a sentence to append to errors about a repository URL that must not be shown,
+// or an empty string if PublicURL can be shown.
+func EscapeHint(repoURL string) string {
+	if !hasLateAt(repoURL) {
+		return ""
+	}
+	return `. The URL has an "@" after the first "/", "?" or "#", escape these characters if they belong to the user name or password`
 }
 
 type redactedError struct {
@@ -76,9 +94,9 @@ func (e *redactedError) Is(target error) bool { return errors.Is(e.cause, target
 // the queried URL, or empty if it cannot hold credentials.
 func RedactError(err error, rawURL string) error {
 	text := urlText.ReplaceAllStringFunc(err.Error(), PublicURL)
-	if hasLateAt(rawURL) {
+	if hint := EscapeHint(rawURL); hint != "" {
 		// Part of the credentials may have been used as the host, which errors repeat in many forms.
-		text = `the request failed. The URL has an "@" after the first "/", "?" or "#", escape these characters if they belong to the user name or password`
+		text = "the request failed" + hint
 	}
 	return &redactedError{text, err}
 }

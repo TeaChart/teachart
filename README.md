@@ -1260,6 +1260,7 @@ teachart version --format yaml
 | Directory | Contents |
 | --- | --- |
 | `cmd/teachart` | CLI commands and flags |
+| `internal/query` | Helpers shared by the version queries of Git and Helm sources |
 | `pkg/app` | Defaults and starter chart files |
 | `pkg/compose` | Docker Compose client |
 | `pkg/convert` | Conversion of Kubernetes resources to Compose projects |

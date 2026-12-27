@@ -154,6 +154,9 @@ func gitRemoteURL(global *options.GlobalOptions, name string) (string, error) {
 	}
 	path, err := manager.Path(name)
 	if errors.Is(err, repo.ErrInvalidName) {
+		if hint := query.EscapeHint(name); hint != "" {
+			return "", fmt.Errorf("the given Git repository is neither an existing path nor a valid repo name%s", hint)
+		}
 		return "", fmt.Errorf("`%s` is neither an existing path nor a valid repo name", query.PublicURL(name))
 	}
 	if err != nil {

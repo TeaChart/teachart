@@ -418,6 +418,63 @@ func TestVersionsRedactsURL(t *testing.T) {
 	})
 }
 
+func TestVersionsHidesURLWithLateAt(t *testing.T) {
+	const hint = `escape these characters if they belong to the user name or password`
+	s := newIndexServer(t, "1.0.0")
+	f := newTaggedRepo(t, "v1.0.0")
+	newFakeDocker(t)
+	broken := serveTest(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	check := func(t *testing.T, text string, want ...string) {
+		t.Helper()
+		for _, part := range append(want, hint) {
+			assert.Contains(t, text, part)
+		}
+		for _, part := range []string{"://", "127.0.0.1", "abc", "tail-s3cret", "team"} {
+			assert.NotContains(t, text, part)
+		}
+	}
+	for name, suffix := range map[string]string{"query": "/none?token=abc@tail-s3cret", "path": "/@team/charts"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := executeRoot(t, "show", "versions", "demo", "--repo", broken+suffix)
+			require.Error(t, err)
+			check(t, err.Error(), "in the given Helm repository: the request failed")
+			out, err := recordedProject(t, release.Chart{Source: "repo", RepoURL: broken + suffix}).root("status", "--check-updates")
+			require.Error(t, err)
+			_, reason, _ := strings.Cut(out, "Update check failed: ")
+			check(t, reason, "in the given Helm repository: the request failed")
+
+			_, err = executeRoot(t, "show", "versions", "absent", "--repo", s.url+suffix)
+			require.Error(t, err)
+			check(t, err.Error(), `chart "absent" not found in the given Helm repository`)
+
+			f.setRemote(broken + suffix)
+			_, err = executeRoot(t, "show", "versions", "demo")
+			require.Error(t, err)
+			check(t, err.Error(), "repo `demo`: list remote Git tags: the request failed")
+			_, err = executeRoot(t, "show", "versions", broken+suffix)
+			require.Error(t, err)
+			check(t, err.Error(), "the given Git repository")
+		})
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		original := versionQueryTimeout
+		versionQueryTimeout = 0
+		t.Cleanup(func() { versionQueryTimeout = original })
+		_, err := executeRoot(t, "show", "versions", "demo", "--repo", s.url+"/@team/charts")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		check(t, err.Error(), "timed out")
+	})
+	t.Run("works", func(t *testing.T) {
+		assert.Contains(t, showVersions(t, "demo", "--repo", s.url+"/@team/charts"), "1.0.0")
+	})
+	t.Run("credentials before the host", func(t *testing.T) {
+		url := strings.Replace(s.url, "://", "://url-user:url-s3cret@", 1)
+		_, err := executeRoot(t, "show", "versions", "absent", "--repo", url+"/charts?token=abc")
+		require.EqualError(t, err, `chart "absent" not found in Helm repository `+s.url+"/charts")
+	})
+}
+
 func TestVersionsDigestReferenceFailure(t *testing.T) {
 	newFakeDocker(t)
 	isolateHelm(t)
