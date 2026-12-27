@@ -17,6 +17,7 @@ import (
 	"github.com/docker/cli/cli/flags"
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,7 @@ type jobCompose struct {
 	networkHash   string
 	oneOff        bool
 	containers    []map[string]any
+	listed        int
 	engineStopped []string
 }
 
@@ -73,24 +75,18 @@ func (f *jobCompose) Stop(ctx context.Context, _ string, opts api.StopOptions) e
 	return ctx.Err()
 }
 
-func (f *jobCompose) Ps(context.Context, string, api.PsOptions) ([]api.ContainerSummary, error) {
+func (f *jobCompose) list() []map[string]any {
 	oneOff := "False"
 	if f.oneOff {
 		oneOff = "True"
 	}
-	list := []map[string]any{
-		{"ID": "web1", "Service": "web", "State": "running", "Labels": map[string]string{api.OneoffLabel: "False"}},
-		{"ID": "job1", "Name": "demo-job-1", "Service": "job", "State": f.state, "Labels": map[string]string{api.OneoffLabel: oneOff}},
-	}
 	if f.containers != nil {
-		list = f.containers
+		return f.containers
 	}
-	data, err := json.Marshal(list)
-	if err != nil {
-		return nil, err
+	return []map[string]any{
+		{"Id": "web1", "State": "running", "Labels": map[string]string{api.ServiceLabel: "web", api.OneoffLabel: "False"}},
+		{"Id": "job1", "Names": []string{"/demo-job-1"}, "State": f.state, "Labels": map[string]string{api.ServiceLabel: "job", api.OneoffLabel: oneOff}},
 	}
-	var containers []api.ContainerSummary
-	return containers, json.Unmarshal(data, &containers)
 }
 
 // newJobClient returns a client whose engine has one network and answers a container wait with exitCode,
@@ -100,7 +96,7 @@ func newJobClient(t *testing.T, fake *jobCompose, networkName string, exitCode i
 	done := make(chan struct{})
 	attached := map[string]any{"web1": map[string]any{}, "job1": map[string]any{}}
 	for _, ctr := range fake.containers {
-		attached[ctr["ID"].(string)] = map[string]any{}
+		attached[ctr["Id"].(string)] = map[string]any{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -115,6 +111,9 @@ func newJobClient(t *testing.T, fake *jobCompose, networkName string, exitCode i
 			fake.engineStopped = append(fake.engineStopped, strings.Split(r.URL.Path, "/")[3]+" "+r.URL.Query().Get("t"))
 			w.WriteHeader(http.StatusNoContent)
 			return
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			fake.listed++
+			reply = fake.list()
 		case strings.HasSuffix(r.URL.Path, "/networks"):
 			reply = []any{live}
 		case strings.HasSuffix(r.URL.Path, "/networks/net1"):
@@ -258,11 +257,11 @@ func TestReleaseNetworks(t *testing.T) {
 
 func TestNetworkHoldersOfRuns(t *testing.T) {
 	ctr := func(id, service string, labels ...string) map[string]any {
-		all := map[string]string{api.OneoffLabel: "False"}
+		all := map[string]string{api.ServiceLabel: service, api.OneoffLabel: "False"}
 		for i := 0; i < len(labels); i += 2 {
 			all[labels[i]] = labels[i+1]
 		}
-		return map[string]any{"ID": id, "Name": id, "Service": service, "State": "running", "Labels": all}
+		return map[string]any{"Id": id, "Names": []string{"/" + id}, "State": "running", "Labels": all}
 	}
 	web, scheduler, proxy := ctr("web", "web"), ctr("scheduler", "scheduler"), ctr("proxy", "proxy")
 	task := ctr("task", "task", api.OneoffLabel, "True", schedulerLabel, "scheduler")
@@ -315,9 +314,42 @@ func TestNetworkHoldersOfRuns(t *testing.T) {
 			require.NoError(t, err)
 			var names []string
 			for _, holder := range holders {
-				names = append(names, holder.Name)
+				names = append(names, nameOf(holder))
 			}
 			assert.Equal(t, tc.want, names)
 		})
 	}
+}
+
+func TestContainerVanishes(t *testing.T) {
+	ctr := func(id, service, oneOff string) map[string]any {
+		return map[string]any{"Id": id, "State": "exited", "Labels": map[string]string{api.ServiceLabel: service, api.OneoffLabel: oneOff}}
+	}
+	// The engine lists the task, but answers every other request about it with "not found".
+	fake := &jobCompose{containers: []map[string]any{ctr("task1", "task", "True"), ctr("job1", "job", "False")}}
+	c := newJobClient(t, fake, "demo_default", 0)
+	var err error
+	c.composeService, err = compose.NewComposeService(c.dockerCli)
+	require.NoError(t, err)
+	_, err = c.Ps(t.Context(), "demo", true)
+	require.Error(t, err)
+
+	project := &types.Project{
+		Name:     "demo",
+		Networks: types.Networks{"default": {Name: "demo_default"}},
+		Services: types.Services{"job": {Name: "job", Networks: map[string]*types.ServiceNetworkConfig{"default": nil}}},
+	}
+	require.NoError(t, c.waitForExit(t.Context(), project, []string{"job"}))
+	fake.networkHash, fake.listed = "", 0
+	_, err = c.networkHolders(t.Context(), project, UpOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, fake.listed, "the network did not change")
+	fake.networkHash = "old"
+	_, err = c.networkHolders(t.Context(), project, UpOptions{})
+	require.ErrorContains(t, err, "still use it: task1. ")
+
+	fake.containers = append(fake.containers, ctr("job2", "job", "False"))
+	require.Error(t, c.waitForExit(t.Context(), project, []string{"job"}), "a container of the Job is gone")
+	fake.containers = fake.containers[:1]
+	require.EqualError(t, c.waitForExit(t.Context(), project, []string{"job"}), `service "job" has 0 of 1 containers`)
 }

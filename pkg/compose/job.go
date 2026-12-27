@@ -175,9 +175,9 @@ func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, op
 		stopOptions.Timeout = &seconds
 	}
 	for _, ctr := range holders {
-		logrus.Warnf("stopping container %s, because a network it uses has changed and must be recreated", ctr.Name)
+		logrus.Warnf("stopping container %s, because a network it uses has changed and must be recreated", nameOf(ctr))
 		if _, err := c.dockerCli.Client().ContainerStop(ctx, ctr.ID, stopOptions); err != nil {
-			return fmt.Errorf("stop container %s: %w", ctr.Name, err)
+			return fmt.Errorf("stop container %s: %w", nameOf(ctr), err)
 		}
 	}
 	return nil
@@ -185,15 +185,8 @@ func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, op
 
 // networkHolders returns the containers to stop before Up, because Compose does not detach them from a
 // network that it recreates. It fails if such a container must be kept.
-func (c *Client) networkHolders(ctx context.Context, project *types.Project, opts UpOptions) ([]api.ContainerSummary, error) {
-	if len(project.Networks) == 0 {
-		return nil, nil
-	}
-	containers, err := c.Ps(ctx, project.Name, true)
-	if err != nil {
-		return nil, err
-	}
-	var holders []api.ContainerSummary
+func (c *Client) networkHolders(ctx context.Context, project *types.Project, opts UpOptions) ([]container.Summary, error) {
+	var holders []container.Summary
 	for key, desired := range project.Networks {
 		if desired.External {
 			continue
@@ -206,40 +199,45 @@ func (c *Client) networkHolders(ctx context.Context, project *types.Project, opt
 		if live == nil || live.Name != desired.Name || !networkChanged(desired, live) {
 			continue
 		}
+		containers, err := c.projectContainers(ctx, project.Name)
+		if err != nil {
+			return nil, err
+		}
 		// Compose keeps a network that containers outside the service selection use.
-		if slices.ContainsFunc(containers, func(ctr api.ContainerSummary) bool {
-			_, uses := project.DisabledServices[ctr.Service].Networks[key]
+		if slices.ContainsFunc(containers, func(ctr container.Summary) bool {
+			_, uses := project.DisabledServices[serviceOf(ctr)].Networks[key]
 			return uses && !isOneOff(ctr) && ctr.Labels[api.HookLabel] == ""
 		}) {
 			continue
 		}
 		var kept []string
-		var runs []api.ContainerSummary
+		var runs []container.Summary
 		stopping := map[string]bool{}
 		for _, ctr := range containers {
 			if _, attached := live.Containers[ctr.ID]; !attached {
 				continue
 			}
-			service, enabled := project.Services[ctr.Service]
+			name := serviceOf(ctr)
+			service, enabled := project.Services[name]
 			_, uses := service.Networks[key]
-			_, unselected := project.DisabledServices[ctr.Service]
+			_, unselected := project.DisabledServices[name]
 			_, jobRun := ctr.Labels[jobRunLabel]
 			switch {
 			case isOneOff(ctr), jobRun && !enabled && !unselected:
 				runs = append(runs, ctr)
 			case uses:
-				stopping[ctr.Service] = true
-			case enabled, slices.Contains(opts.Disabled, ctr.Service), !unselected && opts.Create.RemoveOrphans:
+				stopping[name] = true
+			case enabled, slices.Contains(opts.Disabled, name), !unselected && opts.Create.RemoveOrphans:
 				holders = append(holders, ctr)
-				stopping[ctr.Service] = true
+				stopping[name] = true
 			default:
-				kept = append(kept, ctr.Name)
+				kept = append(kept, nameOf(ctr))
 			}
 		}
 		for _, ctr := range runs {
 			// The scheduler of a CronJob removes its tasks when it stops.
 			if !stopping[ctr.Labels[schedulerLabel]] {
-				kept = append(kept, ctr.Name)
+				kept = append(kept, nameOf(ctr))
 			}
 		}
 		if len(kept) > 0 {
@@ -250,7 +248,29 @@ func (c *Client) networkHolders(ctx context.Context, project *types.Project, opt
 	return holders, nil
 }
 
-func isOneOff(ctr api.ContainerSummary) bool {
+// projectContainers does not use Ps, which inspects every container and fails if one is removed meanwhile,
+// as the finished tasks of CronJobs are.
+func (c *Client) projectContainers(ctx context.Context, projectName string) ([]container.Summary, error) {
+	list, err := c.dockerCli.Client().ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+projectName, api.ConfigHashLabel),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	return list.Items, nil
+}
+
+func serviceOf(ctr container.Summary) string { return ctr.Labels[api.ServiceLabel] }
+
+func nameOf(ctr container.Summary) string {
+	if len(ctr.Names) == 0 {
+		return ctr.ID
+	}
+	return strings.TrimPrefix(ctr.Names[0], "/")
+}
+
+func isOneOff(ctr container.Summary) bool {
 	value, ok := ctr.Labels[api.OneoffLabel]
 	return ok && value != "False"
 }
@@ -288,20 +308,20 @@ func addressAvailable(addr netip.Addr, live network.Inspect) bool {
 	})
 }
 
-func (c *Client) jobContainers(ctx context.Context, projectName string, services []string) ([]api.ContainerSummary, error) {
-	containers, err := c.Ps(ctx, projectName, true)
+func (c *Client) jobContainers(ctx context.Context, projectName string, services []string) ([]container.Summary, error) {
+	containers, err := c.projectContainers(ctx, projectName)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(containers, func(ctr api.ContainerSummary) bool {
-		return ctr.Labels[api.OneoffLabel] != "False" || !slices.Contains(services, ctr.Service)
+	return slices.DeleteFunc(containers, func(ctr container.Summary) bool {
+		return isOneOff(ctr) || !slices.Contains(services, serviceOf(ctr))
 	}), nil
 }
 
 // anyStarted assumes that a container started if the containers cannot be listed.
 func (c *Client) anyStarted(ctx context.Context, projectName string, services []string) bool {
 	containers, err := c.jobContainers(ctx, projectName, services)
-	return err != nil || slices.ContainsFunc(containers, func(ctr api.ContainerSummary) bool {
+	return err != nil || slices.ContainsFunc(containers, func(ctr container.Summary) bool {
 		return ctr.State != container.StateCreated
 	})
 }
@@ -312,9 +332,14 @@ func (c *Client) waitForExit(ctx context.Context, project *types.Project, servic
 		return err
 	}
 	for _, name := range services {
-		if service := project.Services[name]; service.GetScale() > 0 &&
-			!slices.ContainsFunc(containers, func(ctr api.ContainerSummary) bool { return ctr.Service == name }) {
-			return fmt.Errorf("service %q has no container", name)
+		service, found := project.Services[name], 0
+		for _, ctr := range containers {
+			if serviceOf(ctr) == name {
+				found++
+			}
+		}
+		if found < service.GetScale() {
+			return fmt.Errorf("service %q has %d of %d containers", name, found, service.GetScale())
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -331,7 +356,7 @@ func (c *Client) waitForExit(ctx context.Context, project *types.Project, servic
 	return nil
 }
 
-func (c *Client) waitContainer(ctx context.Context, ctr api.ContainerSummary) error {
+func (c *Client) waitContainer(ctx context.Context, ctr container.Summary) error {
 	wait := c.dockerCli.Client().ContainerWait(ctx, ctr.ID, client.ContainerWaitOptions{})
 	select {
 	case err := <-wait.Error:
@@ -341,7 +366,7 @@ func (c *Client) waitContainer(ctx context.Context, ctr api.ContainerSummary) er
 			return errors.New(result.Error.Message)
 		}
 		if result.StatusCode != 0 {
-			return fmt.Errorf("service %q exited with code %d", ctr.Service, result.StatusCode)
+			return fmt.Errorf("service %q exited with code %d", serviceOf(ctr), result.StatusCode)
 		}
 		return nil
 	}
