@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -17,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/spf13/cobra"
+	"github.com/yp05327/teachart/internal/query"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
 	"github.com/yp05327/teachart/pkg/repo"
@@ -26,8 +26,6 @@ import (
 var versionQueryTimeout = 30 * time.Second
 
 const noVersionTags = "the source has no version tags"
-
-var urlUserInfo = regexp.MustCompile(`(://)[^\s"]*@`)
 
 type chartVersion struct {
 	version    string
@@ -102,10 +100,6 @@ func queryVersions(ctx context.Context, global *options.GlobalOptions, chart *op
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("timed out after %s: %w", versionQueryTimeout, err)
 	}
-	// A URL given as the chart name is repeated in some errors.
-	if text := err.Error(); urlUserInfo.MatchString(text) {
-		return nil, errors.New(urlUserInfo.ReplaceAllString(text, "$1"))
-	}
 	return nil, err
 }
 
@@ -160,7 +154,7 @@ func gitRemoteURL(global *options.GlobalOptions, name string) (string, error) {
 	}
 	path, err := manager.Path(name)
 	if errors.Is(err, repo.ErrInvalidName) {
-		return "", fmt.Errorf("`%s` is neither an existing path nor a valid repo name", name)
+		return "", fmt.Errorf("`%s` is neither an existing path nor a valid repo name", query.PublicURL(name))
 	}
 	if err != nil {
 		return "", err

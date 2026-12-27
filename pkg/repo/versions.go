@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/yp05327/teachart/internal/query"
 	"github.com/yp05327/teachart/pkg/app"
 )
 
@@ -43,14 +42,14 @@ func ListRemoteTags(ctx context.Context, url string, auth transport.AuthMethod) 
 		return nil, errors.New("invalid Git repository URL")
 	}
 	r := &RemoteTags{url: url, auth: auth, targets: make(map[string]plumbing.Hash)}
-	refs, err := runWithContext(ctx, func() ([]*plumbing.Reference, error) {
+	refs, err := query.Await(ctx, func() ([]*plumbing.Reference, error) {
 		return r.remote(nil).ListContext(ctx, &git.ListOptions{Auth: auth, PeelingOption: git.AppendPeeled})
 	})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return r, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list remote Git tags: %w", publicError(err))
+		return nil, fmt.Errorf("list remote Git tags: %w", r.publicError(err))
 	}
 	for _, ref := range refs {
 		if !ref.Name().IsTag() {
@@ -108,7 +107,7 @@ func (r *RemoteTags) Versions(ctx context.Context, candidates []TagCandidate) (*
 		}
 		fetched, err := r.fetchCommits(ctx, pending)
 		if err != nil {
-			return nil, fmt.Errorf("fetch remote Git tags: %w", publicError(err))
+			return nil, fmt.Errorf("fetch remote Git tags: %w", r.publicError(err))
 		}
 		maps.Copy(commits, fetched)
 		tags = slices.DeleteFunc(tags, func(tag TagCandidate) bool {
@@ -178,7 +177,7 @@ func (r *RemoteTags) fetchCommits(ctx context.Context, names []string) (map[stri
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	return runWithContext(ctx, func() (map[string]*object.Commit, error) {
+	return query.Await(ctx, func() (map[string]*object.Commit, error) {
 		// Also remove what an abandoned fetch writes after the caller has returned.
 		defer func() { _ = os.RemoveAll(dir) }()
 		repo, err := git.PlainInit(dir, true)
@@ -211,55 +210,7 @@ func (r *RemoteTags) fetchCommits(ctx context.Context, names []string) (map[stri
 	})
 }
 
-// runWithContext returns soon after ctx ends even if fn does not, because go-git connects to SSH
-// and git:// remotes without a context.
-func runWithContext[T any](ctx context.Context, fn func() (T, error)) (T, error) {
-	var zero T
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	type result struct {
-		value T
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		value, err := fn()
-		done <- result{value, err}
-	}()
-	select {
-	case r := <-done:
-		// go-git drops the context error from some of its errors.
-		if r.err != nil && ctx.Err() != nil {
-			return zero, ctx.Err()
-		}
-		return r.value, r.err
-	case <-ctx.Done():
-		// Give fn a moment to close its files, so that they can be removed on Windows.
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-		}
-		return zero, ctx.Err()
-	}
-}
-
-var urlUserInfo = regexp.MustCompile(`(://)[^\s"]*@`)
-
-// redactedError hides its cause from errors.As and errors.Unwrap, since the cause holds the credentials.
-type redactedError struct {
-	cause error
-}
-
-func (e redactedError) Error() string {
-	return urlUserInfo.ReplaceAllString(e.cause.Error(), "$1")
-}
-
-func (e redactedError) Is(target error) bool {
-	return errors.Is(e.cause, target)
-}
-
-func publicError(err error) error {
+func (r *RemoteTags) publicError(err error) error {
 	// go-git appends the server's response body to these errors.
 	for _, cause := range []error{transport.ErrAuthenticationRequired, transport.ErrAuthorizationFailed, transport.ErrRepositoryNotFound} {
 		if errors.Is(err, cause) {
@@ -269,5 +220,5 @@ func publicError(err error) error {
 	if isAuthError(err) {
 		return transport.ErrAuthenticationRequired
 	}
-	return redactedError{err}
+	return query.RedactError(err, r.url)
 }

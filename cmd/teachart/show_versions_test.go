@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/cgi"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/stretchr/testify/assert"
@@ -386,11 +388,75 @@ func TestVersionsRedactsURL(t *testing.T) {
 			assert.Contains(t, out, "Update check failed: ")
 		})
 	}
+	t.Run("unescaped password", func(t *testing.T) {
+		for _, url := range []string{
+			"http://localhost:1/url-s3cret@example.org",
+			"http://localhost:1?url-s3cret@example.org",
+			"http://url-user:url-s3cret@localhost:1/url-s3cret@example.org",
+		} {
+			f.setRemote(url + "/demo.git")
+			for _, args := range [][]string{{"demo"}, {"demo", "--repo", url}} {
+				out, err := executeRoot(t, append([]string{"show", "versions"}, args...)...)
+				check(t, out, err)
+				assert.NotContains(t, err.Error(), "localhost")
+				assert.NotContains(t, err.Error(), "dial")
+			}
+		}
+	})
+	t.Run("as a local path", func(t *testing.T) {
+		out, err := executeRoot(t, "show", "versions", "--dir", "https://url-user:url-s3/cret@example.org/demo")
+		check(t, out, err)
+		assert.NotContains(t, err.Error(), "url-s3")
+	})
 	t.Run("as the chart name", func(t *testing.T) {
 		out, err := executeRoot(t, "show", "versions", "https://url-user:url-s3cret@example.org/demo.git")
 		check(t, out, err)
 		assert.ErrorContains(t, err, "https://example.org/demo.git")
+		out, err = executeRoot(t, "show", "versions", "https://url-user:url-s3cret@example.org/demo", "--repo", newIndexServer(t).url)
+		check(t, out, err)
+		assert.ErrorContains(t, err, "https://example.org/demo")
 	})
+}
+
+func TestVersionsDigestReferenceFailure(t *testing.T) {
+	newFakeDocker(t)
+	isolateHelm(t)
+	stop := make(chan struct{})
+	slow := serveTest(t, func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	})
+	t.Cleanup(func() { close(stop) })
+	denied := serveTest(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	for name, tc := range map[string]struct {
+		server string
+		want   error
+	}{
+		"closed":  {closedServer(t), nil},
+		"denied":  {denied, helmchart.ErrAuth},
+		"timeout": {slow, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "timeout" {
+				original := versionQueryTimeout
+				versionQueryTimeout = 100 * time.Millisecond
+				t.Cleanup(func() { versionQueryTimeout = original })
+			}
+			ref := "oci://" + strings.TrimPrefix(tc.server, "http://") + "/charts/demo@sha256:" + strings.Repeat("a", 64)
+			_, showErr := executeRoot(t, "show", "versions", ref)
+			require.ErrorContains(t, showErr, ref)
+			out, statusErr := recordedProject(t, release.Chart{Source: "oci", Ref: ref}).root("status", "--check-updates")
+			require.Error(t, statusErr)
+			_, reason, _ := strings.Cut(out, "Update check failed: ")
+			assert.Contains(t, reason, ref)
+			if tc.want != nil {
+				require.ErrorIs(t, showErr, tc.want)
+				require.ErrorIs(t, statusErr, tc.want)
+			}
+		})
+	}
 }
 
 func TestShowVersionsControlCharacters(t *testing.T) {

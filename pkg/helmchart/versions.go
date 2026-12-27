@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/yp05327/teachart/internal/query"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/getter"
@@ -30,10 +31,7 @@ const maxRedirects = 10
 // ErrAuth marks a source that refused the request for missing or wrong credentials.
 var ErrAuth = errors.New("access denied, credentials may be missing or wrong")
 
-var (
-	digestSuffix = regexp.MustCompile(`@[A-Za-z0-9+._-]+:[0-9a-fA-F]{32,}$`)
-	urlUserinfo  = regexp.MustCompile(`://[^/\s"]*@`)
-)
+var digestSuffix = regexp.MustCompile(`@[A-Za-z0-9+._-]+:[0-9a-fA-F]{32,}$`)
 
 type ChartVersion struct {
 	// Version is written as in the source and is valid for --version.
@@ -41,9 +39,8 @@ type ChartVersion struct {
 	Prerelease bool
 }
 
-// Versions lists all versions, prereleases included, newest first by semantic version.
-// It always asks the source and ignores s.Version. An OCI repository without
-// compliant tags gives an empty list.
+// Versions lists all versions, prereleases included, newest first by semantic version. It ignores
+// s.Version. An OCI repository without compliant tags gives an empty list.
 func Versions(ctx context.Context, s Source, kind SourceKind) ([]ChartVersion, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
@@ -57,7 +54,7 @@ func Versions(ctx context.Context, s Source, kind SourceKind) ([]ChartVersion, e
 	case SourceOCI:
 		return ociVersions(ctx, s)
 	default:
-		return nil, fmt.Errorf("%q is not a local path, a Helm repository chart or an OCI reference", s.Ref)
+		return nil, fmt.Errorf("%q is not a local path, a Helm repository chart or an OCI reference", query.PublicURL(s.Ref))
 	}
 }
 
@@ -68,7 +65,7 @@ func PinnedReference(ref string) bool {
 }
 
 func localVersions(ctx context.Context, path string) ([]ChartVersion, error) {
-	versions, err := await(ctx, func() ([]string, error) {
+	versions, err := query.Await(ctx, func() ([]string, error) {
 		ch, err := loader.Load(path)
 		if err != nil {
 			return nil, err
@@ -76,7 +73,7 @@ func localVersions(ctx context.Context, path string) ([]ChartVersion, error) {
 		return []string{ch.Metadata.Version}, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the version of chart %s: %w", path, err)
+		return nil, fmt.Errorf("cannot read the version of chart %s: %w", query.PublicURL(path), query.RedactError(err, ""))
 	}
 	return chartVersions(versions), nil
 }
@@ -96,27 +93,31 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 			username, password = repoURL.User.Username(), urlPassword
 		}
 	}
-	action := fmt.Sprintf("cannot list versions of chart %q in Helm repository %s", s.Ref, displayURL(repoURL))
+	// The query can hold an access token.
+	shownURL, _, _ := strings.Cut(query.PublicURL(s.RepoURL), "?")
+	shownURL, _, _ = strings.Cut(shownURL, "#")
+	shownRef := query.PublicURL(s.Ref)
+	action := fmt.Sprintf("cannot list versions of chart %q in Helm repository %s", shownRef, shownURL)
 
 	var index []byte
 	if repoURL.Scheme == "http" || repoURL.Scheme == "https" {
 		index, err = fetchIndex(ctx, repoURL, username, password)
 	} else {
-		index, err = await(ctx, func() ([]byte, error) {
+		index, err = query.Await(ctx, func() ([]byte, error) {
 			return fetchIndexWithPlugin(s, repoURL.Scheme)
 		})
 	}
 	if err != nil {
-		return nil, queryError(ctx, action, err, secrets...)
+		return nil, queryError(ctx, action, err, s.RepoURL, secrets...)
 	}
 
 	indexFile, err := parseIndex(ctx, index)
 	if err != nil {
-		return nil, queryError(ctx, action, err, secrets...)
+		return nil, queryError(ctx, action, err, s.RepoURL, secrets...)
 	}
 	entries := indexFile.Entries[s.Ref]
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("chart %q not found in Helm repository %s", s.Ref, displayURL(repoURL))
+		return nil, fmt.Errorf("chart %q not found in Helm repository %s", shownRef, shownURL)
 	}
 	versions := make([]string, len(entries))
 	for i, entry := range entries {
@@ -215,7 +216,7 @@ func parseIndex(ctx context.Context, index []byte) (*repo.IndexFile, error) {
 	if err := os.WriteFile(path, index, 0o600); err != nil {
 		return nil, err
 	}
-	return await(ctx, func() (*repo.IndexFile, error) {
+	return query.Await(ctx, func() (*repo.IndexFile, error) {
 		return repo.LoadIndexFile(path)
 	})
 }
@@ -226,7 +227,7 @@ func ociVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 		return nil, fmt.Errorf("invalid OCI reference to %q: only a digest can follow \"@\", and credentials are not allowed", repository[at+1:])
 	}
 
-	tags, err := await(ctx, func() ([]string, error) {
+	tags, err := query.Await(ctx, func() ([]string, error) {
 		client, err := newRegistryClient(repository, s.Username, s.Password)
 		if err != nil {
 			return nil, err
@@ -235,7 +236,7 @@ func ociVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	})
 	if err != nil {
 		action := fmt.Sprintf("cannot list versions of %q", s.Ref)
-		return nil, queryError(ctx, action, err, s.Password, s.Username)
+		return nil, queryError(ctx, action, err, "", s.Password, s.Username)
 	}
 	return chartVersions(tags), nil
 }
@@ -263,39 +264,13 @@ func chartVersions(sorted []string) []ChartVersion {
 	return versions
 }
 
-// await stops waiting when ctx ends. fn may outlive the call, so it must not
-// write to variables of the caller.
-func await[T any](ctx context.Context, fn func() (T, error)) (T, error) {
-	type result struct {
-		value T
-		err   error
-	}
-	var zero T
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-
-	done := make(chan result, 1)
-	go func() {
-		value, err := fn()
-		done <- result{value, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case r := <-done:
-		return r.value, r.err
-	}
-}
-
-// queryError keeps only the text of err, because the wrapped errors can hold
-// URLs with credentials. List a password before its user name in secrets, so
-// that a password starting with the user name is replaced as a whole.
-func queryError(ctx context.Context, action string, err error, secrets ...string) error {
+// queryError wraps only ctx errors and ErrAuth, because err can hold credentials. In secrets, list a
+// password before its user name, which it may start with. See query.RedactError for rawURL.
+func queryError(ctx context.Context, action string, err error, rawURL string, secrets ...string) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%s: %w", action, ctxErr)
 	}
-	cause := redact(err.Error(), secrets)
+	cause := redact(query.RedactError(err, rawURL).Error(), secrets)
 	if isAuthError(err) {
 		return fmt.Errorf("%s: %w: %s", action, ErrAuth, cause)
 	}
@@ -317,7 +292,6 @@ func isAuthError(err error) bool {
 }
 
 func redact(text string, secrets []string) string {
-	text = urlUserinfo.ReplaceAllString(text, "://")
 	var pairs []string
 	for _, secret := range secrets {
 		if secret != "" {
@@ -325,13 +299,4 @@ func redact(text string, secrets []string) string {
 		}
 	}
 	return strings.NewReplacer(pairs...).Replace(text)
-}
-
-// displayURL also drops the query, which can hold an access token.
-func displayURL(u *url.URL) string {
-	shown := *u
-	shown.User = nil
-	shown.RawQuery = ""
-	shown.Fragment = ""
-	return shown.String()
 }
