@@ -46,16 +46,23 @@ func roundTripChart(t *testing.T, release, source string) string {
 	return convertChart(t, release, "--strict", compose)
 }
 
+// checkPods checks all matching pods, including failed attempts of a Job and terminating pods.
+func checkPods(t *testing.T, ns, selector, fields, want string) {
+	t.Helper()
+	pods := output(t, kubectl(ns, "get", "pods", "-l", selector, "-o", `jsonpath={range .items[*]}`+fields+`{"\n"}{end}`))
+	for pod := range strings.Lines(pods + "\n") {
+		if got := strings.TrimSpace(pod); got != strings.TrimSpace(want) {
+			t.Fatalf("pod with %s has %q, want %q", selector, got, want)
+		}
+	}
+}
+
 // checkHookJob returns the UID of the Job, which changes when Helm runs the hook again.
 func checkHookJob(t *testing.T, ns, job, account string) string {
 	t.Helper()
 	run(t, kubectl(ns, "wait", "--for=condition=complete", "job/"+job, "--timeout=1m"))
 	uid := output(t, kubectl(ns, "get", "job", job, "-o", "jsonpath={.metadata.uid}"))
-	got := output(t, kubectl(ns, "get", "pods", "-l", "batch.kubernetes.io/controller-uid="+uid, "-o",
-		`jsonpath={range .items[*]}{.status.phase} as {.spec.serviceAccountName}{"\n"}{end}`))
-	if want := "Succeeded as " + account; got != want {
-		t.Fatalf("pods of Job %s: %q, want %q", job, got, want)
-	}
+	checkPods(t, ns, "batch.kubernetes.io/controller-uid="+uid, "account={.spec.serviceAccountName}", "account="+account)
 	return uid
 }
 
@@ -89,14 +96,7 @@ func TestPostInstallAccountOnKind(t *testing.T) {
 func TestPreInstallAccountOnKind(t *testing.T) {
 	testInstallAccount(t, "pre-install", "../data/pre-install-account-chart", "migrate", func(t *testing.T, ns string) {
 		t.Helper()
-		pods := output(t, kubectl(ns, "get", "pods", "-l", "pod-template-hash", "-o",
-			`jsonpath={range .items[*]}account={.spec.serviceAccountName} init={.spec.initContainers[*].name}{"\n"}{end}`))
-		// A pod of the previous release can still be terminating.
-		for pod := range strings.Lines(pods + "\n") {
-			if got, want := strings.TrimSpace(pod), "account=default init="; got != want {
-				t.Fatalf("pod of web has %q, want %q", got, want)
-			}
-		}
+		checkPods(t, ns, "pod-template-hash", "account={.spec.serviceAccountName} init={.spec.initContainers[*].name}", "account=default init=")
 		// can-i exits with 1 when the answer is no.
 		answer, err := kubectl(ns, "auth", "can-i", "list", "pods", "--as=system:serviceaccount:"+ns+":default").Output()
 		if got := string(answer); !strings.HasPrefix(got, "no") {

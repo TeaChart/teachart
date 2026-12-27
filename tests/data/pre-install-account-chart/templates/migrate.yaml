@@ -5,7 +5,8 @@ metadata:
   annotations:
     helm.sh/hook: pre-install
 spec:
-  backoffLimit: 0
+  # The API server can briefly deny access after the RoleBinding is created.
+  backoffLimit: 3
   template:
     spec:
       serviceAccountName: migrate
