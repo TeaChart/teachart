@@ -1,0 +1,6 @@
+apiVersion: v2
+name: post-install-account-chart
+description: Standard Helm chart used to test a post-install hook Job with its own ServiceAccount
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

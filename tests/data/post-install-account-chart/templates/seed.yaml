@@ -1,0 +1,25 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed
+  annotations:
+    helm.sh/hook: post-install
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: seed
+      restartPolicy: Never
+      containers:
+        - name: seed
+          image: {{ .Values.image | quote }}
+          # BusyBox wget cannot verify the API server with the CA file of the cluster.
+          command:
+            - sh
+            - -euc
+            - |
+              account=/var/run/secrets/kubernetes.io/serviceaccount
+              namespace=$(cat "$account/namespace")
+              token=$(cat "$account/token")
+              wget -q -O /dev/null --no-check-certificate --header "Authorization: Bearer $token" \
+                "https://kubernetes.default.svc/api/v1/namespaces/$namespace/pods"

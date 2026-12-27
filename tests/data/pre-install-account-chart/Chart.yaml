@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pre-install-account-chart
+description: Standard Helm chart used to test a pre-install hook Job with its own ServiceAccount
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
