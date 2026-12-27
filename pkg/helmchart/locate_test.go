@@ -101,6 +101,26 @@ func TestLocateFromRepoHidesCredentials(t *testing.T) {
 			require.NoError(t, locate(repoURL, "demo"))
 		})
 	}
+
+	t.Run("chart name", func(t *testing.T) {
+		for name, want := range map[string]string{
+			"https://" + credentials + "@example.org/demo": `cannot fetch chart "https://example.org/demo" (version "latest"): `,
+			"https://" + unescaped + "@example.org/demo":   `cannot fetch chart "[hidden URL]" (version "latest"): `,
+			credentials + "@example.org/demo":              `cannot fetch the given chart (version "latest"): `,
+			"team@example":                                 `cannot fetch chart "team@example" (version "latest"): chart "team@example" not found in ` + served.URL + " repository",
+		} {
+			for _, repository := range []string{repoURL, closed.URL} {
+				err := uses["--repo"](repository, name)
+				requireNoCredentials(t, err)
+				if repository == repoURL {
+					require.ErrorContains(t, err, want)
+				}
+			}
+		}
+		for _, ref := range []string{"oci://example.org/charts/demo", "oci://example.org/charts/demo:1.0.0", "oci://example.org/charts/demo@sha256:" + strings.Repeat("a", 64)} {
+			require.EqualError(t, describeFetchError(ref, "1.0.0", io.EOF), `cannot fetch chart "`+ref+`" (version "1.0.0"): EOF`)
+		}
+	})
 }
 
 func TestNewRegistryClientWithCredentialsStoresNothing(t *testing.T) {

@@ -60,7 +60,7 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	chartURL, err := repo.FindChartInAuthAndTLSAndPassRepoURL(repoURL, username, password, name, version,
 		"", "", "", false, false, getter.All(settings))
 	if err != nil {
-		return "", describeFetchError(name, version, redactURLs(err, repoURL))
+		return "", describeFetchError(name, version, redactURLs(err, repoURL, name))
 	}
 
 	if !sameHost(repoURL, chartURL) {
@@ -68,7 +68,7 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	}
 	located, err := download(chartURL, version, username, password, nil)
 	if err != nil {
-		return "", describeFetchError(name, version, redactURLs(err, repoURL, chartURL))
+		return "", describeFetchError(name, version, redactURLs(err, repoURL, name, chartURL))
 	}
 	return located, nil
 }
@@ -198,5 +198,5 @@ func describeFetchError(name, version string, err error) error {
 	if version == "" {
 		version = "latest"
 	}
-	return fmt.Errorf("cannot fetch chart %q (version %q): %w", name, version, err)
+	return fmt.Errorf("cannot fetch %s (version %q): %w", describeChart("chart %q", name), version, err)
 }
