@@ -54,7 +54,7 @@ func Versions(ctx context.Context, s Source, kind SourceKind) ([]ChartVersion, e
 	case SourceOCI:
 		return ociVersions(ctx, s)
 	default:
-		return nil, fmt.Errorf("%q is not a local path, a Helm repository chart or an OCI reference", query.PublicURL(s.Ref))
+		return nil, fmt.Errorf("%s is not a local path, a Helm repository chart or an OCI reference", describeChart("%q", s.Ref))
 	}
 }
 
@@ -73,15 +73,32 @@ func localVersions(ctx context.Context, path string) ([]ChartVersion, error) {
 		return []string{ch.Metadata.Version}, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the version of chart %s: %w", query.PublicURL(path), query.RedactError(err, ""))
+		var pathErr *os.PathError
+		switch {
+		case !query.HasBareCredentials(path):
+			err = query.RedactError(err, "")
+		case errors.As(err, &pathErr):
+			err = pathErr.Err
+		default:
+			err = query.RedactError(err, path)
+		}
+		return nil, fmt.Errorf("cannot read the version of %s: %w", describeChart("chart %s", path), err)
 	}
 	return chartVersions(versions), nil
 }
 
+func describeChart(format, ref string) string {
+	if query.HasBareCredentials(ref) {
+		return "the given chart"
+	}
+	return fmt.Sprintf(format, query.PublicURL(ref))
+}
+
 func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
-	if scheme, _, _ := strings.Cut(s.RepoURL, "://"); strings.Contains(scheme, "@") {
+	shownChart := describeChart("chart %q", s.Ref)
+	if !query.HasScheme(s.RepoURL) {
 		// Any part of such a value can be a password.
-		return nil, fmt.Errorf("cannot list versions of chart %q in the given Helm repository: the URL must start with a scheme such as \"https://\"", query.PublicURL(s.Ref))
+		return nil, fmt.Errorf("cannot list versions of %s in the given Helm repository: the URL must start with a scheme such as \"https://\"", shownChart)
 	}
 	repoURL, err := url.Parse(s.RepoURL)
 	if err != nil {
@@ -105,8 +122,7 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 		shownURL, _, _ = strings.Cut(shownURL, "#")
 		shownRepo = "Helm repository " + shownURL
 	}
-	shownRef := query.PublicURL(s.Ref)
-	action := fmt.Sprintf("cannot list versions of chart %q in %s", shownRef, shownRepo)
+	action := fmt.Sprintf("cannot list versions of %s in %s", shownChart, shownRepo)
 
 	var index []byte
 	if repoURL.Scheme == "http" || repoURL.Scheme == "https" {
@@ -126,7 +142,7 @@ func repoVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	}
 	entries := indexFile.Entries[s.Ref]
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("chart %q not found in %s%s", shownRef, shownRepo, hint)
+		return nil, fmt.Errorf("%s not found in %s%s", shownChart, shownRepo, hint)
 	}
 	versions := make([]string, len(entries))
 	for i, entry := range entries {

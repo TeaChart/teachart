@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
 
 var (
 	urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"]+`)
+	scheme  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	drive   = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 	digest  = regexp.MustCompile(`^@[A-Za-z0-9+._-]+:[0-9a-fA-F]{32,}([^0-9A-Za-z/]|$)`)
 )
 
@@ -78,6 +81,26 @@ func EscapeHint(repoURL string) string {
 	return `. The URL has an "@" after the first "/", "?" or "#", escape these characters if they belong to the user name or password`
 }
 
+// HasScheme reports whether a valid URL scheme precedes the first "://".
+func HasScheme(rawURL string) bool {
+	before, _, found := strings.Cut(rawURL, "://")
+	return found && scheme.MatchString(before)
+}
+
+// HasBareCredentials reports whether ref may be a URL with a password but without a valid scheme.
+// PublicURL does not hide those.
+func HasBareCredentials(ref string) bool {
+	if HasScheme(ref) {
+		return false
+	}
+	address, _ := cutDigest(ref)
+	if runtime.GOOS == "windows" && drive.MatchString(address) {
+		address = address[len("C:"):]
+	}
+	user, _, found := strings.Cut(address, ":")
+	return found && strings.Contains(address[len(user):], "@")
+}
+
 type redactedError struct {
 	text  string
 	cause error
@@ -88,10 +111,10 @@ func (e *redactedError) Error() string { return e.text }
 func (e *redactedError) Is(target error) bool { return errors.Is(e.cause, target) }
 
 // RedactError hides credentials in URLs, and the cause from errors.As and errors.Unwrap. rawURL is
-// the queried URL, or empty if it cannot hold credentials.
+// the queried URL or path, or empty if it cannot hold credentials in a form that PublicURL misses.
 func RedactError(err error, rawURL string) error {
 	text := urlText.ReplaceAllStringFunc(err.Error(), PublicURL)
-	if hint := EscapeHint(rawURL); hint != "" {
+	if hint := EscapeHint(rawURL); hint != "" || HasBareCredentials(rawURL) {
 		// Part of the credentials may have been used as the host, which errors repeat in many forms.
 		text = "the request failed" + hint
 	}

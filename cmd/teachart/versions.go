@@ -134,7 +134,7 @@ func queryGitVersions(ctx context.Context, global *options.GlobalOptions, chart 
 	}
 	if err != nil {
 		endpoint, endpointErr := transport.NewEndpoint(url)
-		return nil, withAuthHint(fmt.Errorf("repo `%s`: %w", name, err), endpointErr == nil && endpoint.Protocol == "ssh")
+		return nil, withAuthHint(fmt.Errorf("%s: %w", shownRepo(name), err), endpointErr == nil && endpoint.Protocol == "ssh")
 	}
 	versions := &chartVersions{kind: helmchart.SourceGit, tags: tags}
 	for _, tag := range found.Versions {
@@ -157,6 +157,9 @@ func gitRemoteURL(global *options.GlobalOptions, name string) (string, error) {
 		if hint := query.EscapeHint(name); hint != "" {
 			return "", fmt.Errorf("the given Git repository is neither an existing path nor a valid repo name%s", hint)
 		}
+		if query.HasBareCredentials(name) {
+			return "", errors.New("the given chart is neither an existing path nor a valid repo name")
+		}
 		return "", fmt.Errorf("`%s` is neither an existing path nor a valid repo name", query.PublicURL(name))
 	}
 	if err != nil {
@@ -164,16 +167,26 @@ func gitRemoteURL(global *options.GlobalOptions, name string) (string, error) {
 	}
 	remote, err := repo.NewClient(path, repo.NewClientOptions{}).GetRemote()
 	if errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, os.ErrNotExist) {
+		if query.HasBareCredentials(name) {
+			return "", withLegacyErr(manager, errors.New("the given chart is neither an existing path nor an added repo"))
+		}
 		return "", repoNotFoundError(manager, name)
 	}
 	if err != nil {
-		return "", fmt.Errorf("repo `%s`: %w", name, err)
+		return "", fmt.Errorf("%s: %w", shownRepo(name), query.RedactError(err, name))
 	}
 	urls := remote.Config().URLs
 	if len(urls) == 0 {
-		return "", fmt.Errorf("repo `%s` has no remote URL", name)
+		return "", fmt.Errorf("%s has no remote URL", shownRepo(name))
 	}
 	return urls[0], nil
+}
+
+func shownRepo(name string) string {
+	if query.HasBareCredentials(name) {
+		return "the given repo"
+	}
+	return fmt.Sprintf("repo `%s`", name)
 }
 
 func withAuthHint(err error, ssh bool) error {

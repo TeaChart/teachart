@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -428,6 +429,80 @@ func TestVersionsRedactsURL(t *testing.T) {
 		check(t, out, err)
 		assert.ErrorContains(t, err, "https://example.org/demo")
 	})
+}
+
+func TestVersionsHidesCredentialsEverywhere(t *testing.T) {
+	s := newIndexServer(t, "1.0.0")
+	f := newTaggedRepo(t, "v1.0.0")
+	newFakeDocker(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for name, value := range map[string]string{
+		"with scheme":        "http://url-user:url-s3cret@127.0.0.1:1/demo",
+		"oci":                "oci://url-user:url-s3cret@127.0.0.1:1/demo",
+		"oci digest":         "oci://url-user:url-s3cret@127.0.0.1:1/demo" + digest,
+		"without scheme":     "url-user:url-s3cret@127.0.0.1:1/demo",
+		"without path":       "url-user:url-s3cret@127.0.0.1",
+		"digest":             "url-user:url-s3cret@127.0.0.1:1/demo" + digest,
+		"one slash":          "https:/url-user:url-s3cret@127.0.0.1:1/demo",
+		"two slashes":        "//url-user:url-s3cret@127.0.0.1:1/demo",
+		"late at":            "http://url-user:url-s3cret@127.0.0.1:1/none?token=url-s3cret@url-s3cret",
+		"password with /":    "http://url-user:url-s3cret/url-s3cret@127.0.0.1:1/demo",
+		"password with :":    "http://url-user:url-s3cret:url-s3cret@127.0.0.1:1/demo",
+		"password with ://":  "http://url-user:url-s3cret://url-s3cret@127.0.0.1:1/demo",
+		"no scheme and /":    "url-user:url-s3cret/url-s3cret@127.0.0.1:1/demo",
+		"no scheme and :":    "url-user:url-s3cret:url-s3cret@127.0.0.1:1/demo",
+		"no scheme and ://":  "url-user:url-s3cret://url-s3cret@127.0.0.1:1/demo",
+		"another URL inside": "url-user:url-s3cret@127.0.0.1:1/demo?next=http://example.org",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := func(use, out string, err error) {
+				t.Helper()
+				require.Error(t, err, use)
+				for _, secret := range []string{"url-user", "url-s3cret"} {
+					assert.NotContains(t, out+err.Error(), secret, use)
+				}
+			}
+			for use, args := range map[string][]string{
+				"chart":           {value},
+				"chart in repo":   {value, "--repo", s.url},
+				"chart, bad repo": {value, "--repo", "charts"},
+				"dir":             {"--dir", value},
+				"repo":            {"demo", "--repo", value},
+			} {
+				out, err := executeRoot(t, append([]string{"show", "versions"}, args...)...)
+				check(use, out, err)
+			}
+			f.setRemote(value)
+			out, err := executeRoot(t, "show", "versions", "demo")
+			check("remote", out, err)
+			out, err = recordedProject(t, release.Chart{Source: "git", ResolvedCommit: strings.Repeat("a", 40)}).root("status", "--check-updates")
+			check("remote in status", out, err)
+			assert.Contains(t, out, "Update check failed: ")
+		})
+	}
+}
+
+func TestVersionsShowsNamesWithAt(t *testing.T) {
+	newRepoFixture(t, "main")
+	isolateHelm(t)
+	for _, name := range []string{"git@127.0.0.1:team/demo", "./team@example/demo"} {
+		_, err := executeRoot(t, "show", "versions", name)
+		require.EqualError(t, err, "`"+name+"` is neither an existing path nor a valid repo name")
+	}
+	missing := filepath.Join(t.TempDir(), "team@example")
+	_, err := executeRoot(t, "show", "versions", "--dir", missing)
+	require.ErrorContains(t, err, "chart "+missing+": ")
+
+	t.Chdir(t.TempDir())
+	names := []string{"team@example"}
+	if runtime.GOOS != "windows" {
+		names = append(names, "user:team@example")
+	}
+	for _, name := range names {
+		addChartFile(t, name, "Chart.yaml", demoMetadata("1.0.0"))
+		assert.Equal(t, "VERSION  NOTE\n1.0.0\n", showVersions(t, name))
+	}
 }
 
 func TestVersionsHidesURLWithLateAt(t *testing.T) {

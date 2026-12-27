@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,31 @@ func TestPublicURL(t *testing.T) {
 		"https://user:x" + digest + "@example.org/d": "https://example.org/d",
 	} {
 		require.Equal(t, want, PublicURL(raw), raw)
+	}
+}
+
+func TestHasBareCredentials(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for ref, want := range map[string]bool{
+		"user:secret@example.org/demo":           true,
+		"user:se/cr:et@example.org/demo":         true,
+		"https:/user:secret@example.org/demo":    true,
+		"//user:secret@example.org/demo":         true,
+		"user:secret@example.org/?next=http://a": true,
+		"user:se://cret@example.org/demo":        true,
+		"user:secret@example.org/demo" + digest:  true,
+		"demo":                                   false,
+		"charts/team@example":                    false,
+		"git@example.org:team/demo":              false,
+		"example.org:5000/demo" + digest:         false,
+		"https://user:secret@example.org/demo":   false,
+		`C:\charts\team@example`:                 runtime.GOOS != "windows",
+	} {
+		require.Equal(t, want, HasBareCredentials(ref), ref)
+	}
+	require.True(t, HasScheme("s3://charts"))
+	for _, raw := range []string{"charts", "u1:pw://1@host/c", "3s://charts", "://charts"} {
+		require.False(t, HasScheme(raw), raw)
 	}
 }
 
