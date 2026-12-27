@@ -216,6 +216,7 @@ teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
 `upgrade` 默认沿用安装记录中的 chart、版本或提交、服务选择和 values。使用 `--reset-values` 可在应用新值前丢弃已保存的 values。升级和回滚时 `--remove-orphans` 默认为 `true`。加上 `--dry-run` 只[预览变化](#预览升级)，不执行升级。
+对于标准 Helm chart，它还会运行 chart 中的升级 Job（例如数据库迁移），见[钩子 Job](#钩子-job)。
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -322,6 +323,7 @@ files/secret-web/token.txt: changed (content hidden)
 - 如果项目是用没有历史功能的旧版 TeaChart 安装的，下一次成功升级之前没有可比较的内容。在此之前，可用 `teachart template` 查看新的渲染结果。
 - `helm upgrade --dry-run` 输出完整的渲染结果，而 TeaChart 输出差异。要查看完整内容，请使用 `teachart template`。
 - 获取 chart 时可能会访问网络，并更新项目目录以外的 chart 缓存或仓库检出。
+- 预览不会运行任何 Job。
 - 如果模板使用随机值或当前时间，或者 chart 来源在预览后发生了变化，实际升级可能与预览不同。
 
 #### 历史版本与回滚
@@ -348,6 +350,7 @@ REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  D
 | `pending` | 正在进行，或中途被中断 |
 
 `rollback` 恢复之前某个成功版本的文件并启动其中的服务。回滚不需要下载 chart，结果会保存为一个新版本。
+无论是 `rollback` 还是自动回滚，都不运行[钩子 Job](#钩子-job)，其他服务也不等待它们。
 
 ``` bash
 teachart rollback
@@ -368,9 +371,9 @@ teachart rollback 2 --wait
 teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 ```
 
-- **怎样算失败**：开始改动项目文件之后出现的错误，例如镜像拉取失败、端口冲突或依赖的服务不健康。在此之前的错误（例如渲染失败）不会改动项目，因此无需回滚。
+- **怎样算失败**：开始改动项目文件之后出现的错误，例如镜像拉取失败、端口冲突、依赖的服务不健康或升级 Job 失败。在此之前的错误（例如渲染失败）不会改动项目，因此无需回滚。
 - **配合 `--wait`**：容器崩溃、不健康和等待超时也算失败。不加 `--wait` 时，容器启动后才崩溃，可能不算失败。
-- **一次性 Job**：使用 `--wait` 时，没有被其他服务依赖的 Job 即使以退出码 `0` 结束，也可能被判为失败，从而触发回滚，还可能让回滚自身的等待也失败。
+- **不带钩子的 Job**：使用 `--wait` 时，这类 Job 如果没有被其他服务依赖，即使以退出码 `0` 结束，也可能被判为失败，从而触发回滚，还可能让回滚自身的等待也失败。
 - **结果**：失败的升级在历史中记为 `failed`，历史存满后可能会被清理。回滚保存为一个新版本，命令的退出码仍为非零。如果回滚也失败，会同时显示两个错误和手动恢复的方法。
 - **提前拒绝**：如果当前版本无法恢复，例如没有历史记录，则不会开始升级，直接报错。
 - **不会恢复的内容**：不恢复数据卷中的数据，也不撤销已执行的数据库迁移。回滚时不保留 `--scale` 的值。
@@ -384,7 +387,8 @@ teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 
 回滚有以下限制：
 
-- 不恢复数据卷中的数据。
+- 不恢复数据卷中的数据，也不撤销已执行的数据库迁移。旧版本可能无法使用改动后的数据。
+- 由会跳过升级 Job 的旧版 TeaChart 保存的历史版本没有记录钩子，其中的 `post-install` Job 无法与不带钩子的 Job 区分，因此会重新运行。
 - 不保存镜像。本地没有的镜像会重新拉取，`latest` 这类标签可能已指向更新的镜像。
 - 不保存 `--scale` 的值，需要重新传入。
 - TeaChart 自有格式的 chart 中的 `${VAR}` 使用当前环境变量的值。
@@ -501,6 +505,7 @@ teachart lint ./mychart -p demo
   默认输出目录为 `./<release>-compose`。
   如果目录已存在且非空，命令会失败，除非指定 `--force`。
   警告写入标准错误，标准输出的最后一行是输出目录。
+  如果 chart 含有升级 Job，还会显示运行它们的命令，见[钩子 Job](#钩子-job)。
 - `-p/--project-name` 同时指定 Helm 发布名称和 Compose 项目名称。
   `--namespace`（默认为 `default`）和 `--kube-version` 分别设置 `.Release.Namespace` 和 `.Capabilities.KubeVersion`。
 - 使用 `--strict` 时，只要有资源或字段被跳过，命令就会以非零状态码退出，不会写入文件或启动服务。
@@ -531,7 +536,8 @@ teachart lint ./mychart -p demo
 |---|---|
 | Deployment, StatefulSet, ReplicaSet, Pod | 每个容器对应一个服务。单容器时服务名为 `<workload>`，多容器时为 `<workload>-<container>`。除下文所述的副本拆分情况外，`replicas` 转为 `deploy.replicas`（为 0 时还会设置 `scale: 0`） |
 | DaemonSet | 只有 1 个副本的服务，并显示警告 |
-| Job, `pre-install` / `post-install` 钩子 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully` |
+| Job，包括带安装或升级钩子的 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully`。只带升级钩子的 Job 放在 `helm-upgrade` profile 中，`up` 不会启动它。见“钩子 Job” |
+| 带安装或升级钩子的 ConfigMap、Secret、PersistentVolumeClaim | 以环境变量、文件或卷的形式提供给钩子 Job，见“钩子 Job”。没有钩子 Job 使用时跳过并显示警告 |
 | CronJob | 一个按计划运行任务的 `<cronjob>-scheduler` 服务，以及 `up` 不会启动的任务服务，见“CronJob” |
 | initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
 | `restartPolicy: Always` 的 initContainers（原生 sidecar） | 服务命名方式相同，但使用 `restart: always`，副本数与主容器相同。后续容器依赖它的条件为 `service_started`；如果它的 `startupProbe` 已转换，则为 `service_healthy`，见下文。CronJob 另有规则 |
@@ -573,7 +579,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 执行 `convert --force` 后还需运行 `docker compose up -d`，因为挂载更改后目录名可能改变，而旧目录会立即被删除。
 
 除 CronJob 外，失败的初始化容器会像在 Kubernetes 中一样一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
-为减少失败的尝试，除 `pre-install` Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
+为减少失败的尝试，除 `pre-install` Job 和只带升级钩子的 Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
 不等待的对象包括 Job、自身带有初始化容器的工作负载、副本数为 0 的工作负载，以及 `restartPolicy` 不是 `Always` 的 Pod。
 添加的 `depends_on` 条目使用 `service_healthy` 和 `required: false`，如果被等待的服务变为不健康或退出，Compose 会显示警告并继续。
 只安装指定服务时，也会启动其初始化容器所等待的服务。
@@ -805,6 +811,57 @@ teachart logs nightly-scheduler
 转换回 Helm 时，会恢复原始 CronJob 及其使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对调度服务或任务服务所做的修改不会体现在结果中。
 为此，`compose.yaml` 会按 chart 中的写法，以明文或 base64 形式保存这些 Secret，而 base64 并不是加密。**请将该文件视为敏感文件。**
 
+#### 钩子 Job
+
+teachart 会运行带有以下 `helm.sh/hook` 值的 Job。升级 Job 指带有 `pre-upgrade` 或 `post-upgrade` 的 Job。
+
+| 钩子 | 在哪个命令中运行 | 运行时机 |
+|---|---|---|
+| `pre-install` | `install` | 其他服务启动之前。有多个这类 Job 时，先后顺序不固定 |
+| `post-install` | `install` | 与其他服务一起启动 |
+| `pre-upgrade` | `upgrade` | 新版本启动之前，此时旧容器继续运行 |
+| `post-upgrade` | `upgrade` | 新版本启动之后 |
+
+带有其中多个钩子的 Job，每个钩子各运行一次。不带钩子的 Job 在每次 `install`、`upgrade` 和 `rollback` 时随其他服务启动。
+
+**自 `v0.1.0` 以来的变化：**
+
+- 升级 Job 以前会被跳过，现在会在 `teachart upgrade` 时运行。
+- 只带安装钩子的 Job 不再随升级和回滚重新运行。
+
+`teachart upgrade` 按以下顺序执行，只修改 values 时也一样：
+
+1. 写入新文件，然后逐个运行 `pre-upgrade` Job，按 `helm.sh/hook-weight` 从小到大排列，权重相同时按名称排列。没有权重或权重无效时按 0 处理。
+2. 全部成功后，启动其他服务。使用 `--wait` 时，等待这些服务就绪。
+3. 以同样的方式运行 `post-upgrade` Job。全部成功后，才将本次升级记录为成功。
+
+任何一个 Job 失败，升级都会立即停止，并以非零状态码退出。错误信息包含 Job 名称、钩子和退出码，并说明升级 Job 所做的修改不会撤销。
+
+- `pre-upgrade` Job 失败后，旧容器继续运行，但挂载的配置目录已经是新内容。
+- `post-upgrade` Job 失败后，新版本继续运行。
+- 要回到之前的版本，见[历史版本与回滚](#历史版本与回滚)。要重试，请再次运行 `upgrade`。它会从第一个 Job 重新开始，因此**迁移必须可以安全地重复执行**。
+
+选项和细节：
+
+- `upgrade SERVICE...` 会运行所有 `pre-upgrade` Job，但只运行你指定的 `post-upgrade` Job，并列出没有运行的 Job。如果只指定了钩子 Job，则不启动其他服务。`install` 不接受只带升级钩子的 Job 的名称，会报错。
+- `upgrade --no-start` 不运行升级 Job，并显示提示。
+- `--wait-timeout` 分别限制每个升级 Job 的运行时间，未设置时不限时。超时或按下 Ctrl+C 时，当前 Job 会停止，升级失败。
+- 无论 `backoffLimit` 是多少，每个 Job 都只尝试一次。升级 Job 不等待项目中的其他服务。
+- 升级 Job 的容器会保留到下次运行或卸载，因此可用 `teachart logs <service>` 查看输出。`helm.sh/hook-delete-policy` 在 Compose 中不起作用。
+- 有多个同名的 ConfigMap、Secret 或 PVC 时，钩子 Job 优先使用与自己钩子相同的一份，其次使用不带钩子的一份。
+- 模板始终按安装渲染，因此 chart 中只在 `.Release.IsUpgrade` 为 true 时才渲染的 Job 不会运行。
+
+对于用 `teachart convert` 导出的项目，请按显示的顺序自行运行升级 Job，例如：
+
+``` bash
+docker compose run --rm pre-migrate
+docker compose up -d
+docker compose run --rm post-migrate
+```
+
+同时带有安装钩子的 Job 不需要单独运行，因为 `docker compose up` 会启动它们。每次执行该命令，都会重新运行所有带安装钩子的 Job。
+与 CronJob 一样，`compose.yaml` 中包含只带升级钩子的 Job 所用的 Secret，请将其视为敏感文件。
+
 #### 副本和环境变量
 
 多副本 StatefulSet 会拆分为 `db-0`、`db-1` 等服务。每个副本都有自己的主机名、与 `volumeClaimTemplates` 对应的命名卷，
@@ -886,6 +943,8 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `configs`（`file` 或 `content`）、`secrets`（`file`） | ConfigMap 或 Secret，挂载到 `target`，分别默认为 `/<name>` 或 `/run/secrets/<name>`。优先使用显式 `mode`，否则 `.sh` 为 `0755`，其他文件为 `0444`。由 Helm 转换而来的服务改用 Kubernetes 默认值 `0644` |
 | `--ingress` 添加的代理 | 连同其端口、配置和卷一起省略。还原原有的 Ingress 及其全部注解，以及来自 chart 的 TLS Secret |
 | CronJob 的调度服务和任务服务 | 省略，并还原原有的 CronJob，见“CronJob” |
+| 只带升级钩子的 Job | 还原原有的 Job，包括钩子、权重、删除策略，以及它使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对其服务所做的修改不会体现在结果中 |
+| 带安装钩子的 Job | 按上文 `restart: "no"` 的规则转为 initContainer 或 Job |
 
 #### `x-kubernetes`
 
@@ -916,6 +975,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` 指定 Pod 账号。`environment` 合并字符串环境变量并覆盖同名值。`excludeVolumes` 按容器内路径排除挂载，不算跳过。`files` 将额外目标路径映射到 ConfigMap 文件内容 |
 | 同一服务 | `composeOnly` 是可选布尔值，默认为 `false`。设为 `true` 时，生成的 chart 会省略此服务和所有指向它的 `depends_on` 条目，两者都不算跳过 |
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
+| 同一服务 | `hook` 标记属于钩子 Job 的服务，供 `upgrade` 和 `rollback` 识别。由 Helm → Compose 转换写入，包含 `job`（`<namespace>/<name>`）、`types`（`pre-install`、`post-install`、`pre-upgrade`、`post-upgrade` 的列表）和 `weight`（默认为 0） |
 | 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查，以及原生 sidecar 的所有健康检查（包括 `exec`）带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理，但保存了 `startupProbe` 的 sidecar 除外 |
 | 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 `spec.tls` 引用的 chart 中的 Secret。每项包含 `name`、`data`（Secret 的键到顶层 Compose secret 名称的映射，Secret 没有数据时为 `{}`）和可选的 `type`（默认为 `kubernetes.io/tls`）。teachart 按文件的当前内容还原这些 Secret。`data` 为 `{}` 的项不会还原，仅用于在另一个 Secret 与其同名但内容不同时让转换报错并退出。`manifest: true` 表示该 Secret 也保存在 `x-kubernetes.manifests` 中（例如 CronJob 使用的 Secret），文件有改动时会更新其中的 Secret。没有此标记时，如果 `manifests` 中同名 Secret 的内容不同，转换会报错并退出 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
@@ -928,13 +988,13 @@ x-kubernetes:
 | 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
 | 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None`。`publishNotReadyAddresses: true` 为未就绪的 Pod 保留 DNS 记录 |
-| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC |
+| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob 和每个只带升级钩子的 Job、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
 | 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果恢复的 CronJob 使用该 PVC，teachart 会设置该字段，即使该 CronJob 被跳过、没有服务挂载该卷 |
 
-将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets` 等新字段，会报错退出。
+将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook` 等新字段，会报错退出。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
@@ -1010,7 +1070,9 @@ make test-e2e-kind
 | CronJob 使用 `@every`，或 `schedule`、`timeZone` 无效 | 跳过该 CronJob 并保存到 `manifests` |
 | CronJob 的 `completions` 或 `parallelism` 大于 1，或使用 `status.podIP` | 跳过该字段或变量 |
 | 含原生 sidecar 的 Job | 提示。Job 结束后 sidecar 会继续运行，需要手动停止 |
-| 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源 | 跳过并保存到 `manifests`，非测试的 `pre-install` 和 `post-install` Job 除外。`lookup` 返回空结果 |
+| 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源，例如 `pre-delete` 和 `pre-rollback` Job 或钩子 ServiceAccount | 跳过并保存到 `manifests`，但带安装或升级钩子的非测试 Job，以及这些 Job 使用的带同类钩子的 ConfigMap、Secret 和 PVC 除外。`lookup` 返回空结果 |
+| 钩子 Job 对应多个同名但内容不同的钩子 ConfigMap、Secret 或 PVC | 使用带升级钩子的一份并显示警告，`--strict` 会失败 |
+| 依赖 `.Release.IsUpgrade` 的模板 | 始终按安装渲染，见“钩子 Job” |
 | ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
 | 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |

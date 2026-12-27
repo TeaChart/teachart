@@ -216,6 +216,7 @@ teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
 `upgrade` reuses the recorded chart, version or commit, service selection and values unless overridden. Use `--reset-values` to discard saved values before applying new ones. Orphan removal defaults to `true` on upgrade and rollback. Add `--dry-run` to [preview the changes](#preview-an-upgrade) without upgrading.
+For standard Helm charts, it also runs the chart's upgrade Jobs, such as database migrations, see [Hook Jobs](#hook-jobs).
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -322,6 +323,7 @@ Also note:
 - For projects installed by a TeaChart version without the history feature, there is nothing to compare with until the next successful upgrade. Until then, use `teachart template` to see the new output.
 - `helm upgrade --dry-run` prints the full rendered output, while TeaChart prints the differences. Use `teachart template` for the full output.
 - Fetching a chart may use the network and update the chart cache or repository checkout outside the project directory.
+- A preview does not run any Jobs.
 - The real upgrade can differ from the preview if templates use random values or the current time, or if the chart source changes in between.
 
 #### History and rollback
@@ -348,6 +350,7 @@ REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  D
 | `pending` | In progress, or interrupted before it finished |
 
 `rollback` restores the files of an earlier successful revision and starts its services. It does not download the chart, and it saves the result as a new revision.
+Neither `rollback` nor an automatic rollback runs [hook Jobs](#hook-jobs), and the other services do not wait for them.
 
 ``` bash
 teachart rollback
@@ -368,9 +371,9 @@ Add `--rollback-on-failure` (off by default) to return to that revision automati
 teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 ```
 
-- **What counts as a failure:** an error after the upgrade starts changing project files, such as a failed image pull, a port conflict or an unhealthy dependency. Earlier errors, such as a render error, leave the project unchanged, so no rollback is needed.
+- **What counts as a failure:** an error after the upgrade starts changing project files, such as a failed image pull, a port conflict, an unhealthy dependency or a failed upgrade Job. Earlier errors, such as a render error, leave the project unchanged, so no rollback is needed.
 - **With `--wait`:** crashes, unhealthy containers and wait timeouts also count. Without it, a container that crashes after starting may not count as a failure.
-- **One-off Jobs:** with `--wait`, a Job that no other service depends on can be treated as failed even when it exits with `0`. This triggers the rollback and can also make the rollback's own wait fail.
+- **Jobs without a hook:** with `--wait`, such a Job can be treated as failed even when it exits with `0`, if no other service depends on it. This triggers the rollback and can also make the rollback's own wait fail.
 - **Result:** the failed upgrade is recorded in the history as `failed`, and may be removed once the history is full. The rollback is saved as a new revision, and the command still exits with a non-zero code. If the rollback fails too, both errors are shown together with how to recover manually.
 - **Refused up front:** the upgrade does not start if the current revision cannot be restored, for example because it has no history.
 - **Not restored:** data in volumes is not restored and database migrations are not undone. `--scale` values are not kept in the rollback.
@@ -384,7 +387,8 @@ For projects installed by a TeaChart version without this feature, the history s
 
 A rollback has these limits:
 
-- Data in volumes is not restored.
+- Data in volumes is not restored, and database migrations are not undone. The older version may not work with the changed data.
+- Revisions saved by a TeaChart version that skipped upgrade Jobs do not record hooks. Their `post-install` Jobs cannot be told apart from Jobs without a hook, so they run again.
 - Images are not stored. A missing image is pulled, and a tag such as `latest` may now point to a newer image.
 - `--scale` values are not saved. Pass them again.
 - `${VAR}` in TeaChart charts uses the current environment.
@@ -501,6 +505,7 @@ teachart lint ./mychart -p demo
   The default output directory is `./<release>-compose`.
   It fails if the directory exists and is not empty, unless `--force` is set.
   Warnings are written to stderr. The last line on stdout is the output directory.
+  For charts with upgrade Jobs, it also prints the commands to run them, see [Hook Jobs](#hook-jobs).
 - `-p/--project-name` is both the Helm release name and the compose project name.
   `--namespace` (default `default`) and `--kube-version` set `.Release.Namespace` and `.Capabilities.KubeVersion`.
 - `--strict` makes any skipped resource or field fail with a non-zero exit code. Nothing is written or started.
@@ -531,7 +536,8 @@ teachart lint ./mychart -p demo
 |---|---|
 | Deployment, StatefulSet, ReplicaSet, Pod | One service per container, named `<workload>` or `<workload>-<container>`. `replicas` becomes `deploy.replicas` (0 also sets `scale: 0`) unless replicas are split as described below |
 | DaemonSet | A service with 1 replica, with a warning |
-| Job, `pre-install` / `post-install` hook Job | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully` |
+| Job, including Jobs with an install or upgrade hook | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully`. A Job with only upgrade hooks is in the `helm-upgrade` profile, so `up` does not start it. See "Hook Jobs" |
+| ConfigMap, Secret or PersistentVolumeClaim with an install or upgrade hook | Available to hook Jobs as environment variables, files or volumes, see "Hook Jobs". Skipped with a warning if no hook Job uses it |
 | CronJob | A service `<cronjob>-scheduler` that runs the task on schedule, and task services that `up` does not start, see "CronJobs" |
 | initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
 | initContainers with `restartPolicy: Always` (native sidecars) | A service with the same naming, but with `restart: always` and the same number of replicas as the main container. Later containers depend on it with condition `service_started`, or `service_healthy` if its `startupProbe` is converted, see below. CronJobs have their own rules |
@@ -578,7 +584,7 @@ After `convert --force`, also run `docker compose up -d`, because a changed moun
 
 Except in CronJobs, a failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
 read the reason with `teachart logs` and clean up with `teachart uninstall`. To avoid failed attempts, the first init container of each workload except
-a `pre-install` Job waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
+`pre-install` Jobs and Jobs with only upgrade hooks waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
 workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The added `depends_on` entries use `service_healthy` with
 `required: false`, so if a service becomes unhealthy or exits, Compose prints a warning and continues.
 Installing only selected services also starts the services that their init containers wait for.
@@ -812,6 +818,57 @@ If Docker becomes unreachable later, the scheduler waits. After about 5 minutes 
 Converting back to Helm restores the original CronJob with its ConfigMaps, Secrets and PVCs. Changes you make to the scheduler or task services in `compose.yaml` are not included.
 For this purpose, `compose.yaml` contains the Secrets as the chart defines them, in plain text or base64. Base64 is not encryption. **Treat the file as sensitive.**
 
+#### Hook Jobs
+
+teachart runs Jobs with these `helm.sh/hook` values. An upgrade Job is one with `pre-upgrade` or `post-upgrade`.
+
+| Hook | Runs on | When |
+|---|---|---|
+| `pre-install` | `install` | Before the other services start. The order of several such Jobs is not fixed |
+| `post-install` | `install` | Together with the other services |
+| `pre-upgrade` | `upgrade` | Before the new version starts, while the old containers keep running |
+| `post-upgrade` | `upgrade` | After the new version has started |
+
+A Job with several of these hooks runs once for each. Jobs without a hook start with the other services on every `install`, `upgrade` and `rollback`.
+
+**Changes since `v0.1.0`:**
+
+- Upgrade Jobs, which used to be skipped, now run on `teachart upgrade`.
+- Jobs with only install hooks no longer rerun on upgrade and rollback.
+
+`teachart upgrade` proceeds in this order, even if only values change:
+
+1. Write the new files, then run the `pre-upgrade` Jobs one at a time, by `helm.sh/hook-weight` from low to high and then by name. A missing or invalid weight counts as 0.
+2. When all of them have succeeded, start the other services. With `--wait`, wait until they are ready.
+3. Run the `post-upgrade` Jobs in the same way. Only when all have succeeded is the upgrade recorded as successful.
+
+If a Job fails, the upgrade stops at once and exits with a non-zero code. The error names the Job, the hook and the exit code, and points out that changes made by upgrade Jobs are not undone.
+
+- After a failed `pre-upgrade` Job, the old containers keep running, but mounted configuration directories already have the new content.
+- After a failed `post-upgrade` Job, the new version keeps running.
+- To return to the previous version, see [History and rollback](#history-and-rollback). To retry, run `upgrade` again. It starts from the first Job, so **migrations must be safe to repeat**.
+
+Options and details:
+
+- `upgrade SERVICE...` runs all `pre-upgrade` Jobs, but only the `post-upgrade` Jobs you name. It lists those that were not run. If you name only hook Jobs, no other services are started. `install` rejects the name of a Job with only upgrade hooks.
+- `upgrade --no-start` does not run upgrade Jobs and prints a notice.
+- `--wait-timeout` limits each upgrade Job separately. Without it, there is no limit. On a timeout or Ctrl+C, the current Job is stopped and the upgrade fails.
+- Each Job is tried once, whatever its `backoffLimit`. Upgrade Jobs do not wait for other services of the project.
+- The container of an upgrade Job is kept until its next run or the uninstall, so `teachart logs <service>` shows its output. `helm.sh/hook-delete-policy` has no effect in Compose.
+- If several ConfigMaps, Secrets or PVCs have the same name, a hook Job uses the one that shares its hook, then the one without a hook.
+- Templates are always rendered as an install, so a Job that the chart renders only when `.Release.IsUpgrade` is true does not run.
+
+In a project exported with `teachart convert`, run the upgrade Jobs yourself in the printed order, for example:
+
+``` bash
+docker compose run --rm pre-migrate
+docker compose up -d
+docker compose run --rm post-migrate
+```
+
+Jobs that also have an install hook are not run separately, because `docker compose up` starts them. It reruns all Jobs with an install hook every time.
+As with CronJobs, `compose.yaml` contains the Secrets of Jobs with only upgrade hooks. Treat it as sensitive.
+
 #### Replicas and environment variables
 
 A multi-replica StatefulSet expands into `db-0`, `db-1`, etc. Each replica gets its own hostname,
@@ -895,6 +952,8 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `configs` (`file` or `content`), `secrets` (`file`) | ConfigMap or Secret at `target`, default `/<name>` or `/run/secrets/<name>` respectively. Explicit `mode` wins, otherwise `0755` for `.sh` and `0444` for other files. Services converted from Helm use the Kubernetes default `0644` instead |
 | Proxy added by `--ingress` | Omitted with its ports, configuration and volume. The original Ingresses return with all their annotations, together with the TLS Secrets that came from the chart |
 | Scheduler and task services of a CronJob | Omitted. The original CronJob returns, see "CronJobs" |
+| Job with only upgrade hooks | The original Job returns with its hooks, weight, delete policy, ConfigMaps, Secrets and PVCs. Changes to its service in `compose.yaml` are not included |
+| Job with an install hook | Follows the rule for `restart: "no"` above and becomes an initContainer or a Job |
 
 #### `x-kubernetes`
 
@@ -925,6 +984,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` selects the pod account. `environment` merges string values and wins on duplicate keys. `excludeVolumes` omits listed container paths without counting a skip. `files` maps extra target paths to ConfigMap contents |
 | Same service | `composeOnly` is an optional boolean (default `false`). When `true`, teachart omits this service and all `depends_on` entries pointing to it from the chart. Neither omission counts as a skip |
 | Same service | `composeOnlyDependsOn` lists `depends_on` entries that only set the startup order in Compose. teachart omits them from the chart without counting a skip, prints a notice if the service was deleted and ignores names that are not in `depends_on` |
+| Same service | `hook` marks a service of a hook Job, so that `upgrade` and `rollback` recognize it. Helm → Compose sets `job` (`<namespace>/<name>`), `types` (list of `pre-install`, `post-install`, `pre-upgrade` and `post-upgrade`) and `weight` (default 0) |
 | Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`, and on all health checks of native sidecars, including `exec`. Without a saved `livenessProbe`, the health check counts as skipped, unless the service is a sidecar with a saved `startupProbe` |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
 | Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret, `{}` for a Secret without data) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets with the current content of the files. An entry with `{}` is not restored; it only makes the conversion fail if another Secret has the same name and different content. `manifest: true` marks a Secret that is also in `x-kubernetes.manifests`, for example for a CronJob: changed files then update the Secret there. Without this mark, the conversion fails if `manifests` has a Secret of the same name with different content |
@@ -937,13 +997,13 @@ x-kubernetes:
 | Same `container` | `envFrom` stores inherited values as resolved name/value pairs. On conversion back, teachart writes them to a Secret referenced through `envFrom.secretRef`. Explicit `env` entries take precedence over inherited values |
 | Same service | `statefulSet` requires `name`, `ordinal`, `serviceName` and `replicas`. Optional `podManagementPolicy` and `volumeClaimTemplates` restore ordering and claims. Services with the same set name merge into one StatefulSet using the lowest ordinal's containers as the pod template |
 | Top-level `x-kubernetes.services` | Replaces automatic Services. Each entry needs a DNS label `name`, `selector` (list of Compose service names) and `ports` (objects as above, also allowing `nodePort`). Optional `type` is `ClusterIP`, `NodePort` or `LoadBalancer`. `headless: true` sets `clusterIP: None`. `publishNotReadyAddresses: true` keeps DNS records for pods that are not ready |
-| Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace. Helm → Compose also saves each CronJob here, with the ConfigMaps and Secrets it uses and the PVCs that no other workload uses |
+| Top-level `x-kubernetes.manifests` | List of resources with `apiVersion` and `kind`, such as Role and RoleBinding. Each gets a separate template. Literal `{{` is escaped and `metadata.namespace` removed so namespaced resources use the release namespace. Helm → Compose also saves each CronJob and each Job with only upgrade hooks here, with the ConfigMaps and Secrets it uses and the PVCs that no other workload uses |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
 | Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob uses the PVC, also on a volume that no service mounts because the CronJob was skipped |
 
-Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck` and `tlsSecrets` as unknown and fail.
+Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck`, `tlsSecrets` and `hook` as unknown and fail.
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
@@ -1022,7 +1082,9 @@ for each affected image from the sample tables.
 | CronJob with `@every`, an invalid `schedule` or an invalid `timeZone` | Skip the CronJob and save it in `manifests` |
 | `completions` or `parallelism` above 1, or `status.podIP`, in a CronJob | Skip the field or variable |
 | Job with a native sidecar | Notice. The sidecar keeps running after the Job finishes. Stop it yourself |
-| Test hooks, `templates/tests/` and other `helm.sh/hook` resources | Skip and save in `manifests`, except non-test `pre-install` and `post-install` Jobs. `lookup` returns an empty result |
+| Test hooks, `templates/tests/` and other `helm.sh/hook` resources, such as `pre-delete` and `pre-rollback` Jobs or a hook ServiceAccount | Skip and save in `manifests`, except non-test Jobs with an install or upgrade hook and the ConfigMaps, Secrets and PVCs with such a hook that these Jobs use. `lookup` returns an empty result |
+| Hook Job that matches several hook ConfigMaps, Secrets or PVCs with the same name but different content | Use the one with an upgrade hook and warn. `--strict` fails |
+| Templates that depend on `.Release.IsUpgrade` | Always rendered as an install, see "Hook Jobs" |
 | ExternalName Service or selector matching no workload | Skip and save in `manifests`. A Service in `manifests` takes precedence over a generated Service of the same name |
 | Undeclared named `targetPort` | Skip that port. If `port` differs from the resolved target, a notice directs peers to `targetPort` because aliases cannot remap ports |
 | Random host ports | Multi-replica Deployments and ReplicaSets get random host ports. Use the service name in the notice. For a scaled `web` service, find replica 2 with `docker compose port --index 2 web 8080`. For separate services `web-0` and `web-1`, use `docker compose port web-1 8080` (equivalent to `docker compose port --index 1 web-1 8080` in the notice) |

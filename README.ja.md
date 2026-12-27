@@ -216,6 +216,7 @@ teachart logs --since 1h --until 10m --no-color --no-log-prefix
 ```
 
 `upgrade` は指定がなければ記録されたチャート、バージョンまたはコミット、サービスの選択、values を引き継ぎます。`--reset-values` で新しい値を適用する前に保存済みの values を破棄できます。アップグレードとロールバックでは `--remove-orphans` のデフォルトは `true` です。`--dry-run` を付けると、アップグレードせずに[変更をプレビュー](#アップグレードのプレビュー)できます。
+標準の Helm チャートでは、データベースマイグレーションなど、チャートのアップグレード用 Job も実行します。[フックの Job](#フックの-job) を参照してください。
 
 ``` bash
 teachart upgrade --version 1.2.3
@@ -322,6 +323,7 @@ files/secret-web/token.txt: changed (content hidden)
 - 履歴機能がない古いバージョンの TeaChart でインストールしたプロジェクトでは、次にアップグレードが成功するまで比較できません。それまでは `teachart template` で新しいレンダリング結果を確認してください。
 - `helm upgrade --dry-run` はレンダリング結果全体を出力しますが、TeaChart は差分を出力します。全体を確認するには `teachart template` を使ってください。
 - チャートの取得時にネットワークへアクセスし、プロジェクトディレクトリの外にあるチャートのキャッシュやリポジトリのチェックアウトを更新することがあります。
+- プレビューでは Job は実行されません。
 - テンプレートで乱数や現在時刻を使っている場合や、プレビュー後にチャートの取得元が変わった場合、実際のアップグレードはプレビューと異なることがあります。
 
 #### 履歴とロールバック
@@ -348,6 +350,7 @@ REVISION  UPDATED               STATUS      CHART  CHART VERSION  APP VERSION  D
 | `pending` | 実行中、または途中で中断された |
 
 `rollback` は以前に成功したリビジョンのファイルを復元し、そのサービスを起動します。チャートのダウンロードは不要で、結果は新しいリビジョンとして保存されます。
+`rollback` でも自動ロールバックでも[フックの Job](#フックの-job) は実行されず、他のサービスもその完了を待ちません。
 
 ``` bash
 teachart rollback
@@ -368,9 +371,9 @@ teachart rollback 2 --wait
 teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 ```
 
-- **失敗とみなす条件**：プロジェクトのファイルを変更し始めた後に発生したエラーです。イメージの取得失敗、ポートの競合、依存先のサービスの異常などが該当します。レンダリングエラーなど、それより前のエラーではプロジェクトは変更されないため、ロールバックは不要です。
+- **失敗とみなす条件**：プロジェクトのファイルを変更し始めた後に発生したエラーです。イメージの取得失敗、ポートの競合、依存先のサービスの異常、アップグレード用 Job の失敗などが該当します。レンダリングエラーなど、それより前のエラーではプロジェクトは変更されないため、ロールバックは不要です。
 - **`--wait` を付けた場合**：コンテナのクラッシュ、ヘルスチェックの失敗、待ち時間の超過も失敗とみなします。付けない場合、起動後にコンテナがクラッシュしても失敗とみなされないことがあります。
-- **一度だけ実行される Job**：`--wait` を付けると、他のサービスから依存されていない Job は、終了コード `0` で終了しても失敗と判定されることがあります。その場合はロールバックが実行され、ロールバック自体の待機も失敗することがあります。
+- **フックのない Job**：`--wait` を付けると、他のサービスから依存されていないこの種の Job は、終了コード `0` で終了しても失敗と判定されることがあります。その場合はロールバックが実行され、ロールバック自体の待機も失敗することがあります。
 - **結果**：失敗したアップグレードは `failed` として履歴に記録されますが、履歴が上限に達すると削除されることがあります。ロールバックは新しいリビジョンとして保存されます。コマンドの終了コードは 0 以外のままです。ロールバックも失敗した場合は、両方のエラーと手動での復旧方法が表示されます。
 - **事前の拒否**：履歴がないなどの理由で現在のリビジョンを復元できない場合は、アップグレードを開始せずにエラーになります。
 - **復元されないもの**：ボリューム内のデータは復元されず、実行済みのデータベースマイグレーションも取り消されません。`--scale` の値はロールバックに引き継がれません。
@@ -384,7 +387,8 @@ teachart upgrade --version 1.2.3 --wait --rollback-on-failure
 
 ロールバックには次の制限があります。
 
-- ボリューム内のデータは復元されません。
+- ボリューム内のデータは復元されず、実行済みのデータベースマイグレーションも取り消されません。古いバージョンは変更後のデータを扱えないことがあります。
+- アップグレード用 Job をスキップしていた古いバージョンの TeaChart が保存したリビジョンには、フックが記録されていません。その `post-install` Job はフックのない Job と区別できないため、再び実行されます。
 - イメージは保存されません。ローカルにないイメージは取得されます。`latest` などのタグは、より新しいイメージを指していることがあります。
 - `--scale` の値は保存されないため、再度指定してください。
 - TeaChart 独自形式のチャート内の `${VAR}` には、現在の環境変数の値が使われます。
@@ -501,6 +505,7 @@ teachart lint ./mychart -p demo
   デフォルトの出力先は `./<release>-compose` です。
   出力先がすでに存在し、空でない場合は、`--force` を指定しない限り失敗します。
   警告は標準エラー出力に、出力先のディレクトリは標準出力の最終行に表示されます。
+  チャートにアップグレード用 Job がある場合は、それを実行するコマンドも表示されます。[フックの Job](#フックの-job) を参照してください。
 - `-p/--project-name` は Helm のリリース名と Compose のプロジェクト名の両方を指定します。
   `--namespace`（デフォルトは `default`）と `--kube-version` は、それぞれ `.Release.Namespace` と `.Capabilities.KubeVersion` を設定します。
 - `--strict` を指定すると、リソースやフィールドが一つでもスキップされた場合にゼロ以外の終了コードで終了します。ファイルの書き込みやサービスの起動は行いません。
@@ -531,7 +536,8 @@ teachart lint ./mychart -p demo
 |---|---|
 | Deployment, StatefulSet, ReplicaSet, Pod | コンテナごとに 1 サービス。サービス名はコンテナが一つなら `<workload>`、複数なら `<workload>-<container>`。後述のようにレプリカを分割する場合を除き、`replicas` は `deploy.replicas` に変換（0 の場合は `scale: 0` も設定） |
 | DaemonSet | 1 レプリカのサービス。警告を表示 |
-| Job, `pre-install` / `post-install` フックの Job | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully` |
+| Job（インストールまたはアップグレードのフックが付いた Job を含む） | `restart: "no"` を設定したサービス。ほかのサービスは `depends_on` で `pre-install` Job に依存し、条件は `service_completed_successfully`。アップグレードのフックだけが付いた Job は `helm-upgrade` プロファイルに入るため、`up` では起動しない。「フックの Job」を参照 |
+| インストールまたはアップグレードのフックが付いた ConfigMap、Secret、PersistentVolumeClaim | フックの Job が環境変数、ファイル、ボリュームとして使用可能。「フックの Job」を参照。どのフックの Job も使わない場合は警告を表示してスキップ |
 | CronJob | スケジュールに従ってタスクを実行するサービス `<cronjob>-scheduler` と、`up` では起動しないタスク用サービス。「CronJob」を参照 |
 | initContainers | 独立したサービス `<workload>-init-<container>`。メインコンテナは `service_completed_successfully` を条件にこのサービスに依存。`restart: on-failure` を使い、Pod の `restartPolicy` が `Never` の場合は `"no"` を使う。最初の初期化コンテナは `healthcheck` を持つサービスも待つ（下記を参照） |
 | `restartPolicy: Always` の initContainers（ネイティブサイドカー） | サービスの命名は同じだが、`restart: always` を使い、レプリカ数はメインコンテナと同じ。後続のコンテナは `service_started` を条件に依存し、`startupProbe` を変換した場合の条件は `service_healthy`（下記を参照）。CronJob には別の規則を適用 |
@@ -574,7 +580,7 @@ ConfigMap と Secret のディレクトリには `app.conf -> ..data/app.conf` �
 `convert --force` の後は `docker compose up -d` も実行してください。マウントの変更によりディレクトリ名が変わることがあり、古いディレクトリはすぐに削除されるためです。
 
 CronJob を除き、失敗した初期化コンテナは、Kubernetes と同様に成功するまで再試行されます。失敗し続ける間、`teachart install` は待機します。Ctrl+C で待機をやめ、`teachart logs` で原因を確認し、`teachart uninstall` で削除してください。
-失敗を減らすため、`pre-install` Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
+失敗を減らすため、`pre-install` Job とアップグレードのフックだけが付いた Job を除く各ワークロードの最初の初期化コンテナは、変換後の `healthcheck` を持つすべてのサービスを待ちます。
 Job、初期化コンテナを持つワークロード、レプリカ数が 0 のワークロード、`restartPolicy` が `Always` 以外の Pod は待ちません。
 追加する `depends_on` 項目には `service_healthy` と `required: false` を使います。待機先のサービスが unhealthy になるか終了した場合、Compose は警告を表示して続行します。
 一部のサービスだけをインストールする場合も、その初期化コンテナが待つサービスを起動します。
@@ -807,6 +813,57 @@ rootless Docker などでソケットのパスが異なる場合は、`teachart 
 Helm に戻すと、元の CronJob と、それが使う ConfigMap、Secret、PVC が復元されます。`compose.yaml` でスケジューラーやタスク用サービスに加えた変更は反映されません。
 復元のため、`compose.yaml` にはこれらの Secret がチャートの記述どおり、平文または base64 形式で保存されます。base64 は暗号化ではないため、**このファイルは機密情報として扱ってください。**
 
+#### フックの Job
+
+teachart は、`helm.sh/hook` に次の値を持つ Job を実行します。アップグレード用 Job とは、`pre-upgrade` または `post-upgrade` が付いた Job のことです。
+
+| フック | 実行するコマンド | タイミング |
+|---|---|---|
+| `pre-install` | `install` | 他のサービスの起動前。該当する Job が複数ある場合、順序は決まっていない |
+| `post-install` | `install` | 他のサービスと同時 |
+| `pre-upgrade` | `upgrade` | 新しいバージョンの起動前。古いコンテナは動き続ける |
+| `post-upgrade` | `upgrade` | 新しいバージョンの起動後 |
+
+これらのフックが複数付いた Job は、フックごとに 1 回ずつ実行されます。フックのない Job は、`install`、`upgrade`、`rollback` のたびに他のサービスと一緒に起動します。
+
+**`v0.1.0` からの変更点：**
+
+- これまでスキップされていたアップグレード用 Job が、`teachart upgrade` で実行されるようになりました。
+- インストールのフックだけが付いた Job は、アップグレードとロールバックで再実行されなくなりました。
+
+`teachart upgrade` は次の順に処理します。values だけを変更した場合も同じです。
+
+1. 新しいファイルを書き込み、`pre-upgrade` Job を 1 つずつ実行します。順序は `helm.sh/hook-weight` の小さい順で、同じ場合は名前順です。重みがない場合や無効な場合は 0 とみなします。
+2. すべて成功したら、他のサービスを起動します。`--wait` を付けた場合は、準備ができるまで待ちます。
+3. 同じ方法で `post-upgrade` Job を実行します。すべて成功して初めて、アップグレードが成功として記録されます。
+
+Job が 1 つでも失敗すると、アップグレードは直ちに停止し、ゼロ以外の終了コードで終了します。エラーには Job 名、フック、終了コードに加え、アップグレード用 Job による変更は取り消されないことが表示されます。
+
+- `pre-upgrade` Job が失敗した場合、古いコンテナは動き続けますが、マウントされた設定ディレクトリの内容はすでに新しくなっています。
+- `post-upgrade` Job が失敗した場合、新しいバージョンが動き続けます。
+- 前のバージョンに戻す方法は[履歴とロールバック](#履歴とロールバック)を参照してください。再試行するには、もう一度 `upgrade` を実行します。最初の Job からやり直すため、**マイグレーションは繰り返し実行しても安全でなければなりません**。
+
+オプションと詳細：
+
+- `upgrade SERVICE...` は `pre-upgrade` Job をすべて実行しますが、`post-upgrade` Job は指定したものだけを実行し、実行しなかったものを一覧表示します。フックの Job だけを指定した場合、他のサービスは起動しません。`install` でアップグレードのフックだけが付いた Job を指定するとエラーになります。
+- `upgrade --no-start` はアップグレード用 Job を実行せず、通知を表示します。
+- `--wait-timeout` はアップグレード用 Job ごとの実行時間を制限します。指定しない場合は無制限です。時間を超過した場合や Ctrl+C を押した場合は、実行中の Job が停止し、アップグレードは失敗します。
+- `backoffLimit` の値にかかわらず、各 Job の試行は 1 回だけです。アップグレード用 Job はプロジェクトの他のサービスを待ちません。
+- アップグレード用 Job のコンテナは次回の実行またはアンインストールまで残るため、`teachart logs <service>` で出力を確認できます。`helm.sh/hook-delete-policy` は Compose では効果がありません。
+- 同名の ConfigMap、Secret、PVC が複数ある場合、フックの Job は自身と同じフックが付いたものを優先し、次にフックのないものを使います。
+- テンプレートは常にインストールとしてレンダリングされるため、`.Release.IsUpgrade` が true のときだけレンダリングされる Job は実行されません。
+
+`teachart convert` で書き出したプロジェクトでは、表示された順序に従ってアップグレード用 Job を自分で実行してください。例：
+
+``` bash
+docker compose run --rm pre-migrate
+docker compose up -d
+docker compose run --rm post-migrate
+```
+
+インストールのフックも付いた Job は `docker compose up` で起動するため、個別に実行する必要はありません。このコマンドは、インストールのフックが付いたすべての Job を毎回再実行します。
+CronJob と同様に、`compose.yaml` にはアップグレードのフックだけが付いた Job の Secret が含まれます。機密情報として扱ってください。
+
 #### レプリカと環境変数
 
 複数のレプリカを持つ StatefulSet は `db-0`、`db-1` などに分割されます。各レプリカには専用のホスト名、
@@ -890,6 +947,8 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `configs`（`file` または `content`）、`secrets`（`file`） | ConfigMap または Secret を `target` にマウント。既定はそれぞれ `/<name>` または `/run/secrets/<name>`。明示した `mode` を優先し、省略時は `.sh` が `0755`、他は `0444`。Helm から変換したサービスでは代わりに Kubernetes の既定値 `0644` を使用 |
 | `--ingress` で追加したプロキシ | ポート、設定、ボリュームとともに省く。元の Ingress をすべてのアノテーションとともに復元し、チャートに含まれていた TLS Secret も復元 |
 | CronJob のスケジューラーとタスク用サービス | 省き、元の CronJob を復元。「CronJob」を参照 |
+| アップグレードのフックだけが付いた Job | 元の Job を、フック、重み、削除ポリシー、使用する ConfigMap、Secret、PVC とともに復元。`compose.yaml` でそのサービスに加えた変更は反映しない |
+| インストールのフックが付いた Job | 上記の `restart: "no"` の規則に従い、initContainer または Job に変換 |
 
 #### `x-kubernetes`
 
@@ -920,6 +979,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes` | `serviceAccountName` は Pod のアカウントを指定。`environment` は文字列の環境変数を追加し、同名の値を上書き。`excludeVolumes` はコンテナ内のパスでマウントを除外し、スキップに数えない。`files` は追加のマウント先と ConfigMap のファイル内容の対応を指定 |
 | 同じサービス | `composeOnly` は任意の真偽値（既定値 `false`）。`true` の場合、このサービスとこれを依存先とするすべての `depends_on` 項目をチャートから省く。どちらもスキップに数えない |
 | 同じサービス | `composeOnlyDependsOn` は Compose での起動順だけを決める `depends_on` 項目のリスト。これらはチャートから省かれ、スキップには数えない。対象のサービスが削除されている場合は通知を表示する。`depends_on` にない名前は無視する |
+| 同じサービス | `hook` はフックの Job に属するサービスを示し、`upgrade` と `rollback` がこれで識別する。Helm → Compose の変換が `job`（`<namespace>/<name>`）、`types`（`pre-install`、`post-install`、`pre-upgrade`、`post-upgrade` のリスト）、`weight`（既定値 0）を設定する |
 | 同じサービス | `composeOnlyHealthcheck` は任意の真偽値（既定値 `false`）。`true` の場合、teachart は Compose の `healthcheck` を無視し、保存されたプローブだけを復元する。`httpGet` と `tcpSocket` から変換したヘルスチェックと、`exec` を含むネイティブサイドカーのすべてのヘルスチェックに設定される。保存された `livenessProbe` がなければ、そのヘルスチェックはスキップとして扱う。ただし、`startupProbe` が保存されたサイドカーは除く |
 | 同じサービス | `tlsSecrets` は `--ingress` のプロキシに設定され、`spec.tls` が参照するチャートの Secret を列挙する。各項目は `name`、`data`（Secret のキーとトップレベルの Compose secret 名の対応、データのない Secret では `{}`）、任意の `type`（既定値 `kubernetes.io/tls`）を持つ。teachart はこれらの Secret をファイルの現在の内容で復元する。`data` が `{}` の項目は復元されず、同じ名前で内容が異なる別の Secret がある場合に変換をエラーで終了させるためだけに使う。`manifest: true` は、CronJob が使う Secret など、`x-kubernetes.manifests` にも保存されている Secret を示す。この場合、ファイルを変更すると `manifests` の Secret に反映される。この指定がない場合、`manifests` にある同名の Secret と内容が異なると、変換はエラーで終了する |
 | 同じサービス | `ports` はポート番号またはオブジェクトを追加。オブジェクトには `port` と任意の `name`、`targetPort`（番号または名前）、`protocol`（`TCP`、`UDP`、`SCTP`）を指定。`livenessProbe`、`readinessProbe`、`startupProbe` は Kubernetes のプローブを指定し、自動生成された同種のプローブを上書き |
@@ -932,13 +992,13 @@ x-kubernetes:
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定。`publishNotReadyAddresses: true` で準備が完了していない Pod の DNS レコードも維持 |
-| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。Helm → Compose の変換では、各 CronJob、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存 |
+| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。Helm → Compose の変換では、各 CronJob とアップグレードのフックだけが付いた各 Job、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
 | 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob がその PVC を使う場合、teachart が設定する。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する |
 
-プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck` や `tlsSecrets` などの新しいフィールドを認識できず、エラーになります。
+プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck`、`tlsSecrets`、`hook` などの新しいフィールドを認識できず、エラーになります。
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
 ハッシュには、ワークロード名、NUL バイト一つ、コンテナ名を順に連結して計算した SHA-256 の先頭 12 桁の 16 進数を使います。
@@ -1015,7 +1075,9 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | `@every` を使う CronJob、または `schedule` か `timeZone` が無効な CronJob | CronJob をスキップし `manifests` に保存 |
 | CronJob の 1 より大きい `completions` や `parallelism`、または `status.podIP` | フィールドまたは変数をスキップ |
 | ネイティブサイドカーを持つ Job | 通知。Job の終了後もサイドカーは動き続けるため、手動で停止する |
-| テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース | スキップし `manifests` に保存。テスト以外の `pre-install` と `post-install` の Job は例外。`lookup` は空の結果を返す |
+| テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース（`pre-delete` や `pre-rollback` の Job、フックの ServiceAccount など） | スキップし `manifests` に保存。インストールまたはアップグレードのフックが付いたテスト以外の Job と、それらの Job が使う同種のフック付き ConfigMap、Secret、PVC は例外。`lookup` は空の結果を返す |
+| 同名で内容の異なる複数のフック付き ConfigMap、Secret、PVC に該当するフックの Job | アップグレードのフックが付いたものを使い、警告を表示。`--strict` では失敗 |
+| `.Release.IsUpgrade` に依存するテンプレート | 常にインストールとしてレンダリング。「フックの Job」を参照 |
 | ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
 | ランダムなホストポート | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使用。通知に記載されたサービス名を使う。単一の `web` サービスをスケールした場合、2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。`web-0` と `web-1` に分割された場合は `docker compose port web-1 8080` を使用（通知の `docker compose port --index 1 web-1 8080` と同じ） |
