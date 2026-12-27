@@ -226,3 +226,25 @@ func (m *Manager) HasRootChart(name string) (bool, error) {
 	}
 	return hasChartFile(path)
 }
+
+// DefaultHasRootChart is like HasRootChart for the version selected by default, without checking it out.
+func (m *Manager) DefaultHasRootChart(name string) (bool, error) {
+	c, err := m.open(name)
+	if err != nil {
+		return false, err
+	}
+	version, err := c.defaultVersion("")
+	if err != nil {
+		return false, err
+	}
+	ref, err := c.gitRepo.Reference(version, true)
+	if err != nil {
+		return false, err
+	}
+	commit, err := c.tagCommit(ref.Hash())
+	if err != nil || commit == nil {
+		return false, err
+	}
+	tree, err := commit.Tree()
+	return err == nil && treeHasChart(tree), err
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/yp05327/teachart/internal/query"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/registry"
@@ -238,14 +239,14 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 		return "", fmt.Errorf("not found in charts/ and no repository is declared")
 	}
 	scheme, _, hasScheme := strings.Cut(repository, "://")
+	if hasScheme && strings.EqualFold(scheme, registry.OCIScheme) && strings.Contains(repository, "@") {
+		return "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
+	}
 	if hasScheme {
 		switch scheme {
 		case "file":
 			return scheme, nil
 		case "http", "https", "oci":
-			if scheme == "oci" && strings.Contains(repository, "@") {
-				return "", fmt.Errorf("invalid dependency URL, use command flags for credentials")
-			}
 			if teachart {
 				u, err := url.Parse(repository)
 				if err != nil || u.User != nil {
@@ -259,10 +260,14 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 			}
 		}
 	}
-	if teachart {
-		return "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", scheme)
+	shown := scheme
+	if query.HasBareCredentials(repository) {
+		shown = "[hidden]"
 	}
-	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", repository)
+	if teachart {
+		return "", fmt.Errorf("repository %q is not supported, use file://, http(s)://, oci://, git+https://, git+ssh:// or git+file://", shown)
+	}
+	return "", fmt.Errorf("repository %q is not supported, use file://, http(s):// or oci://", shown)
 }
 
 func fetchRemoteDependency(locate func() (string, error)) (*chart.Chart, error) {

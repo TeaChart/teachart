@@ -100,6 +100,10 @@ func checkVersionsRef(global *options.GlobalOptions, ref string) error {
 	if err != nil {
 		return err
 	}
+	if found, err := manager.DefaultHasRootChart(parsed.Repo); err != nil || found {
+		// The query reports a repo that cannot be read.
+		return nil
+	}
 	return checkRootChart(manager, parsed.Repo)
 }
 

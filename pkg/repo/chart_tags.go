@@ -26,6 +26,25 @@ func ownVersion(dir, tag string) (string, bool) {
 	return version, ok && isFullVersion(version)
 }
 
+// isSharedVersion rejects tags of a chart directory named like a version, such as v2-1.0.0 of
+// charts/v2, which would otherwise count as a pre-release.
+func isSharedVersion(tag string) bool {
+	if ClassifyVersion(tag) == KindOther {
+		return false
+	}
+	core, rest, found := strings.Cut(tag, "-")
+	if isFullVersion(core) {
+		return true
+	}
+	for found {
+		if isFullVersion(rest) {
+			return false
+		}
+		_, rest, found = strings.Cut(rest, "-")
+	}
+	return true
+}
+
 // splitChartTags drops the tags that belong to neither the chart in dir nor the whole repository.
 func splitChartTags(dir string, tags []TagCandidate) (own, shared []TagCandidate) {
 	if dir == "" {
@@ -35,7 +54,7 @@ func splitChartTags(dir string, tags []TagCandidate) (own, shared []TagCandidate
 		if version, ok := ownVersion(dir, tag.Name); ok {
 			tag.Version = version
 			own = append(own, tag)
-		} else if ClassifyVersion(tag.Name) != KindOther {
+		} else if isSharedVersion(tag.Name) {
 			shared = append(shared, tag)
 		}
 	}

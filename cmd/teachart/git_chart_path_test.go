@@ -296,6 +296,32 @@ func TestRepoWithMultipleCharts(t *testing.T) {
 		require.NoDirExists(t, filepath.Join(f.root, "demo"))
 	})
 
+	t.Run("moved root chart", func(t *testing.T) {
+		f := newRepoFixture(t, "main")
+		tagged := f.commitIn(".", demoMetadata("1.0.0"), "root", "v1.0.0")
+		f.git("rm", "-r", "-q", ".")
+		f.commitIn("charts/web", metadataOf("web", "2.0.0"), "web", "")
+		f.success("add", "demo", f.url)
+		const versions = "VERSION  NOTE\nv1.0.0   latest\n"
+		require.Equal(t, versions, showVersions(t, "demo"))
+		p := newTestProject(t)
+		p.mustRun(newInstallCmd, "demo")
+		require.Equal(t, tagged, p.record().Chart.ResolvedCommit)
+
+		require.NoError(t, f.checkout("demo//charts/web", "", f.git("rev-parse", "HEAD")))
+		require.Equal(t, versions, showVersions(t, "demo"))
+		out, err := executeRoot(t, "template", "demo")
+		require.NoError(t, err)
+		require.Contains(t, out, "root:")
+
+		f.git("tag", "v2.0.0")
+		f.success("update", "demo")
+		for _, args := range [][]string{{"show", "versions", "demo"}, {"template", "demo"}} {
+			_, err := executeRoot(t, args...)
+			require.ErrorContains(t, err, "use one of:\n  demo//charts/web")
+		}
+	})
+
 	t.Run("root chart", func(t *testing.T) {
 		f := newRepoFixture(t, "main")
 		f.commitIn("charts/lib", metadataOf("lib", "0.1.0"), "lib", "")
