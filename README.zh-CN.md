@@ -1117,7 +1117,7 @@ make test-e2e-kind
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源，例如 `pre-delete` 和 `pre-rollback` Job 或钩子 ServiceAccount | 跳过并保存到 `manifests`。带安装或升级钩子的非测试 Job，以及这些 Job 使用的带安装或升级钩子的 ConfigMap、Secret 和 PVC 不会跳过。`lookup` 返回空结果 |
 | 钩子 Job 对应多个同名但内容不同的钩子 ConfigMap、Secret 或 PVC | 只使用其中一份，优先选带升级钩子的，其余跳过 |
 | 依赖 `.Release.IsUpgrade` 的模板 | 始终按安装渲染，见“钩子 Job” |
-| ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项；如果它带有钩子，则两者都会保留 |
+| ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的生成的 Service。如果它带有钩子，则只取代自动生成的 Service，`x-kubernetes.services` 中的同名条目会与它一起保留 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
 | 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |
 | 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |

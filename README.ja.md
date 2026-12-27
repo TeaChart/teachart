@@ -1122,7 +1122,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース（`pre-delete` や `pre-rollback` の Job、フックの ServiceAccount など） | スキップし `manifests` に保存。インストールまたはアップグレードのフックが付いたテスト以外の Job と、それらの Job が使う、同じくインストールまたはアップグレードのフックが付いた ConfigMap、Secret、PVC はスキップしない。`lookup` は空の結果を返す |
 | 同名で内容の異なる複数のフック付き ConfigMap、Secret、PVC に該当するフックの Job | アップグレードのフックが付いたものを優先して 1 つだけ使い、残りはスキップ |
 | `.Release.IsUpgrade` に依存するテンプレート | 常にインストールとしてレンダリング。「フックの Job」を参照 |
-| ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先。ただし、フックが付いている場合は両方とも維持 |
+| ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の生成される Service より優先。フックが付いている場合、置き換えるのは自動生成される Service だけで、`x-kubernetes.services` にある同名の項目はその Service とともに維持 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
 | ランダムなホストポート | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使用。通知に記載されたサービス名を使う。単一の `web` サービスをスケールした場合、2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。`web-0` と `web-1` に分割された場合は `docker compose port web-1 8080` を使用（通知の `docker compose port --index 1 web-1 8080` と同じ） |
 | 固定ホストポート | StatefulSet では序数 0 のレプリカだけが Service のポートを公開。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
