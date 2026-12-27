@@ -539,7 +539,7 @@ teachart lint ./mychart -p demo
 | Job，包括带安装或升级钩子的 Job | 设置了 `restart: "no"` 的服务。其他服务通过 `depends_on` 依赖 `pre-install` Job，条件为 `service_completed_successfully`。只带升级钩子的 Job 放在 `helm-upgrade` profile 中，`up` 不会启动它。见“钩子 Job” |
 | 带安装或升级钩子的 ConfigMap、Secret、PersistentVolumeClaim | 以环境变量、文件或卷的形式提供给钩子 Job，见“钩子 Job”。没有钩子 Job 使用时跳过并显示警告 |
 | CronJob | 一个按计划运行任务的 `<cronjob>-scheduler` 服务，以及 `up` 不会启动的任务服务，见“CronJob” |
-| initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`，Pod 的 `restartPolicy` 为 `Never` 时使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
+| initContainers | 独立服务 `<workload>-init-<container>`。主容器依赖此服务，条件为 `service_completed_successfully`。使用 `restart: on-failure`；Pod 的 `restartPolicy` 为 `Never` 时，以及在 CronJob 和只带升级钩子的 Job 中，使用 `"no"`。第一个初始化容器还会等待带有 `healthcheck` 的服务，见下文 |
 | `restartPolicy: Always` 的 initContainers（原生 sidecar） | 服务命名方式相同，但使用 `restart: always`，副本数与主容器相同。后续容器依赖它的条件为 `service_started`；如果它的 `startupProbe` 已转换，则为 `service_healthy`，见下文。CronJob 另有规则 |
 | image、command/args、env（包括 ConfigMap/Secret 的 `valueFrom` 和 `envFrom`）、workingDir、securityContext runAsUser/runAsGroup、privileged、readOnlyRootFilesystem、capabilities | 对应的 Compose 字段。env 引用的值在转换时解析并以明文写入 |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
@@ -578,7 +578,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 执行 `install`、`upgrade`、`rollback` 或 `convert --force` 后，运行中的容器会像在 Kubernetes 中一样看到这些目录中已更改的文件；但只在启动时读取配置的程序，以及逐个挂载的文件，仍需重启容器才能生效。
 执行 `convert --force` 后还需运行 `docker compose up -d`，因为挂载更改后目录名可能改变，而旧目录会立即被删除。
 
-除 CronJob 外，失败的初始化容器会像在 Kubernetes 中一样一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
+除 CronJob 和只带升级钩子的 Job 外，失败的初始化容器会像在 Kubernetes 中一样一直重试，直到成功。如果一直失败，`teachart install` 会持续等待。按 Ctrl+C 可停止等待，然后用 `teachart logs` 查看原因，用 `teachart uninstall` 清理。
 为减少失败的尝试，除 `pre-install` Job 和只带升级钩子的 Job 外，每个工作负载的第一个初始化容器都会等待所有带有转换后 `healthcheck` 的服务。
 不等待的对象包括 Job、自身带有初始化容器的工作负载、副本数为 0 的工作负载，以及 `restartPolicy` 不是 `Always` 的 Pod。
 添加的 `depends_on` 条目使用 `service_healthy` 和 `required: false`，如果被等待的服务变为不健康或退出，Compose 会显示警告并继续。
@@ -588,7 +588,7 @@ ConfigMap 和 Secret 目录中包含相对链接，例如 `app.conf -> ..data/ap
 除 CronJob 外，原生 sidecar（`restartPolicy: Always` 的初始化容器）会与主容器同时运行。无论 Pod 的 `restartPolicy` 是什么，它都使用 `restart: always`，因此只要退出就会被 Docker 重启，主容器不会随之重启。
 初始化容器的顺序保持不变：sidecar 等待它前面的普通初始化容器成功结束；后续初始化容器和主容器只等它启动，如果它的 `startupProbe` 已转换，则等它变为健康，见“健康检查”。
 它的副本数与主容器相同。
-Job 的主容器结束后，Compose 无法自动停止 sidecar，它会继续运行，直到你手动停止。teachart 会显示提示，`--strict` 仍会通过。等待 `pre-install` Job 的服务只等它的主容器。
+Job 的主容器结束后，Compose 无法自动停止 sidecar，它会继续运行，直到你手动停止；钩子 Job 有例外，见“钩子 Job”。teachart 会显示提示，`--strict` 仍会通过。等待 `pre-install` Job 的服务只等它的主容器。
 
 `replicas` 为 0 时，初始化容器（如数据库迁移）和 sidecar 也不运行。teachart 生成的准备服务（设置卷权限、提供探针工具）仍可能运行。
 从 0 扩容时，请使用 teachart 的 `--scale`，见“Compose 选项”。如果直接使用 `docker compose`，需要列出该 Pod 的所有服务，否则 Compose 会跳过初始化容器，且不提示。`teachart convert` 会显示完整命令，例如：
@@ -822,7 +822,7 @@ teachart 会运行带有以下 `helm.sh/hook` 值的 Job。升级 Job 指带有 
 | `pre-upgrade` | `upgrade` | 新版本启动之前，此时旧容器继续运行 |
 | `post-upgrade` | `upgrade` | 新版本启动之后 |
 
-带有其中多个钩子的 Job，每个钩子各运行一次。不带钩子的 Job 在每次 `install`、`upgrade` 和 `rollback` 时随其他服务启动。
+同时带有两种安装钩子的 Job，每次安装只运行一次，在其他服务启动之前运行。同时带有两种升级钩子的 Job，在新版本启动前后各运行一次。不带钩子的 Job 在每次 `install`、`upgrade` 和 `rollback` 时随其他服务启动。
 
 **自 `v0.1.0` 以来的变化：**
 
@@ -847,7 +847,8 @@ teachart 会运行带有以下 `helm.sh/hook` 值的 Job。升级 Job 指带有 
 - `upgrade --no-start` 不运行升级 Job，并显示提示。
 - `--wait-timeout` 分别限制每个升级 Job 的运行时间，不加 `--wait` 时也有效，拉取镜像和创建容器的时间不计入。未设置时不限时。超时或按下 Ctrl+C 时，当前 Job 会停止，升级失败。
 - 无论 `backoffLimit` 是多少，每个 Job 都只尝试一次。升级 Job 不等待项目中的其他服务。
-- 升级 Job 使用现有网络。网络配置的变化在新版本启动时生效。
+- 如果升级 Job 还带有安装钩子，它的初始化容器会一直重试，直到成功，除非 `restartPolicy` 为 `Never`。对于这类 Job，建议设置 `--wait-timeout`。
+- 升级 Job 使用现有网络。网络配置的变化在新版本启动时生效。如果需要重建的网络仍被钩子 Job 的 sidecar 使用，teachart 会停止该 sidecar 并显示警告，直到其 Job 再次运行时才会重新启动。升级 Job 失败、超时或被中断时，它的 sidecar 也会停止。
 - 升级 Job 的容器会保留到下次运行或卸载，因此可用 `teachart logs <service>` 查看输出。`helm.sh/hook-delete-policy` 在 Compose 中不起作用。
 - 有多个同名的 ConfigMap、Secret 或 PVC 时，钩子 Job 优先使用与自己钩子相同的一份，其次是不带钩子的一份，最后是带其他安装或升级钩子的一份。
 - 模板始终按安装渲染，因此 chart 中只在 `.Release.IsUpgrade` 为 true 时才渲染的 Job 不会运行。
@@ -980,7 +981,7 @@ x-kubernetes:
 | 同一服务 | `composeOnlyDependsOn` 列出仅用于控制 Compose 启动顺序的 `depends_on` 条目。生成的 chart 会省略这些条目，不算跳过；如果对应的服务已被删除，会显示提示。不在 `depends_on` 中的名称会被忽略 |
 | 同一服务 | `hook` 标记属于钩子 Job 的所有服务，包括初始化容器和辅助服务，供 `upgrade` 和 `rollback` 识别。由 Helm → Compose 转换写入，包含 `job`（`<namespace>/<name>`）、`types`（`pre-install`、`post-install`、`pre-upgrade`、`post-upgrade` 的列表）和 `weight`（默认为 0） |
 | 同一服务 | `composeOnlyHealthcheck` 是可选布尔值，默认为 `false`。设为 `true` 时，teachart 会忽略 Compose 的 `healthcheck`，只恢复保存的探针。由 `httpGet` 和 `tcpSocket` 转换来的健康检查，以及原生 sidecar 的所有健康检查（包括 `exec`）带有此标记。如果没有保存 `livenessProbe`，该健康检查按跳过处理，但保存了 `startupProbe` 的 sidecar 除外 |
-| 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 `spec.tls` 引用的 chart 中的 Secret。每项包含 `name`、`data`（Secret 的键到顶层 Compose secret 名称的映射，Secret 没有数据时为 `{}`）和可选的 `type`（默认为 `kubernetes.io/tls`）。teachart 按文件的当前内容还原这些 Secret。`data` 为 `{}` 的项不会还原，仅用于在另一个 Secret 与其同名但内容不同时让转换报错并退出。`manifest: true` 表示该 Secret 也保存在 `x-kubernetes.manifests` 中（例如 CronJob 使用的 Secret），文件有改动时会更新其中的 Secret。没有此标记时，如果 `manifests` 中同名 Secret 的内容不同，转换会报错并退出 |
+| 同一服务 | `tlsSecrets` 用于 `--ingress` 生成的代理，列出 `spec.tls` 引用的 chart 中的 Secret。每项包含 `name`、`data`（Secret 的键到顶层 Compose secret 名称的映射，Secret 没有数据时为 `{}`）和可选的 `type`（默认为 `kubernetes.io/tls`）。teachart 按文件的当前内容还原这些 Secret。`data` 为 `{}` 的项不会还原，仅用于在另一个 Secret 与其同名但内容不同时让转换报错并退出。`manifest: true` 表示该 Secret 也保存在 `x-kubernetes.manifests` 中（例如 CronJob 使用的 Secret），文件有改动时会更新其中的 Secret。没有此标记时，如果 `manifests` 中同名 Secret 的内容不同，转换会报错并退出；但如果该 Secret 带有 Helm 钩子且来自 Ingress 所在的命名空间，则两者都会保留 |
 | 同一服务 | `ports` 可补充端口号或对象。对象包含 `port` 和可选的 `name`、`targetPort`（数字或名称）、`protocol`（`TCP`、`UDP` 或 `SCTP`）。`livenessProbe`、`readinessProbe` 和 `startupProbe` 指定 Kubernetes 探针并覆盖自动生成的同类探针 |
 | 同一服务 | `podSecurityContext` 还原 Pod 级别的 `fsGroup`、`fsGroupChangePolicy`（`Always` 或 `OnRootMismatch`）和 `supplementalGroups`。与之对应的 `group_add` 条目不算跳过 |
 | 同一服务 | `fileDirectories` 列出原本由整个 ConfigMap 或 Secret 卷挂载的容器内目录。每项包含 `path`，以及可选的 `secret: true`、`defaultMode` 和 `modes`（文件路径到权限的映射）。挂载在该路径的目录，以及挂载在其下的所有文件（`configs`、`secrets`、`x-kubernetes.files` 和单文件绑定挂载）会还原为同一个卷，并带有 Kubernetes 创建的符号链接。如果同时来自 ConfigMap 和 Secret，则使用 `projected` 卷。来自项目目录之外的绑定挂载文件会被跳过 |
@@ -1073,7 +1074,7 @@ make test-e2e-kind
 | CronJob 使用 `@every`，或 `schedule`、`timeZone` 无效 | 跳过该 CronJob 并保存到 `manifests` |
 | CronJob 的 `completions` 或 `parallelism` 大于 1，或使用 `status.podIP` | 跳过该字段或变量 |
 | 只带升级钩子的 Job 使用 `status.podIP`，或其 sidecar 使用 `exec` 以外的 `startupProbe` | 跳过该变量或探针 |
-| 含原生 sidecar 的 Job | 提示。Job 结束后 sidecar 会继续运行，需要手动停止 |
+| 含原生 sidecar 的 Job | 提示。Job 结束后 sidecar 会继续运行，需要手动停止。例外情况见“钩子 Job” |
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源，例如 `pre-delete` 和 `pre-rollback` Job 或钩子 ServiceAccount | 跳过并保存到 `manifests`。带安装或升级钩子的非测试 Job，以及这些 Job 使用的带安装或升级钩子的 ConfigMap、Secret 和 PVC 不会跳过。`lookup` 返回空结果 |
 | 钩子 Job 对应多个同名但内容不同的钩子 ConfigMap、Secret 或 PVC | 只使用其中一份，优先选带升级钩子的，其余跳过 |
 | 依赖 `.Release.IsUpgrade` 的模板 | 始终按安装渲染，见“钩子 Job” |
@@ -1106,7 +1107,7 @@ make test-e2e-kind
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 使用的 ConfigMap、Secret 或 Ingress 的 TLS Secret 在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出 |
+| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或只带升级钩子的 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和只带升级钩子的 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |

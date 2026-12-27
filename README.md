@@ -539,7 +539,7 @@ teachart lint ./mychart -p demo
 | Job, including Jobs with an install or upgrade hook | A service with `restart: "no"`. A `pre-install` Job becomes a `depends_on` of the other services with condition `service_completed_successfully`. A Job with only upgrade hooks is in the `helm-upgrade` profile, so `up` does not start it. See "Hook Jobs" |
 | ConfigMap, Secret or PersistentVolumeClaim with an install or upgrade hook | Available to hook Jobs as environment variables, files or volumes, see "Hook Jobs". Skipped with a warning if no hook Job uses it |
 | CronJob | A service `<cronjob>-scheduler` that runs the task on schedule, and task services that `up` does not start, see "CronJobs" |
-| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never`. The first one also waits for services with a `healthcheck`, see below |
+| initContainers | A separate service `<workload>-init-<container>`. The main container depends on it with condition `service_completed_successfully`. It uses `restart: on-failure`, or `"no"` if the pod's `restartPolicy` is `Never` and in CronJobs and Jobs with only upgrade hooks. The first one also waits for services with a `healthcheck`, see below |
 | initContainers with `restartPolicy: Always` (native sidecars) | A service with the same naming, but with `restart: always` and the same number of replicas as the main container. Later containers depend on it with condition `service_started`, or `service_healthy` if its `startupProbe` is converted, see below. CronJobs have their own rules |
 | image, command/args, env (including `valueFrom` of ConfigMap/Secret and `envFrom`), workingDir, securityContext runAsUser/runAsGroup, privileged, readOnlyRootFilesystem, capabilities | The matching compose fields. Values referenced by env are resolved during conversion and written in plain text |
 | resources limits / requests | `deploy.resources.limits` / `reservations` |
@@ -582,7 +582,7 @@ A directory is also mounted file by file, with a warning, if another file is mou
 After `install`, `upgrade`, `rollback` or `convert --force`, running containers see changed files in these directories as in Kubernetes, but programs that read their configuration only at start-up, and files mounted one by one, still need a container restart.
 After `convert --force`, also run `docker compose up -d`, because a changed mount can get a new directory name and the old directory is removed immediately.
 
-Except in CronJobs, a failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
+Except in CronJobs and Jobs with only upgrade hooks, a failed init container is retried until it succeeds, as in Kubernetes. While it keeps failing, `teachart install` waits. Press Ctrl+C to stop waiting,
 read the reason with `teachart logs` and clean up with `teachart uninstall`. To avoid failed attempts, the first init container of each workload except
 `pre-install` Jobs and Jobs with only upgrade hooks waits for all services with a converted `healthcheck`. It does not wait for Jobs, workloads that have init containers themselves,
 workloads with zero replicas or Pods whose `restartPolicy` is not `Always`. The added `depends_on` entries use `service_healthy` with
@@ -594,7 +594,7 @@ Except in CronJobs, a native sidecar (an init container with `restartPolicy: Alw
 so Docker restarts it whenever it exits, without restarting the main container. The order of the init containers is kept: a sidecar waits for the regular init containers before it to succeed,
 and later init containers and the main container wait only until it has started, or until it is healthy if its `startupProbe` is converted, see "Health checks".
 It has as many replicas as the main container.
-Compose cannot stop a sidecar when the main container of a Job finishes. The sidecar keeps running until you stop it. teachart prints a notice, and `--strict` still passes. Services that wait for a `pre-install` Job wait only for its main container.
+Compose cannot stop a sidecar when the main container of a Job finishes. The sidecar keeps running until you stop it, with exceptions for hook Jobs, see "Hook Jobs". teachart prints a notice, and `--strict` still passes. Services that wait for a `pre-install` Job wait only for its main container.
 
 With `replicas: 0`, init containers (such as migrations) and sidecars do not run either. Services that teachart generates for preparation (volume permissions, probe tools) may still run.
 To scale up from 0, use teachart's `--scale`, see "Compose options". If you use `docker compose` directly, list all services of the pod, otherwise Compose silently skips the init container. `teachart convert` prints the full command, for example:
@@ -829,7 +829,7 @@ teachart runs Jobs with these `helm.sh/hook` values. An upgrade Job is one with 
 | `pre-upgrade` | `upgrade` | Before the new version starts, while the old containers keep running |
 | `post-upgrade` | `upgrade` | After the new version has started |
 
-A Job with several of these hooks runs once for each. Jobs without a hook start with the other services on every `install`, `upgrade` and `rollback`.
+A Job with both install hooks runs once per install, before the other services. A Job with both upgrade hooks runs before and after the new version starts. Jobs without a hook start with the other services on every `install`, `upgrade` and `rollback`.
 
 **Changes since `v0.1.0`:**
 
@@ -854,7 +854,8 @@ Options and details:
 - `upgrade --no-start` does not run upgrade Jobs and prints a notice.
 - `--wait-timeout` limits each upgrade Job separately, even without `--wait`. Pulling images and creating containers do not count. Without it, there is no limit. On a timeout or Ctrl+C, the current Job is stopped and the upgrade fails.
 - Each Job is tried once, whatever its `backoffLimit`. Upgrade Jobs do not wait for other services of the project.
-- Upgrade Jobs use the existing network. A changed network configuration applies when the new version starts.
+- If an upgrade Job also has an install hook, its init containers are retried until they succeed, unless its `restartPolicy` is `Never`. Set `--wait-timeout` for such Jobs.
+- Upgrade Jobs use the existing network. A changed network configuration applies when the new version starts. If a sidecar of a hook Job still uses a network that must be recreated, teachart stops it with a warning, and it stays stopped until its Job runs again. Sidecars are also stopped when their upgrade Job fails, times out or is interrupted.
 - The container of an upgrade Job is kept until its next run or the uninstall, so `teachart logs <service>` shows its output. `helm.sh/hook-delete-policy` has no effect in Compose.
 - If several ConfigMaps, Secrets or PVCs have the same name, a hook Job uses the one that shares its hook, then the one without a hook, then one with another install or upgrade hook.
 - Templates are always rendered as an install, so a Job that the chart renders only when `.Release.IsUpgrade` is true does not run.
@@ -990,7 +991,7 @@ x-kubernetes:
 | Same service | `hook` marks every service of a hook Job, including init containers and helpers, so that `upgrade` and `rollback` recognize them. Helm → Compose sets `job` (`<namespace>/<name>`), `types` (list of `pre-install`, `post-install`, `pre-upgrade` and `post-upgrade`) and `weight` (default 0) |
 | Same service | `composeOnlyHealthcheck` is an optional boolean (default `false`). When `true`, teachart ignores the Compose `healthcheck` and restores only the saved probes. It is set on health checks converted from `httpGet` and `tcpSocket`, and on all health checks of native sidecars, including `exec`. Without a saved `livenessProbe`, the health check counts as skipped, unless the service is a sidecar with a saved `startupProbe` |
 | Same service | `ports` adds numbers or objects with `port`, optional `name`, `targetPort` (number or name) and `protocol` (`TCP`, `UDP` or `SCTP`). `livenessProbe`, `readinessProbe` and `startupProbe` supply Kubernetes probes and override generated ones |
-| Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret, `{}` for a Secret without data) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets with the current content of the files. An entry with `{}` is not restored; it only makes the conversion fail if another Secret has the same name and different content. `manifest: true` marks a Secret that is also in `x-kubernetes.manifests`, for example for a CronJob: changed files then update the Secret there. Without this mark, the conversion fails if `manifests` has a Secret of the same name with different content |
+| Same service | `tlsSecrets` on the `--ingress` proxy lists the chart's Secrets named in `spec.tls`. Each entry has a `name`, `data` (Secret key to the name of a top-level Compose secret, `{}` for a Secret without data) and an optional `type` (default `kubernetes.io/tls`). teachart restores these Secrets with the current content of the files. An entry with `{}` is not restored; it only makes the conversion fail if another Secret has the same name and different content. `manifest: true` marks a Secret that is also in `x-kubernetes.manifests`, for example for a CronJob: changed files then update the Secret there. Without this mark, the conversion fails if `manifests` has a Secret of the same name with different content, unless that Secret has a Helm hook and comes from the namespace of the Ingress. Both are then kept |
 | Same service | `podSecurityContext` restores the pod-level `fsGroup`, `fsGroupChangePolicy` (`Always` or `OnRootMismatch`) and `supplementalGroups`. Matching `group_add` entries do not count as skips |
 | Same service | `fileDirectories` lists container directories that were whole ConfigMap or Secret volumes, each with `path` and optional `secret: true`, `defaultMode` and `modes` (file path to mode). The directory mounted there and all files mounted below it (`configs`, `secrets`, `x-kubernetes.files` and single-file bind mounts) return to one volume with the symbolic links Kubernetes creates. If they come from both ConfigMaps and Secrets, it is a `projected` volume. A bind-mounted file from outside the project is skipped |
 | `services.<name>.x-kubernetes.container` | `pod` identifies the original pod. On conversion back to Helm, teachart groups long-running Compose services with the same `pod` into one multi-container workload. `index` restores the original container order, starting at zero |
@@ -1085,7 +1086,7 @@ for each affected image from the sample tables.
 | CronJob with `@every`, an invalid `schedule` or an invalid `timeZone` | Skip the CronJob and save it in `manifests` |
 | `completions` or `parallelism` above 1, or `status.podIP`, in a CronJob | Skip the field or variable |
 | `status.podIP`, or a sidecar's `startupProbe` other than `exec`, in a Job with only upgrade hooks | Skip the variable or probe |
-| Job with a native sidecar | Notice. The sidecar keeps running after the Job finishes. Stop it yourself |
+| Job with a native sidecar | Notice. The sidecar keeps running after the Job finishes. Stop it yourself. For exceptions, see "Hook Jobs" |
 | Test hooks, `templates/tests/` and other `helm.sh/hook` resources, such as `pre-delete` and `pre-rollback` Jobs or a hook ServiceAccount | Skip and save in `manifests`. Not skipped are non-test Jobs with an install or upgrade hook and the ConfigMaps, Secrets and PVCs with such a hook that these Jobs use. `lookup` returns an empty result |
 | Hook Job that matches several hook ConfigMaps, Secrets or PVCs with the same name but different content | Skip all but one, preferably one with an upgrade hook |
 | Templates that depend on `.Release.IsUpgrade` | Always rendered as an install, see "Hook Jobs" |
@@ -1118,7 +1119,7 @@ for each affected image from the sample tables.
 | Feature | Result |
 |---|---|
 | Workloads from different namespaces | The generated chart uses a single namespace. Conversion fails if workloads from different original namespaces would have the same name there |
-| ConfigMaps, Secrets and PVCs from different namespaces | If ConfigMaps or Secrets of CronJobs or Ingress TLS Secrets would have the same name there as another saved ConfigMap or Secret, equal ones become one resource and different content makes the conversion fail. PVCs of CronJobs are never merged, because their data can differ: conversion fails if another PVC would have the same name there |
+| ConfigMaps, Secrets and PVCs from different namespaces | If ConfigMaps or Secrets of CronJobs or of Jobs with only upgrade hooks, or Ingress TLS Secrets, would have the same name there as another saved ConfigMap or Secret, equal ones become one resource and different content makes the conversion fail. PVCs of CronJobs and of Jobs with only upgrade hooks are never merged, because their data can differ: conversion fails if another PVC would have the same name there. ConfigMaps and Secrets with a hook in `manifests` are not merged with each other or with others there either |
 | Unset `${TAG}`, ignored flags | Notice. Substitute an empty string. `${TAG:?}` fails if missing or empty. Ignore `--publish-all`, `--kube-version` and the `--ingress` flags with a notice |
 | `networks` (except plain default), `network_mode`, `container_name`, `hostname`, `logging`, other unmapped service or `deploy` fields | Skip each reported field. Network aliases and static IPs do not configure Kubernetes networking |
 | Unsupported nested options | Skip each reported path, such as `healthcheck.start_interval`, `ports[0].host_ip`, non-ingress port `mode`, `uid` or `gid` in `configs` or `secrets`, `volumes[0].bind.propagation` and `volumes[0].volume.nocopy`. `nocopy` is not reported for `emptyDir` volumes, mounts with `volume.subpath` or with `podSecurityContext.fsGroup` because Kubernetes never copies image contents |
