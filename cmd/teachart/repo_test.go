@@ -145,6 +145,12 @@ func (f *repoFixture) checkout(name, version, commit string) error {
 	return err
 }
 
+func (f *repoFixture) requireAdded(version string, flags ...string) {
+	f.t.Helper()
+	want := "adding repo `demo` from " + f.url + "\nrepo `demo` added, checked out " + version
+	require.Equal(f.t, want, f.success(append([]string{"add", "demo", f.url}, flags...)...))
+}
+
 func (f *repoFixture) chart(name string) string {
 	f.t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.root, name, "Chart.yaml"))
@@ -361,6 +367,95 @@ func TestRepoNestedTags(t *testing.T) {
 	require.Contains(t, f.success("list"), "outer")
 	require.NoError(t, f.checkout("demo", "outer", ""))
 	require.ErrorContains(t, f.checkout("demo", "blob", ""), "does not point to a commit")
+}
+
+func TestRepoLatestStableTag(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	stable := f.commit("name: stable")
+	f.git("tag", "v2.0.0")
+	f.commit("name: patch")
+	f.git("tag", "v1.0.5")
+	f.commit("name: candidate")
+	f.git("tag", "v2.1.0-rc.1")
+	f.requireAdded("v2.0.0")
+	require.Equal(t, "name: stable", f.chart("demo"))
+	require.Equal(t, "repo `demo` updated, latest tag: v2.0.0", f.success("update", "demo"))
+	for _, version := range []string{"", "latest"} {
+		require.NoError(t, f.checkout("demo", "v2.1.0-rc.1", ""))
+		require.Equal(t, "name: candidate", f.chart("demo"))
+		require.NoError(t, f.checkout("demo", version, ""))
+		require.Equal(t, "name: stable", f.chart("demo"))
+	}
+	require.NoError(t, f.checkout("demo", "v1.0.5", ""))
+	require.Equal(t, "name: patch", f.chart("demo"))
+	require.NoError(t, f.checkout("demo", "v2.1.0-rc.1", stable))
+	require.Equal(t, "name: stable", f.chart("demo"))
+}
+
+func TestRepoOnlyPrereleaseTags(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: rc-2")
+	f.git("tag", "v1.0.0-rc.2")
+	f.commit("name: rc-1")
+	f.git("tag", "v1.0.0-rc.1")
+	f.requireAdded("v1.0.0-rc.2")
+	require.Equal(t, "name: rc-2", f.chart("demo"))
+	f.commit("name: stable")
+	f.git("tag", "v0.9.0")
+	require.Equal(t, "repo `demo` updated, latest tag: v0.9.0", f.success("update", "demo"))
+	require.NoError(t, f.checkout("demo", "", ""))
+	require.Equal(t, "name: stable", f.chart("demo"))
+}
+
+func TestRepoNonSemverTags(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: earlier")
+	f.git("tag", "stable-b")
+	f.commit("name: later")
+	f.git("tag", "stable-a")
+	f.requireAdded("stable-a")
+	require.Equal(t, "name: later", f.chart("demo"))
+	require.Equal(t, "repo `demo` updated, latest tag: stable-a", f.success("update", "demo"))
+}
+
+func TestRepoTagsOnSameCommit(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: demo")
+	f.git("tag", "v1.0.0")
+	f.git("tag", "v1.0.0-rc.1")
+	f.requireAdded("v1.0.0")
+	require.Equal(t, "v1.0.0", f.version("demo"))
+}
+
+func TestRepoSkipsVersionTagWithoutCommit(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: release")
+	f.git("tag", "v1.0.0")
+	f.commit("name: tip")
+	f.git("tag", "v9.0.0", "HEAD:Chart.yaml")
+	f.requireAdded("v1.0.0")
+	require.Equal(t, "name: release", f.chart("demo"))
+	require.Equal(t, "repo `demo` updated, latest tag: v1.0.0", f.success("update", "demo"))
+	f.git("tag", "-d", "v1.0.0")
+	f.requireAdded("main", "-f")
+	require.Equal(t, "name: tip", f.chart("demo"))
+}
+
+func TestRepoWithdrawnTag(t *testing.T) {
+	f := newRepoFixture(t, "main")
+	f.commit("name: remaining")
+	f.git("tag", "v1.1.0")
+	f.commit("name: withdrawn")
+	f.git("tag", "v2.0.0")
+	f.commit("name: patch")
+	f.git("tag", "v1.0.1")
+	f.requireAdded("v2.0.0")
+	f.git("tag", "-d", "v2.0.0")
+	require.Equal(t, "repo `demo` updated, latest tag: v2.0.0", f.success("update", "demo"))
+	require.NoError(t, f.checkout("demo", "latest", ""))
+	require.Equal(t, "name: withdrawn", f.chart("demo"))
+	f.requireAdded("v1.1.0", "-f")
+	require.Equal(t, "name: remaining", f.chart("demo"))
 }
 
 func TestRepoRejectsLowercaseChartFilename(t *testing.T) {

@@ -5,7 +5,6 @@ package repo
 import (
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -46,8 +45,7 @@ func (c *Client) latestTag(at plumbing.Hash) (string, error) {
 }
 
 func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash) (string, error) {
-	var latest string
-	var when time.Time
+	var candidates []TagCandidate
 	err := tags.ForEach(func(ref *plumbing.Reference) error {
 		commit, err := c.tagCommit(ref.Hash())
 		if err != nil {
@@ -57,16 +55,16 @@ func (c *Client) latestFrom(tags storer.ReferenceIter, at plumbing.Hash) (string
 			return nil
 		}
 		name := strings.TrimPrefix(ref.Name().String(), "refs/tags/")
-		date := commit.Committer.When
-		if latest == "" || date.After(when) || (date.Equal(when) && name > latest) {
-			latest, when = name, date
-		}
+		candidates = append(candidates, TagCandidate{Name: name, Version: name, CommitTime: commit.Committer.When})
 		return nil
 	})
-	if err == nil && latest == "" {
+	if err != nil {
+		return "", err
+	}
+	if len(candidates) == 0 {
 		return "", git.ErrTagNotFound
 	}
-	return latest, err
+	return SortTags(candidates)[0].Name, nil
 }
 
 func (c *Client) CurrentVersion() (string, error) {
