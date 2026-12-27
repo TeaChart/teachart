@@ -988,6 +988,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | 只带升级钩子的 Job | 还原原有的 Job，包括钩子、权重、删除策略，以及它使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对其服务所做的修改不会体现在结果中 |
 | 带安装钩子的 Job | 按上文 `restart: "no"` 的规则转为 initContainer 或不带钩子的 Job。如果原来还带有升级钩子，`helm upgrade` 不再将它作为钩子运行。与还原的钩子 Job 同名的 Job 会改名为 `<name>-install`，并显示提示 |
 | 由生成的工作负载挂载的带钩子的 PVC | 仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示 |
+| 带安装钩子的 ServiceAccount，由原本是安装钩子的生成的 Job 使用 | 如果 Job 启动时它会不存在，则转为普通资源，并显示提示：即带有 `post-install` 但没有 `pre-install`，或删除策略含 `hook-succeeded`。它的角色绑定及对应的角色也是如此。如果该资源或上述 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership` |
 
 #### `x-kubernetes`
 
@@ -1031,7 +1032,7 @@ x-kubernetes:
 | 同一 `container` | `envFrom` 将解析后的继承值保存为键值对。转回时，teachart 将这些值写入新生成的 Secret，并通过 `envFrom.secretRef` 引用它。显式 `env` 条目优先于同名继承值 |
 | 同一服务 | `statefulSet` 必填 `name`、`ordinal`、`serviceName` 和 `replicas`。可选的 `podManagementPolicy` 和 `volumeClaimTemplates` 用于还原启动顺序和卷声明。属于同名 StatefulSet 的服务会合并，以最小序号副本的容器作为 Pod 模板 |
 | 顶层 `x-kubernetes.services` | 替代自动生成的 Service。每项必填符合 DNS 标签规则的 `name`、`selector`（Compose 服务名列表）和 `ports`（同上所述的对象，还允许 `nodePort`）。`type` 可选 `ClusterIP`、`NodePort` 或 `LoadBalancer`。`headless: true` 设置 `clusterIP: None`。`publishNotReadyAddresses: true` 为未就绪的 Pod 保留 DNS 记录 |
-| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob 和每个只带升级钩子的 Job、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC。带钩子的 ConfigMap、Secret 和 PVC 无论是否被使用都会保存 |
+| 顶层 `x-kubernetes.manifests` | 带 `apiVersion` 和 `kind` 的资源列表，如 Role 和 RoleBinding。每项单独生成模板。转义字面量 `{{` 并移除 `metadata.namespace`，让命名空间级资源使用发行版所在的命名空间。角色绑定中的 ServiceAccount 主体也是如此，除非其中指定的命名空间不是原发行版所在的命名空间。Helm → Compose 转换还会在此保存每个 CronJob 和每个只带升级钩子的 Job、它使用的 ConfigMap 和 Secret，以及没有其他工作负载使用的 PVC。带钩子的 ConfigMap、Secret 和 PVC 无论是否被使用都会保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
@@ -1117,7 +1118,7 @@ make test-e2e-kind
 | 测试钩子、`templates/tests/` 和其他带 `helm.sh/hook` 的资源，例如 `pre-delete` 和 `pre-rollback` Job 或钩子 ServiceAccount | 跳过并保存到 `manifests`。带安装或升级钩子的非测试 Job，以及这些 Job 使用的带安装或升级钩子的 ConfigMap、Secret 和 PVC 不会跳过。`lookup` 返回空结果 |
 | 钩子 Job 对应多个同名但内容不同的钩子 ConfigMap、Secret 或 PVC | 只使用其中一份，优先选带升级钩子的，其余跳过 |
 | 依赖 `.Release.IsUpgrade` 的模板 | 始终按安装渲染，见“钩子 Job” |
-| ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项 |
+| ExternalName Service 或选择器未匹配到工作负载 | 跳过并保存到 `manifests`。`manifests` 中的 Service 优先于同名的自动生成项；如果它带有钩子，则两者都会保留 |
 | 未声明的命名 `targetPort` | 跳过该端口。若 `port` 与解析出的目标端口不同，提示其他容器连接 `targetPort`，因为别名不能映射端口 |
 | 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |
 | 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |

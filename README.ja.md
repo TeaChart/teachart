@@ -992,6 +992,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | アップグレードのフックだけが付いた Job | 元の Job を、フック、重み、削除ポリシー、使用する ConfigMap、Secret、PVC とともに復元。`compose.yaml` でそのサービスに加えた変更は反映しない |
 | インストールのフックが付いた Job | 上記の `restart: "no"` の規則に従い、initContainer またはフックのない Job に変換。アップグレードのフックも付いていた場合、`helm upgrade` はフックとして実行しなくなる。復元したフックの Job と同名の Job は `<name>-install` に改名し、通知を表示 |
 | 生成されたワークロードがマウントするフック付き PVC | フックが `pre-install` だけで、削除ポリシーに `hook-succeeded` を含まない場合に限りフックを維持。それ以外は通常の PVC に変換し、通知を表示 |
+| もともとインストールフックだった生成後の Job が使う、インストールのフックが付いた ServiceAccount | Job の起動時に存在しないことになる場合、つまり `post-install` があって `pre-install` がない場合や、削除ポリシーに `hook-succeeded` を含む場合は、通常のリソースに変換し、通知を表示。そのロールバインディングと対応するロールも同様。このリソースや上記の PVC がフックのリソースとしてまだ存在する場合、`helm upgrade` に `--take-ownership` が必要になることがある |
 
 #### `x-kubernetes`
 
@@ -1035,7 +1036,7 @@ x-kubernetes:
 | 同じ `container` | `envFrom` は継承した値を解決し、名前と値の組として保存。Helm に戻す際、teachart はこれらの値を新しく生成する Secret に書き込み、`envFrom.secretRef` で参照する。明示的な `env` 項目は同名の継承値より優先される |
 | 同じサービス | `statefulSet` には `name`、`ordinal`、`serviceName`、`replicas` が必須。任意の `podManagementPolicy` と `volumeClaimTemplates` で起動順とボリューム要求を復元。同じ StatefulSet 名のサービスを統合し、最小の序数のコンテナを Pod テンプレートに使用 |
 | トップレベルの `x-kubernetes.services` | 自動生成する Service を置き換える。各項目に DNS ラベルの `name`、`selector`（Compose サービス名のリスト）、`ports`（上記のオブジェクトに `nodePort` も指定可能）が必須。任意の `type` は `ClusterIP`、`NodePort`、`LoadBalancer` のいずれか。`headless: true` で `clusterIP: None` を設定。`publishNotReadyAddresses: true` で準備が完了していない Pod の DNS レコードも維持 |
-| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。Helm → Compose の変換では、各 CronJob とアップグレードのフックだけが付いた各 Job、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存。フックが付いた ConfigMap、Secret、PVC は、使われていなくても必ず保存 |
+| トップレベルの `x-kubernetes.manifests` | Role や RoleBinding など、`apiVersion` と `kind` を持つリソースのリスト。各項目を別のテンプレートに保存。`{{` をエスケープし、`metadata.namespace` を削除して名前空間に属するリソースにはリリースの名前空間を使用。ロールバインディングの ServiceAccount サブジェクトも、元のリリースとは別の名前空間を指定していない限り同様。Helm → Compose の変換では、各 CronJob とアップグレードのフックだけが付いた各 Job、それが使う ConfigMap と Secret、ほかのワークロードが使わない PVC もここに保存。フックが付いた ConfigMap、Secret、PVC は、使われていなくても必ず保存 |
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
@@ -1122,7 +1123,7 @@ Docker Hub の取得制限に達した場合は `docker login` を実行し、�
 | テストフック、`templates/tests/`、その他の `helm.sh/hook` 付きリソース（`pre-delete` や `pre-rollback` の Job、フックの ServiceAccount など） | スキップし `manifests` に保存。インストールまたはアップグレードのフックが付いたテスト以外の Job と、それらの Job が使う、同じくインストールまたはアップグレードのフックが付いた ConfigMap、Secret、PVC はスキップしない。`lookup` は空の結果を返す |
 | 同名で内容の異なる複数のフック付き ConfigMap、Secret、PVC に該当するフックの Job | アップグレードのフックが付いたものを優先して 1 つだけ使い、残りはスキップ |
 | `.Release.IsUpgrade` に依存するテンプレート | 常にインストールとしてレンダリング。「フックの Job」を参照 |
-| ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先 |
+| ExternalName Service またはセレクターに一致するワークロードがない Service | スキップし `manifests` に保存。`manifests` 内の Service は同名の自動生成される Service より優先。ただし、フックが付いている場合は両方とも維持 |
 | 宣言されていない名前付き `targetPort` | そのポートをスキップ。`port` と解決後のポートが異なると、エイリアスではポートを変換できないため `targetPort` に接続するよう通知 |
 | ランダムなホストポート | 複数レプリカの Deployment と ReplicaSet はランダムなホストポートを使用。通知に記載されたサービス名を使う。単一の `web` サービスをスケールした場合、2 番目のレプリカは `docker compose port --index 2 web 8080` で確認。`web-0` と `web-1` に分割された場合は `docker compose port web-1 8080` を使用（通知の `docker compose port --index 1 web-1 8080` と同じ） |
 | 固定ホストポート | StatefulSet では序数 0 のレプリカだけが Service のポートを公開。固定ポートとプロトコルが重複すると競合を警告し、起動に失敗する場合がある |
