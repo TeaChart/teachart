@@ -45,13 +45,15 @@ func topName(file string) string {
 	return top
 }
 
-func (c *converter) topNames(namespace string, volume corev1.Volume) map[string]bool {
+func (c *converter) topNames(w *workload, volume corev1.Volume) map[string]bool {
 	var items []corev1.KeyToPath
 	var content map[string][]byte
 	if source := volume.ConfigMap; source != nil {
-		items, content = source.Items, configMapData(c.configMaps[namespace+"/"+source.Name])
+		cm, _, _ := c.findConfigMap(w, source.Name)
+		items, content = source.Items, configMapData(cm)
 	} else {
-		items, content = volume.Secret.Items, secretData(c.secrets[namespace+"/"+volume.Secret.SecretName])
+		secret, _, _ := c.findSecret(w, volume.Secret.SecretName)
+		items, content = volume.Secret.Items, secretData(secret)
 	}
 	names := map[string]bool{}
 	if len(items) == 0 {
@@ -81,7 +83,7 @@ func mountsFile(volume corev1.Volume, mount corev1.VolumeMount) bool {
 
 // linkedDirectories maps each directory that can be mounted whole, having no other files mounted inside,
 // to the mount points it must contain, because Docker cannot create them in a read-only directory.
-func (c *converter) linkedDirectories(namespace string, volumes map[string]corev1.Volume, mounts []corev1.VolumeMount) map[string][]string {
+func (c *converter) linkedDirectories(w *workload, volumes map[string]corev1.Volume, mounts []corev1.VolumeMount) map[string][]string {
 	linked := map[string][]string{}
 	if c.opts.NoSymlinks {
 		return linked
@@ -97,7 +99,7 @@ func (c *converter) linkedDirectories(namespace string, volumes map[string]corev
 			continue
 		}
 		prefix := strings.TrimSuffix(mount.MountPath, "/") + "/"
-		names := c.topNames(namespace, volumes[mount.Name])
+		names := c.topNames(w, volumes[mount.Name])
 		var points []string
 		whole := true
 		for _, nested := range mounts {

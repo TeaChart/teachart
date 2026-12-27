@@ -267,6 +267,21 @@ func (c *converter) applyNetworkProbe(svc *types.ServiceConfig, pod corev1.PodSp
 	return true
 }
 
+// applyUpgradeJobProbes leaves out network probes, which would make the Job depend on the probe service.
+func (c *converter) applyUpgradeJobProbes(svc *types.ServiceConfig, w *workload, n serviceName) {
+	if n.container.LivenessProbe != nil {
+		c.warn(WarningNotice, "livenessProbe of service %s has no effect: Compose does not restart unhealthy services of a Job", svc.Name)
+	}
+	probe := n.container.StartupProbe
+	switch {
+	case probe == nil || !w.runsSidecar(n):
+	case probe.Exec != nil:
+		c.startupChecks[svc.Name] = c.applyProbe(svc, w.pod, n.container, probe, "startupProbe")
+	default:
+		c.warn(WarningSkip, "skipped startupProbe of service %s: a Job that runs only during an upgrade supports only exec probes", svc.Name)
+	}
+}
+
 func (c *converter) addProbeTools() {
 	if len(c.networkProbes) == 0 {
 		return

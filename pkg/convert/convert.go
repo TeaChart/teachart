@@ -91,6 +91,8 @@ type Result struct {
 	SecretEnv map[string][]string
 	// IngressService is the Compose service name of the generated proxy, empty if there is none.
 	IngressService string
+	// UpgradeJobs are in the order in which they run within a phase.
+	UpgradeJobs []UpgradeJob
 }
 
 // Convert maps all documents of inputs to a compose project and validates it
@@ -116,6 +118,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		return nil, err
 	}
 	c.reportPortConflicts()
+	c.skipUnusedHookResources()
 	c.reportSkipped()
 
 	result := &Result{
@@ -127,6 +130,7 @@ func Convert(inputs []Input, opts Options) (*Result, error) {
 		ServiceIdentities: c.serviceIdentities,
 		SecretEnv:         c.secretEnvNames(),
 		IngressService:    c.ingressService,
+		UpgradeJobs:       c.upgradeJobList(),
 	}
 	content, err := result.MarshalYAML()
 	if err != nil {

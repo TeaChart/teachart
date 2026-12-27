@@ -4,7 +4,6 @@ package convert
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -17,11 +16,6 @@ import (
 )
 
 const (
-	hookAnnotation  = "helm.sh/hook"
-	hookPreInstall  = "pre-install"
-	hookPostInstall = "post-install"
-	testsDirMarker  = "/templates/tests/"
-
 	conditionCompleted = "service_completed_successfully"
 	defaultNetwork     = "default"
 	defaultNamespace   = "default"
@@ -56,6 +50,7 @@ type workload struct {
 	pod            corev1.PodSpec
 	isJob          bool
 	preInstall     bool
+	hook           *jobHook
 	cronJob        *cronJob
 
 	// mainServices are in the order of pod.Containers.
@@ -72,9 +67,10 @@ type serviceInput struct {
 type converter struct {
 	opts Options
 
-	workloads  []*workload
-	cronJobs   []*cronJob
-	k8sService []serviceInput
+	workloads   []*workload
+	cronJobs    []*cronJob
+	upgradeJobs []*workload
+	k8sService  []serviceInput
 	manifests  []object
 	claims     map[string]corev1.PersistentVolumeClaimSpec
 	onPodIP    map[string][]func(string)
@@ -88,6 +84,8 @@ type converter struct {
 	ingressSecrets map[string]ingressSecret
 	// references are keyed by claimOwner, or by configMapKey and secretKey after a namespace.
 	references map[string]object
+	// hookResources have the same keys.
+	hookResources map[string][]*hookResource
 
 	services          map[string]*types.ServiceConfig
 	volumes           types.Volumes
@@ -121,6 +119,7 @@ func newConverter(opts Options) *converter {
 		resourceNamespaces: map[string]map[string]bool{},
 		ingressSecrets:     map[string]ingressSecret{},
 		references:         map[string]object{},
+		hookResources:      map[string][]*hookResource{},
 		services:           map[string]*types.ServiceConfig{},
 		volumes:            types.Volumes{},
 		configs:            types.Configs{},
@@ -177,54 +176,19 @@ func (c *converter) reportSkipped() {
 	}
 }
 
-// hookKind returns the noun used to report a skipped hook resource, or "" when
-// the object is not a skipped hook.
-func hookKind(obj object) (noun string, preInstall bool) {
-	source := filepath.ToSlash(obj.source)
-	hooks := splitHooks(obj.meta.Annotations[hookAnnotation])
-	for _, hook := range hooks {
-		if strings.HasPrefix(hook, "test") {
-			return "test hook", false
-		}
-	}
-	if strings.Contains(source, testsDirMarker) {
-		return "test hook", false
-	}
-	if len(hooks) == 0 {
-		return "", false
-	}
-	if obj.kind == "Job" {
-		for _, hook := range hooks {
-			if hook == hookPreInstall {
-				return "", true
-			}
-		}
-		for _, hook := range hooks {
-			if hook == hookPostInstall {
-				return "", false
-			}
-		}
-	}
-	return strings.Join(hooks, ",") + " hook", false
-}
-
-func splitHooks(annotation string) []string {
-	var hooks []string
-	for _, hook := range strings.Split(annotation, ",") {
-		if hook = strings.TrimSpace(hook); hook != "" {
-			hooks = append(hooks, hook)
-		}
-	}
-	return hooks
-}
-
 func (c *converter) collect(obj object) error {
-	noun, preInstall := hookKind(obj)
+	noun, supported := hookKind(obj)
 	if noun != "" {
-		c.skipResource(noun, "", obj.displayName())
+		usable, err := c.addHookResource(obj, noun, supported)
+		if err != nil {
+			return err
+		}
+		if !usable {
+			c.skipResource(noun, "", obj.displayName())
+		}
 		c.manifests = append(c.manifests, obj)
 		if hooks := splitHooks(obj.meta.Annotations[hookAnnotation]); obj.kind == "Secret" && c.opts.Ingress &&
-			(slices.Contains(hooks, hookPreInstall) || slices.Contains(hooks, hookPostInstall)) {
+			slices.ContainsFunc(hooks, isInstallHook) {
 			var secret corev1.Secret
 			if err := obj.decode(&secret); err != nil {
 				return err
@@ -305,7 +269,8 @@ func (c *converter) collect(obj object) error {
 		if err := obj.decode(&job); err != nil {
 			return err
 		}
-		w = &workload{podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true, preInstall: preInstall}
+		w = &workload{podLabels: job.Spec.Template.Labels, pod: job.Spec.Template.Spec, isJob: true}
+		w.preInstall, w.hook = slices.Contains(supported, hookPreInstall), c.newJobHook(obj, supported)
 	case "CronJob":
 		return c.collectCronJob(obj)
 	case "Pod":
@@ -321,15 +286,20 @@ func (c *converter) collect(obj object) error {
 		c.manifests = append(c.manifests, obj)
 	}
 	if w != nil {
+		w.kind, w.name = obj.kind, obj.meta.Name
+		w.namespace = c.objectNamespace(obj)
+		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name
+		w.rawSpec, _ = obj.raw["spec"].(map[string]any)
+		if w.upgradeOnly() {
+			c.manifests = append(c.manifests, obj)
+			c.upgradeJobs = append(c.upgradeJobs, w)
+			return nil
+		}
 		for _, volume := range w.pod.Volumes {
 			if pvc := volume.PersistentVolumeClaim; pvc != nil {
 				c.reservePVC(obj.meta.Namespace, pvc.ClaimName)
 			}
 		}
-		w.kind, w.name = obj.kind, obj.meta.Name
-		w.namespace = c.objectNamespace(obj)
-		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name
-		w.rawSpec, _ = obj.raw["spec"].(map[string]any)
 		c.workloads = append(c.workloads, w)
 	}
 	return nil
@@ -385,8 +355,8 @@ func (c *converter) sortedFiles() []File {
 func (c *converter) addPreInstallDependencies() {
 	var preInstallServices []string
 	excluded := map[string]bool{c.probeService: true}
-	for _, job := range c.cronJobs {
-		for _, name := range job.workload.allServices {
+	for _, w := range c.isolatedWorkloads() {
+		for _, name := range w.allServices {
 			excluded[name] = true
 		}
 	}
