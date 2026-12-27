@@ -74,6 +74,12 @@ func TestInstallFlagRemoval(t *testing.T) {
 	}
 }
 
+func TestUpgradeFlagErrors(t *testing.T) {
+	p := newTestProject(t).installed(teaTestChart(t), "v1")
+	err := p.requireUnchanged(newUpgradeCmd, "--set", "message=v2", "--rollback-on-failure", "--no-start")
+	assert.EqualError(t, err, "--no-start and --rollback-on-failure cannot be used together")
+}
+
 func TestInstallProjectOverrides(t *testing.T) {
 	for _, pull := range []string{"", "policy", "always", "missing", "never"} {
 		args := []string{"--scale", "web=2", "--scale", "jobs=0", "--scale", "web=3"}

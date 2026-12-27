@@ -64,7 +64,6 @@ func parseRevision(arg string) (int, error) {
 
 // rollback deploys the default target if revision is 0.
 func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, revision int) error {
-	now := time.Now()
 	tempDir, err := filepath.Abs(opts.GetTempDir())
 	if err != nil {
 		return err
@@ -77,14 +76,31 @@ func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, rev
 	if err != nil {
 		return err
 	}
+	started, err := rollbackTo(ctx, cmd, opts, tempDir, history, current, target)
+	if isApplyError(err) {
+		return withRollbackHint(err, opts.GetProjectName(), tempDir, current)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Rolled back to revision %d as revision %d. Data in volumes was not restored.\n", started.entry.Target, started.entry.Release.Revision); err != nil {
+		return err
+	}
+	reportOtherServices(ctx, cmd, started)
+	return nil
+}
+
+func rollbackTo(ctx context.Context, cmd *cobra.Command, opts *installOptions, tempDir string, history *release.History, current *release.Release, target *release.HistoryEntry) (*startedRevision, error) {
+	now := time.Now()
 	if err := checkRollback(opts.GetProjectName(), tempDir, target); err != nil {
-		return fmt.Errorf("cannot roll back: %w", err)
+		return nil, fmt.Errorf("cannot roll back: %w", err)
 	}
 	opts.services = target.Release.Services
 	if isHelmRelease(&target.Release) {
+		var err error
 		opts.services, err = reconcileServices(cmd.ErrOrStderr(), &target.Release, target.ServiceNames, target.ServiceIdentities)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -99,17 +115,59 @@ func rollback(ctx context.Context, cmd *cobra.Command, opts *installOptions, rev
 		entry.Release.VolumeOwners = mergeVolumeOwners(target.Release.VolumeOwners, current.VolumeOwners)
 		entry.Release.SubPathVolumes = mergeSubPathVolumes(&target.Release, current, entry.Release.VolumeOwners)
 	}
-	started, err := startRevision(ctx, cmd, opts, history, current, &entry)
+	return startRevision(ctx, cmd, opts, history, current, &entry)
+}
+
+// rollbackFailedUpgrade returns to current after the upgrade to failed ended with upgradeErr. The result
+// is never nil.
+func rollbackFailedUpgrade(ctx context.Context, cmd *cobra.Command, opts *installOptions, current *release.Release, failed *release.HistoryEntry, upgradeErr error) error {
+	label := fmt.Sprintf("revision %d (%s %s)", current.Revision, current.Chart.Name, current.Chart.ChartVersion)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "NOTICE: upgrade to revision %d failed, rolling back to %s\n", failed.Release.Revision, label)
+	started, err := rollbackToCurrent(ctx, cmd, opts.rollbackOptions(ctx), failed.TempDir, current)
 	if err != nil {
-		return err
+		err = fmt.Errorf("%w\nautomatic rollback to revision %d failed: %w\nrevision %d is still the recorded revision, but its services may not be running. Data in volumes was not restored",
+			upgradeErr, current.Revision, err, current.Revision)
+		return withRollbackHint(err, opts.GetProjectName(), failed.TempDir, current)
 	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Rolled back to revision %d as revision %d. Data in volumes was not restored.\n", entry.Target, entry.Release.Revision); err != nil {
-		return err
+	reportOtherServices(ctx, cmd, started)
+	return fmt.Errorf("%w\nupgrade to revision %d failed, rolled back to %s as revision %d. Data in volumes was not restored",
+		upgradeErr, failed.Release.Revision, label, started.entry.Release.Revision)
+}
+
+func rollbackToCurrent(ctx context.Context, cmd *cobra.Command, opts *installOptions, tempDir string, current *release.Release) (*startedRevision, error) {
+	history, err := release.LoadHistory(tempDir)
+	if err != nil {
+		return nil, err
 	}
-	if len(opts.services) > 0 {
-		reportOtherServices(ctx, cmd, started, entry.Target)
+	target, err := currentTarget(history, current)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return rollbackTo(ctx, cmd, opts, tempDir, history, current, target)
+}
+
+// rollbackOptions omits the flags that are meant only for the new version, such as --pull and --scale.
+func (opts *installOptions) rollbackOptions(ctx context.Context) *installOptions {
+	o := newInstallOptions(opts.GlobalOptions)
+	o.newClient = opts.newClient
+	// Creating the command sets the defaults of its flags.
+	newRollbackCmd(ctx, o)
+	o.wait, o.waitTimeout = opts.wait, opts.waitTimeout
+	o.timeout, o.timeChanged = opts.timeout, opts.timeChanged
+	o.quietPull = opts.quietPull
+	o.removeOrphans = opts.removeOrphans
+	o.forceRecreate, o.recreateDeps = opts.forceRecreate, opts.recreateDeps
+	return o
+}
+
+func currentTarget(history *release.History, current *release.Release) (*release.HistoryEntry, error) {
+	if target := history.Current(current); target != nil {
+		return target, nil
+	}
+	if err := unreadableError(history, current.Revision); err != nil {
+		return nil, fmt.Errorf("the history entry of revision %d cannot be read: %w", current.Revision, err)
+	}
+	return nil, fmt.Errorf("revision %d has no history", current.Revision)
 }
 
 func rollbackTarget(history *release.History, current *release.Release, revision int) (*release.HistoryEntry, error) {
@@ -191,7 +249,12 @@ func mergeSubPathVolumes(target, current *release.Release, owners map[string]str
 	return merged
 }
 
-func reportOtherServices(ctx context.Context, cmd *cobra.Command, started *startedRevision, target int) {
+// reportOtherServices does nothing if the rollback deployed all services.
+func reportOtherServices(ctx context.Context, cmd *cobra.Command, started *startedRevision) {
+	if len(started.entry.Release.Services) == 0 {
+		return
+	}
+	target := started.entry.Target
 	stderr := cmd.ErrOrStderr()
 	services, err := started.client.ContainerServices(ctx, false)
 	if err != nil {
