@@ -139,10 +139,7 @@ func withRollbackHint(err error, projectName, tempDir string, current *release.R
 	if reason == nil {
 		reason = checkRollback(projectName, tempDir, target)
 	}
-	upgrade := "teachart upgrade"
-	if projectName != current.Project {
-		upgrade = fmt.Sprintf("teachart -p %s upgrade", current.Project)
-	}
+	upgrade := upgradeCommand(projectName, current.Project)
 	switch {
 	case reason == nil:
 		return fmt.Errorf("%w\nrun `teachart rollback` to return to revision %d", err, target.Release.Revision)

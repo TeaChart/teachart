@@ -137,21 +137,8 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 		return nil, err
 	}
 
-	ref := chart.Dir
-	if ref == "" {
-		if len(args) == 0 {
-			return nil, fmt.Errorf("should provide a repo name or a dir path to the teachart repo\n\nUsage:%s", usage)
-		}
-		ref = args[0]
-	}
-	source := helmchart.Source{
-		Ref:      ref,
-		RepoURL:  chart.URL,
-		Version:  chart.Version,
-		Username: chart.UserName,
-		Password: chart.Password,
-	}
-	if err := source.Validate(); err != nil {
+	source, err := chartSource(chart, args, usage)
+	if err != nil {
 		return nil, err
 	}
 
@@ -165,7 +152,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	case kind == helmchart.SourceGit && chart.Dir != "":
 		path = chart.Dir
 	case kind == helmchart.SourceGit:
-		path, gitSource, err = checkoutGitChart(ctx, global, chart, ref, checkoutFailedMsg)
+		path, gitSource, err = checkoutGitChart(ctx, global, chart, source.Ref, checkoutFailedMsg)
 	default:
 		path, err = helmchart.Locate(ctx, source, kind)
 	}
@@ -190,6 +177,28 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	}, nil
 }
 
+func chartSource(chart *options.ChartOptions, args []string, usage string) (helmchart.Source, error) {
+	ref := chart.Dir
+	if ref == "" {
+		if len(args) == 0 {
+			return helmchart.Source{}, fmt.Errorf("should provide a repo name or a dir path to the teachart repo\n\nUsage:%s", usage)
+		}
+		ref = args[0]
+	}
+	source := helmchart.Source{
+		Ref:      ref,
+		RepoURL:  chart.URL,
+		Version:  chart.Version,
+		Username: chart.UserName,
+		Password: chart.Password,
+	}
+	return source, source.Validate()
+}
+
+func repoNotFoundError(manager *repo.Manager, name string) error {
+	return withLegacyErr(manager, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name))
+}
+
 func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (path string, source repo.DependencySource, err error) {
 	manager, err := newRepoManager(global)
 	if err != nil {
@@ -205,7 +214,7 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 		Debug:   global.Debug,
 	}); err != nil {
 		if errors.Is(err, repo.ErrRepoNotFound) {
-			return "", source, withLegacyErr(manager, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name))
+			return "", source, repoNotFoundError(manager, name)
 		}
 		return "", source, errors.Wrap(err, failedMsg)
 	}
