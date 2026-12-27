@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-git/go-git/v5"
 	"github.com/pkg/errors"
 	"github.com/spf13/pflag"
+	"github.com/yp05327/teachart/internal/query"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/engine"
 	"github.com/yp05327/teachart/pkg/helmchart"
@@ -84,9 +86,11 @@ func (h *helmOptions) checkIngress(flags *pflag.FlagSet) error {
 }
 
 type resolvedChart struct {
-	metadata  *chart.Metadata
-	values    map[string]interface{}
-	path      string
+	metadata *chart.Metadata
+	values   map[string]interface{}
+	path     string
+	// repoPath is the root of the Git repository that holds path, empty for other sources.
+	repoPath  string
 	chartType helmchart.ChartType
 	source    helmchart.Source
 	fetchGit  helmchart.GitFetcher
@@ -146,13 +150,19 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	if err != nil {
 		return nil, err
 	}
-	var path string
+	var path, repoPath string
 	var gitSource repo.DependencySource
 	switch {
 	case kind == helmchart.SourceGit && chart.Dir != "":
-		path = chart.Dir
+		path, repoPath = chart.Dir, chart.Dir
 	case kind == helmchart.SourceGit:
-		path, gitSource, err = checkoutGitChart(ctx, global, chart, source.Ref, checkoutFailedMsg)
+		var ref repo.ChartRef
+		if ref, err = parseChartName(source.Ref); err != nil {
+			return nil, err
+		}
+		source.Ref = ref.String()
+		repoPath, gitSource, err = checkoutGitChart(ctx, global, chart, source.Ref, checkoutFailedMsg)
+		path = filepath.Join(repoPath, filepath.FromSlash(ref.Dir))
 	default:
 		path, err = helmchart.Locate(ctx, source, kind)
 	}
@@ -169,6 +179,7 @@ func resolveChart(ctx context.Context, global *options.GlobalOptions, chart *opt
 	}
 	return &resolvedChart{
 		path:      path,
+		repoPath:  repoPath,
 		chartType: chartType,
 		source:    source,
 		fetchGit:  gitFetcher(ctx, global, gitSource),
@@ -199,7 +210,45 @@ func repoNotFoundError(manager *repo.Manager, name string) error {
 	return withLegacyErr(manager, fmt.Errorf("repo `%s` does not exist. use `repo add` to add it first", name))
 }
 
+// parseChartName leaves URLs whole, which are not accepted as the name of a chart.
+func parseChartName(name string) (repo.ChartRef, error) {
+	if strings.Contains(name, "://") {
+		return repo.ChartRef{Repo: name}, nil
+	}
+	return repo.ParseChartRef(name)
+}
+
+// checkRootChart fails only if the added repo has charts in subdirectories instead.
+func checkRootChart(manager *repo.Manager, name string) error {
+	charts, err := manager.SubChartRefs(name)
+	if err != nil || len(charts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("repo `%s` has no chart in its root, use one of:\n%s", name, chartRefList(charts))
+}
+
+func chartRefList(charts []string) string {
+	lines := make([]string, len(charts))
+	for i, ref := range charts {
+		lines[i] = "  " + printable(ref)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func invalidRepoNameError(name string) error {
+	if query.HasBareCredentials(name) {
+		return fmt.Errorf("%w: the given chart is neither an existing path nor a valid repo name", repo.ErrInvalidName)
+	}
+	return fmt.Errorf("%w: %q", repo.ErrInvalidName, query.PublicURL(name))
+}
+
+// checkoutGitChart returns the root of the repository, even if name selects a chart below it.
 func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart *options.ChartOptions, name, failedMsg string) (path string, source repo.DependencySource, err error) {
+	ref, err := parseChartName(name)
+	if err != nil {
+		return "", source, err
+	}
+	name = ref.Repo
 	manager, err := newRepoManager(global)
 	if err != nil {
 		return "", source, err
@@ -208,13 +257,31 @@ func checkoutGitChart(ctx context.Context, global *options.GlobalOptions, chart 
 	if err != nil {
 		return "", source, err
 	}
-	if err := manager.Checkout(ctx, name, authMethod, repo.CheckOutOptions{
+	err = manager.Checkout(ctx, name, authMethod, repo.CheckOutOptions{
 		Version: chart.Version,
 		Commit:  chart.Commit,
 		Debug:   global.Debug,
-	}); err != nil {
+		Dir:     ref.Dir,
+	})
+	if ref.Dir == "" {
+		// Older versions may have a chart in the root, even if the default branch has none.
+		missing := errors.Is(err, git.ErrTagNotFound)
+		if err == nil {
+			found, rootErr := manager.HasRootChart(name)
+			missing = rootErr == nil && !found
+		}
+		if missing {
+			if listErr := checkRootChart(manager, name); listErr != nil {
+				return "", source, listErr
+			}
+		}
+	}
+	if err != nil {
 		if errors.Is(err, repo.ErrRepoNotFound) {
 			return "", source, repoNotFoundError(manager, name)
+		}
+		if errors.Is(err, repo.ErrInvalidName) {
+			err = invalidRepoNameError(name)
 		}
 		return "", source, errors.Wrap(err, failedMsg)
 	}

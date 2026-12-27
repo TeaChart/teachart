@@ -247,10 +247,10 @@ func parseIndex(ctx context.Context, index []byte) (*repo.IndexFile, error) {
 }
 
 func ociVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
-	repository, _ := splitReference(s.Ref)
-	if at := strings.LastIndex(repository, "@"); at >= 0 {
-		return nil, fmt.Errorf("invalid OCI reference to %q: only a digest can follow \"@\", and credentials are not allowed", repository[at+1:])
+	if err := checkOCICredentials(s.Ref); err != nil {
+		return nil, err
 	}
+	repository, _ := splitReference(s.Ref)
 
 	tags, err := query.Await(ctx, func() ([]string, error) {
 		client, err := newRegistryClient(repository, s.Username, s.Password)
@@ -261,7 +261,7 @@ func ociVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	})
 	if err != nil {
 		action := fmt.Sprintf("cannot list versions of %q", s.Ref)
-		return nil, queryError(ctx, action, err, "", s.Password, s.Username)
+		return nil, queryError(ctx, action, explainWithheldCredentials(err), "", s.Password, s.Username)
 	}
 	return chartVersions(tags), nil
 }

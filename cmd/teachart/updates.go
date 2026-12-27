@@ -118,9 +118,9 @@ func (v *chartVersions) current(ctx context.Context, c release.Chart) (string, e
 		return c.ChartVersion, nil
 	}
 	if c.Commit == "" && c.Version != "" && c.Version != "latest" {
-		return c.Version, nil
+		return v.tags.RequestedVersion(v.dir, c.Version), nil
 	}
-	tag, err := v.tags.Current(ctx, v.tags.Candidates(), c.ResolvedCommit)
+	tag, err := v.tags.CurrentChart(ctx, v.dir, c.ResolvedCommit)
 	if err != nil || tag == nil {
 		return "", err
 	}

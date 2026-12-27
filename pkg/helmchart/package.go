@@ -29,7 +29,7 @@ func Package(chartDir, destination string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot load chart %s: %w", chartDir, err)
 	}
-	if err := checkPackage(ch); err != nil {
+	if err := checkPackage(ch, "package"); err != nil {
 		return "", err
 	}
 
@@ -47,7 +47,8 @@ func Package(chartDir, destination string) (string, error) {
 	return target, nil
 }
 
-func checkPackage(ch *chart.Chart) error {
+// checkPackage reports errors for action, which is also the Helm command to use for a standard Helm chart.
+func checkPackage(ch *chart.Chart, action string) error {
 	// Helm only rejects backslashes on Windows, but reads them as path separators in archives everywhere.
 	if strings.Contains(ch.Name(), `\`) {
 		return fmt.Errorf("chart name %q is invalid", ch.Name())
@@ -65,14 +66,14 @@ func checkPackage(ch *chart.Chart) error {
 			return fmt.Errorf("cannot parse Chart.yaml of chart %q: %w", ch.Name(), err)
 		}
 		if kind == TypeHelm {
-			return fmt.Errorf("%q is a standard Helm chart, use `helm package` instead", ch.Name())
+			return fmt.Errorf("%q is a standard Helm chart, use `helm %s` instead", ch.Name(), action)
 		}
 	}
 	// A package used as a dependency is already one level below its parent.
 	if limit := maxDependencyDepth - 1; vendoredLevels(ch) > limit {
 		return fmt.Errorf("charts/ can contain at most %d levels of nested charts, so the package can be used as a dependency", limit)
 	}
-	return checkPackageDependencies(ch)
+	return checkPackageDependencies(ch, action)
 }
 
 func vendoredLevels(ch *chart.Chart) int {
@@ -83,16 +84,16 @@ func vendoredLevels(ch *chart.Chart) int {
 	return levels
 }
 
-func checkPackageDependencies(ch *chart.Chart) error {
+func checkPackageDependencies(ch *chart.Chart, action string) error {
 	present := map[string]bool{}
 	for _, sub := range ch.Dependencies() {
 		present[sub.Name()] = true
 		err := checkTeaChart(sub)
 		if err == nil {
-			err = checkPackageDependencies(sub)
+			err = checkPackageDependencies(sub, action)
 		}
 		if err != nil {
-			return fmt.Errorf("cannot package dependency %q of chart %q: %w", sub.Name(), ch.Name(), err)
+			return fmt.Errorf("cannot %s dependency %q of chart %q: %w", action, sub.Name(), ch.Name(), err)
 		}
 	}
 	for _, dep := range ch.Metadata.Dependencies {
@@ -104,7 +105,7 @@ func checkPackageDependencies(ch *chart.Chart) error {
 			err = fmt.Errorf("local dependencies cannot be resolved from a package, put the chart in charts/ first")
 		}
 		if err != nil {
-			return fmt.Errorf("cannot package dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
+			return fmt.Errorf("cannot %s dependency %q of chart %q: %w", action, dep.Name, ch.Name(), err)
 		}
 	}
 	return nil

@@ -527,6 +527,7 @@ func (m *Manager) prepareAdd(dest *Client) (bool, error) {
 	return true, nil
 }
 
+// Add accepts a repository without a chart in the root if SubCharts finds others.
 func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (version string, err error) {
 	if err := ValidateName(name); err != nil {
 		return "", err
@@ -585,7 +586,13 @@ func (m *Manager) Add(ctx context.Context, name, url string, opts AddOptions) (v
 		return "", err
 	}
 	if err := c.ValidateChart(); err != nil {
-		return "", err
+		if found, rootErr := hasChartFile(c.Path()); rootErr != nil || found {
+			return "", err
+		}
+		charts, chartsErr := c.SubCharts()
+		if chartsErr != nil || len(charts) == 0 {
+			return "", errors.Join(err, chartsErr)
+		}
 	}
 	version, err = c.CurrentVersion()
 	if err != nil {

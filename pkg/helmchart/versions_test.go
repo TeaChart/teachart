@@ -49,8 +49,6 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	return server
 }
 
-// newTLSRegistry is needed for authentication: after Helm's fallback to plain HTTP,
-// ORAS sees another origin and does not answer the challenge.
 func newTLSRegistry(t *testing.T, handler http.HandlerFunc) (host string) {
 	t.Helper()
 	server := httptest.NewTLSServer(handler)

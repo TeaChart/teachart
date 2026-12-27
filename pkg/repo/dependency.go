@@ -35,8 +35,14 @@ func (s DependencySource) authFor(remote string) transport.AuthMethod {
 	return s.Auth
 }
 
-// Fetch returns a private copy of the repository at version. The caller must call cleanup, which is nil on error, to remove it.
+// Fetch returns the chart that remote points to, in a private copy of its repository at version.
+// The caller must call cleanup, which is nil on error, to remove the copy.
 func (s DependencySource) Fetch(ctx context.Context, cache, remote, version string) (dir string, cleanup func(), err error) {
+	ref, err := ParseChartRef(remote)
+	if err != nil {
+		return "", nil, err
+	}
+	remote = ref.Repo
 	u, err := url.Parse(remote)
 	if err != nil || u.RawQuery != "" || u.Fragment != "" || (u.User != nil && u.Scheme != "ssh") {
 		return "", nil, errors.New("invalid Git dependency URL, use command flags for credentials")
@@ -47,7 +53,7 @@ func (s DependencySource) Fetch(ctx context.Context, cache, remote, version stri
 	repoDir := filepath.Join(cache, fmt.Sprintf("%x", sha256.Sum256([]byte(remote))))
 	var private string
 	err = withCacheLock(ctx, repoDir, func() error {
-		if err := s.checkout(ctx, repoDir, remote, version); err != nil {
+		if err := s.checkout(ctx, repoDir, ref, version); err != nil {
 			return err
 		}
 		var err error
@@ -62,10 +68,11 @@ func (s DependencySource) Fetch(ctx context.Context, cache, remote, version stri
 	if err != nil {
 		return "", nil, errors.Join(err, os.RemoveAll(private))
 	}
-	return private, func() { _ = os.RemoveAll(private) }, nil
+	return filepath.Join(private, filepath.FromSlash(ref.Dir)), func() { _ = os.RemoveAll(private) }, nil
 }
 
-func (s DependencySource) checkout(ctx context.Context, dir, remote, version string) error {
+func (s DependencySource) checkout(ctx context.Context, dir string, ref ChartRef, version string) error {
+	remote := ref.Repo
 	client := NewClient(dir, NewClientOptions{})
 	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 		if err := client.Init(remote); err != nil {
@@ -85,7 +92,7 @@ func (s DependencySource) checkout(ctx context.Context, dir, remote, version str
 	if version == "" {
 		version = "latest"
 	}
-	if err := client.Checkout(ctx, s.authFor(remote), CheckOutOptions{Version: version, QueryRemote: true}); err != nil {
+	if err := client.Checkout(ctx, s.authFor(remote), CheckOutOptions{Version: version, Dir: ref.Dir, QueryRemote: true}); err != nil {
 		// go-git appends the server's response body to these errors.
 		for _, cause := range []error{transport.ErrAuthenticationRequired, transport.ErrAuthorizationFailed, transport.ErrRepositoryNotFound} {
 			if errors.Is(err, cause) {
