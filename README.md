@@ -102,8 +102,26 @@ teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
 teachart repo update
 ```
 
-Without `--version` or `--commit`, TeaChart uses the latest tag, or the default branch declared by the remote if there are no tags. If the remote declares no usable default branch, TeaChart uses `main` when it exists.
+Without `--version` or `--commit`, or with `--version latest`, TeaChart selects a tag in this order:
+
+1. The highest stable version.
+2. If there is no stable version, the highest pre-release. For example, `v1.0.0-rc.2` is selected over `v1.0.0-rc.1`.
+3. If no tag is a valid version, the tag with the latest commit time.
+
+The `v` prefix is optional, and `v2` and `1.4` count as versions. Without `v`, a tag needs at least `major.minor`, so `20240105` does not count. Tags with other prefixes, such as `release-1.2.3`, do not count either.
+To install a pre-release when a stable version exists, name its tag, for example `--version v2.1.0-rc.1`.
+
+If there are no tags, TeaChart uses the default branch declared by the remote. If the remote declares no usable default branch, TeaChart uses `main` when it exists.
 `repo update` also follows a change of the remote's default branch. Repositories added by older versions of TeaChart use `main` as the default branch until the next `repo update`.
+
+`repo update` keeps local tags that were deleted on the remote. If the author withdraws the highest version, it stays selected until a higher one appears or you add the repository again with `teachart repo add REPO_NAME URL -f`.
+
+TeaChart `v0.1.0` selected the tag with the latest commit time, so the default version may change after you upgrade TeaChart from `v0.1.0`. Projects installed without a version are affected at their next `teachart upgrade` too: they may move to a higher version, or from a pre-release back to a stable version. [Preview the change](#preview-an-upgrade) with `teachart diff`, or pin a version with `--version`:
+
+``` bash
+teachart diff
+teachart upgrade --version v1.2.3
+```
 
 #### Where repositories are stored
 
@@ -1015,7 +1033,7 @@ dependencies:
 ```
 
 `file://` paths are relative to the declaring chart. Helm repositories (`http://`, `https://`) and `oci://` use semver constraints.
-For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag, and a tag that does not exist is an error. Omit it or use `latest` for the latest tag, or the newest commit of the default branch if there are no tags. Git dependencies ignore `Chart.lock`.
+For `git+https://`, `git+ssh://` and `git+file://`, put the chart at the repository root. `version` selects an exact tag, and a tag that does not exist is an error. Omit it or use `latest` to select a tag by the [same rules as for repositories](#add-and-update-git-repositories): the highest stable version, then the highest pre-release, then the tag with the latest commit time. If there are no tags, the newest commit of the default branch is used. To use a pre-release when a stable version exists, name its tag in `version`. Only tags currently on the remote are considered. Git dependencies ignore `Chart.lock`.
 
 In this example, set `cache.enabled` to `false` to render the parent chart without the cache service.
 

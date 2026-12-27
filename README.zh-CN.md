@@ -102,8 +102,26 @@ teachart repo update web --private-key ~/.ssh/id_ed25519 --password PASSPHRASE
 teachart repo update
 ```
 
-未指定 `--version` 或 `--commit` 时，TeaChart 使用最新标签，没有标签则使用远端声明的默认分支。如果远端没有声明可用的默认分支，则在 `main` 存在时使用 `main`。
+未指定 `--version` 或 `--commit`，或指定 `--version latest` 时，TeaChart 按以下顺序选择标签：
+
+1. 版本号最高的正式版。
+2. 没有正式版时，选版本号最高的预发布版，例如选 `v1.0.0-rc.2` 而不是 `v1.0.0-rc.1`。
+3. 没有合规版本号时，选提交时间最晚的标签。
+
+`v` 前缀可有可无，`v2` 和 `1.4` 都算版本号。没有 `v` 前缀时，至少要写出“主版本.次版本”，因此 `20240105` 不算。带其他前缀的标签也不算，例如 `release-1.2.3`。
+已有正式版时，如需安装预发布版，请指定其标签，例如 `--version v2.1.0-rc.1`。
+
+没有标签时，使用远端声明的默认分支。如果远端没有声明可用的默认分支，则在 `main` 存在时使用 `main`。
 远端更换默认分支后，`repo update` 也会随之切换。旧版 TeaChart 添加的仓库在下次执行 `repo update` 之前，以 `main` 作为默认分支。
+
+`repo update` 会保留远端已删除的本地标签。如果作者撤回了最高版本，它仍会被选中，直到出现更高的版本，或用 `teachart repo add REPO_NAME URL -f` 重新添加仓库。
+
+TeaChart `v0.1.0` 选择提交时间最晚的标签，因此从 `v0.1.0` 升级 TeaChart 后，默认选中的版本可能变化。安装时未指定版本的项目，下次执行 `teachart upgrade` 时也会受影响：可能换到更高的版本，也可能从预发布版回到正式版。可以用 `teachart diff` [预览变化](#预览升级)，或用 `--version` 固定版本：
+
+``` bash
+teachart diff
+teachart upgrade --version v1.2.3
+```
 
 #### 仓库的存放位置
 
@@ -1003,7 +1021,7 @@ dependencies:
 ```
 
 `file://` 路径相对于声明依赖的 chart 目录。Helm 仓库（`http://`、`https://`）和 `oci://` 使用语义化版本约束。
-使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，标签不存在则报错。省略或填写 `latest` 则使用最新标签，没有标签时使用默认分支的最新提交。Git 依赖忽略 `Chart.lock`。
+使用 `git+https://`、`git+ssh://` 或 `git+file://` 时，需将 chart 放在仓库根目录。`version` 精确匹配标签名，标签不存在则报错。省略或填写 `latest` 则按[与仓库相同的规则](#添加和更新-git-仓库)选择标签：依次为最高的正式版、最高的预发布版、提交时间最晚的标签。没有标签时使用默认分支的最新提交。已有正式版时，如需使用预发布版，请在 `version` 中填写其标签。只考虑远端现有的标签。Git 依赖忽略 `Chart.lock`。
 
 在本例中，将 `cache.enabled` 设为 `false` 即可在渲染父 chart 时排除缓存服务。
 
