@@ -77,7 +77,7 @@ func Push(ctx context.Context, archive, target string, opts PushOptions) (*Pushe
 			registry.PushOptCreationTime(modified.Format(time.RFC3339)))
 	})
 	if err != nil {
-		return nil, queryError(ctx, "cannot push "+ref, err, "", opts.Password)
+		return nil, queryError(ctx, "cannot push "+ref, explainWithheldCredentials(err), "", opts.Password)
 	}
 	return &PushedChart{Ref: result.Ref, Digest: result.Manifest.Digest}, nil
 }
@@ -149,6 +149,6 @@ func checkAbsent(ctx context.Context, client *registry.Client, ref, password str
 	case errors.Is(err, errdef.ErrNotFound):
 		return nil
 	}
-	err = queryError(ctx, fmt.Sprintf("cannot check whether %s already exists", ref), err, "", password)
+	err = queryError(ctx, fmt.Sprintf("cannot check whether %s already exists", ref), explainWithheldCredentials(err), "", password)
 	return fmt.Errorf("%w. Use --force to push without this check, which overwrites an existing version", err)
 }

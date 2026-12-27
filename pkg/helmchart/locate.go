@@ -21,6 +21,7 @@ import (
 	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/registry"
 	"helm.sh/helm/v3/pkg/repo"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 const plainHTTPTimeout = 10 * time.Second
@@ -79,7 +80,7 @@ func locateFromOCI(ref, version, username, password string) (string, error) {
 
 	located, err := download(ref, version, username, password, registryClient)
 	if err != nil {
-		return "", describeFetchError(ref, version, err)
+		return "", describeFetchError(ref, version, explainWithheldCredentials(err))
 	}
 	return located, nil
 }
@@ -147,8 +148,7 @@ func allowsPlainHTTP(host string) bool {
 	if err != nil || port == "443" {
 		return false
 	}
-	name = strings.ToLower(name)
-	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+	if strings.EqualFold(name, "localhost") {
 		return true
 	}
 	ip, err := netip.ParseAddr(name)
@@ -157,6 +157,14 @@ func allowsPlainHTTP(host string) bool {
 	}
 	ip = ip.Unmap()
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func explainWithheldCredentials(err error) error {
+	var response *errcode.ErrorResponse
+	if !isAuthError(err) || !errors.As(err, &response) || response.URL.Scheme != "http" || allowsPlainHTTP(response.URL.Host) {
+		return err
+	}
+	return fmt.Errorf("%w. Credentials are only sent over HTTPS or to localhost and private IP addresses", err)
 }
 
 func ociHost(ref string) string {

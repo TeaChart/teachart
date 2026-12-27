@@ -56,7 +56,7 @@ func TestAllowsPlainHTTP(t *testing.T) {
 	for host, want := range map[string]bool{
 		"localhost:5000":              true,
 		"LOCALHOST:5000":              true,
-		"registry.localhost:5000":     true,
+		"registry.localhost:5000":     false,
 		"127.0.0.1:5000":              true,
 		"127.8.9.1:80":                true,
 		"[::1]:5000":                  true,
@@ -92,6 +92,7 @@ func TestAllowsPlainHTTP(t *testing.T) {
 
 func TestCredentialsNotSentOverHTTP(t *testing.T) {
 	const host = "registry.example.com:5443"
+	const hint = "Credentials are only sent over HTTPS or to localhost and private IP addresses"
 	for name, challenge := range map[string]string{
 		"basic": `Basic realm="test"`,
 		"token": `Bearer realm="http://` + host + `/token",service="test"`,
@@ -119,12 +120,14 @@ func TestCredentialsNotSentOverHTTP(t *testing.T) {
 				t.Helper()
 				source := Source{Ref: "oci://" + host + "/charts/demo", Version: "0.1.0", Username: username, Password: password}
 				_, err := Locate(t.Context(), source, SourceOCI)
-				require.Error(t, err)
+				require.ErrorContains(t, err, hint)
 				_, err = Versions(t.Context(), source, SourceOCI)
 				require.ErrorIs(t, err, ErrAuth)
+				require.ErrorContains(t, err, hint)
 				for _, force := range []bool{false, true} {
 					_, err = Push(t.Context(), archive, "oci://"+host+"/charts", PushOptions{Username: username, Password: password, Force: force})
 					require.ErrorIs(t, err, ErrAuth)
+					require.ErrorContains(t, err, hint)
 				}
 			}
 			check(testUser, testPassword)

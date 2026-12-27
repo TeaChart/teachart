@@ -261,7 +261,7 @@ func ociVersions(ctx context.Context, s Source) ([]ChartVersion, error) {
 	})
 	if err != nil {
 		action := fmt.Sprintf("cannot list versions of %q", s.Ref)
-		return nil, queryError(ctx, action, err, "", s.Password, s.Username)
+		return nil, queryError(ctx, action, explainWithheldCredentials(err), "", s.Password, s.Username)
 	}
 	return chartVersions(tags), nil
 }
