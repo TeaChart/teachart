@@ -33,20 +33,12 @@ func TestOCIHost(t *testing.T) {
 
 func TestLocateFromRepoHidesCredentials(t *testing.T) {
 	isolateHelm(t)
-	withCredentials := func(url, credentials string) string {
-		return strings.Replace(url, "://", "://"+credentials+"@", 1)
-	}
-	const credentials = testUser + ":" + testPassword
-	closed := newTestServer(t, http.NotFound)
-	closed.Close()
-	// A slash that is not escaped makes the start of the password look like a port.
-	const unescaped = testUser + ":" + testPassword + "/" + testPassword
-
 	archive := filepath.Join(t.TempDir(), "demo-0.1.0.tgz")
 	writeArchive(t, archive, map[string]string{"demo/Chart.yaml": demoChartYAML})
 	chartURL := ""
 	served := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if user, password, _ := r.BasicAuth(); user != testUser || password != testPassword {
+		user, password, _ := r.BasicAuth()
+		if (user != testUser || password != testPassword) && r.URL.Path == "/demo-0.1.0.tgz" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -61,7 +53,11 @@ func TestLocateFromRepoHidesCredentials(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	repoURL := withCredentials(served.URL, credentials)
+	closed := newTestServer(t, http.NotFound)
+	closed.Close()
+	withUser := func(url, user string) string { return strings.Replace(url, "://", "://"+user+"@", 1) }
+	repoURL := withUser(served.URL, testUser+":"+testPassword)
+
 	uses := map[string]func(repoURL, name string) error{
 		"--repo": func(repoURL, name string) error {
 			_, err := Locate(t.Context(), Source{Ref: name, RepoURL: repoURL}, SourceRepo)
@@ -69,60 +65,109 @@ func TestLocateFromRepoHidesCredentials(t *testing.T) {
 		},
 		"dependency": func(repoURL, name string) error {
 			dir := newChartDir(t, map[string]string{"Chart.yaml": fmt.Sprintf(
-				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n  - {name: %s, version: 0.1.0, repository: %q}\n", name, repoURL)})
+				"apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n  - {name: %q, version: 0.1.0, repository: %q}\n", name, repoURL)})
 			_, err := Load(dir, Source{})
 			return err
 		},
 	}
+	// Whether an address can be shown depends on whether it parses.
+	secrets := map[string]struct {
+		add    func(url string) string
+		parsed bool
+	}{
+		"password":         {func(url string) string { return withUser(url, "SECRET1:SECRET2") }, true},
+		"token":            {func(url string) string { return withUser(url, "SECRET1") }, true},
+		"space":            {func(url string) string { return withUser(url, "SECRET1:SECRET2 SECRET3") }, false},
+		"quote":            {func(url string) string { return withUser(url, `SECRET1:SECRET2"SECRET3`) }, false},
+		"escape":           {func(url string) string { return withUser(url, "SECRET1:SECRET2%zzSECRET3") }, false},
+		"slash":            {func(url string) string { return withUser(url, "SECRET1:SECRET2/SECRET3") }, false},
+		"slash and number": {func(url string) string { return withUser(url, "SECRET1:12/SECRET3") }, false},
+		"number and query": {func(url string) string { return withUser(url, "SECRET1:12?SECRET3") }, false},
+		"query":            {func(url string) string { return url + "?token=SECRET1" }, true},
+		"fragment":         {func(url string) string { return url + "#SECRET1" }, true},
+	}
+	requireHidden := func(t *testing.T, err error) {
+		t.Helper()
+		requireNoCredentials(t, err)
+		for _, piece := range []string{"SECRET", "zz", "token="} {
+			require.NotContains(t, err.Error(), piece)
+		}
+	}
+
 	for use, locate := range uses {
-		t.Run(use, func(t *testing.T) {
-			for _, tc := range []struct {
-				name, repoURL, chart, chartURL, want string
-				cause                                error
-			}{
-				{"unreachable", withCredentials(closed.URL, credentials), "demo", "", strings.TrimPrefix(closed.URL, "http://"), nil},
-				{"unescaped password", withCredentials(closed.URL, unescaped), "demo", "", "the request failed", nil},
-				{"chart not in the index", repoURL, "absent", "", "not found in " + served.URL + " repository", nil},
-				{"archive missing", repoURL, "demo", "missing.tgz", served.URL + "/missing.tgz", nil},
-				{"archive dropped", repoURL, "demo", "dropped.tgz", served.URL + "/dropped.tgz", io.EOF},
-				{"other host", repoURL, "demo", withCredentials(closed.URL, credentials) + "/demo-0.1.0.tgz", closed.URL + "/demo-0.1.0.tgz", nil},
-				{"other host, unescaped password", repoURL, "demo", withCredentials(closed.URL, unescaped) + "/demo-0.1.0.tgz", "the request failed", nil},
-			} {
-				chartURL = tc.chartURL
-				err := locate(tc.repoURL, tc.chart)
-				requireNoCredentials(t, err)
-				require.ErrorContains(t, err, `cannot fetch chart "`+tc.chart+`"`, tc.name)
-				require.ErrorContains(t, err, tc.want, tc.name)
-				if tc.cause != nil {
-					require.ErrorIs(t, err, tc.cause, tc.name)
+		for name, secret := range secrets {
+			t.Run(use+"/"+name, func(t *testing.T) {
+				for _, server := range []string{closed.URL, served.URL} {
+					err := locate(secret.add(server+"/charts"), "demo")
+					requireHidden(t, err)
+					require.ErrorContains(t, err, `cannot fetch chart "demo"`)
+					require.Equal(t, secret.parsed, strings.Contains(err.Error(), "Helm repository "+server+"/charts"), err)
 				}
-			}
+				requireHidden(t, locate(secret.add(served.URL), "absent"))
+
+				for _, server := range []string{closed.URL, served.URL} {
+					chartURL = secret.add(server + "/missing.tgz")
+					err := locate(served.URL, "demo")
+					requireHidden(t, err)
+					require.ErrorContains(t, err, "Helm repository "+served.URL)
+				}
+
+				chartName := secret.add("https://example.org/demo")
+				for _, repository := range []string{served.URL, closed.URL} {
+					err := locate(repository, chartName)
+					requireHidden(t, err)
+					want := "cannot fetch the given chart "
+					if secret.parsed {
+						want = `cannot fetch chart "https://example.org/demo" `
+					}
+					require.ErrorContains(t, err, want)
+				}
+			})
+		}
+
+		t.Run(use+"/works", func(t *testing.T) {
 			chartURL = "demo-0.1.0.tgz"
 			require.NoError(t, locate(repoURL, "demo"))
 		})
+
+		t.Run(use+"/cause", func(t *testing.T) {
+			chartURL = "dropped.tgz"
+			err := locate(repoURL, "demo")
+			requireNoCredentials(t, err)
+			require.ErrorIs(t, err, io.EOF)
+			require.ErrorIs(t, locate(served.URL, "demo"), io.EOF)
+		})
+
+		t.Run(use+"/ordinary failures", func(t *testing.T) {
+			chartURL = "missing.tgz"
+			for _, tc := range []struct{ repoURL, name, want string }{
+				{closed.URL, "demo", fmt.Sprintf("looks like %q is not a valid chart repository or cannot be reached: Get %q: dial tcp", closed.URL, closed.URL+"/index.yaml")},
+				{served.URL, "absent", "not found in " + served.URL + " repository"},
+				{served.URL, "team@example", "not found in " + served.URL + " repository"},
+				{served.URL, "demo", "failed to fetch " + served.URL + "/missing.tgz : 404 Not Found"},
+			} {
+				err := locate(tc.repoURL, tc.name)
+				require.ErrorContains(t, err, `cannot fetch chart "`+tc.name+`"`)
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
 	}
 
-	t.Run("chart name", func(t *testing.T) {
-		for name, want := range map[string]string{
-			"https://" + credentials + "@example.org/demo": `cannot fetch chart "https://example.org/demo" (version "latest"): `,
-			"https://" + unescaped + "@example.org/demo":   `cannot fetch chart "[hidden URL]" (version "latest"): `,
-			credentials + "@example.org/demo":              `cannot fetch the given chart (version "latest"): `,
-			"team@example":                                 `cannot fetch chart "team@example" (version "latest"): chart "team@example" not found in ` + served.URL + " repository",
-		} {
-			for _, repository := range []string{repoURL, closed.URL} {
-				err := uses["--repo"](repository, name)
-				requireNoCredentials(t, err)
-				if repository == repoURL {
-					require.ErrorContains(t, err, want)
-				}
-			}
-		}
-		for _, ref := range []string{"oci://example.org/charts/demo", "oci://example.org/charts/demo:1.0.0", "oci://example.org/charts/demo@sha256:" + strings.Repeat("a", 64)} {
-			require.EqualError(t, describeFetchError(ref, "1.0.0", io.EOF), `cannot fetch chart "`+ref+`" (version "1.0.0"): EOF`)
+	t.Run("name without a scheme", func(t *testing.T) {
+		for _, name := range []string{"SECRET1:SECRET2@example.org/demo", "SECRET1@example.org/demo", "example.org/demo?token=SECRET1", "https:/example.org#SECRET1"} {
+			err := uses["--repo"](served.URL, name)
+			requireHidden(t, err)
+			require.ErrorContains(t, err, "cannot fetch the given chart ")
 		}
 	})
-}
 
+	t.Run("oci is unchanged", func(t *testing.T) {
+		ref := "oci://" + strings.TrimPrefix(closed.URL, "http://") + "/charts/demo@sha256:" + strings.Repeat("a", 64)
+		_, err := Locate(t.Context(), Source{Ref: ref}, SourceOCI)
+		require.ErrorContains(t, err, `cannot fetch chart "`+ref+`" (version "latest"): `)
+		require.NotContains(t, err.Error(), "hidden")
+	})
+}
 func TestNewRegistryClientWithCredentialsStoresNothing(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("HELM_CONFIG_HOME", configDir)

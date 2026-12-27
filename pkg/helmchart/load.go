@@ -85,7 +85,7 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 			var err error
 			sub, err = d.resolve(ch, dep, baseDir, depth)
 			if err != nil {
-				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", dep.Name, ch.Name(), err)
+				return fmt.Errorf("cannot resolve dependency %q of chart %q: %w", shownDependency(dep.Name), ch.Name(), err)
 			}
 			// Separate aliased checkouts can have the same chart version but different Git tags.
 			if d.teachart && dep.Alias != "" {
@@ -100,6 +100,13 @@ func (d Dependencies) attachMissingDependencies(ch *chart.Chart, baseDir string,
 		}
 	}
 	return nil
+}
+
+func shownDependency(name string) string {
+	if public, ok := publicName(name); ok {
+		return public
+	}
+	return "[hidden]"
 }
 
 func vendoredDir(ch *chart.Chart, dirs map[*byte]string) string {

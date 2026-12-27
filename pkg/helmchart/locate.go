@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	chartURL, err := repo.FindChartInAuthAndTLSAndPassRepoURL(repoURL, username, password, name, version,
 		"", "", "", false, false, getter.All(settings))
 	if err != nil {
-		return "", describeFetchError(name, version, redactURLs(err, repoURL, name))
+		return "", describeRepoError(name, version, repoURL, "find the chart in", err)
 	}
 
 	if !sameHost(repoURL, chartURL) {
@@ -68,33 +69,79 @@ func locateFromRepo(repoURL, name, version, username, password string) (string, 
 	}
 	located, err := download(chartURL, version, username, password, nil)
 	if err != nil {
-		return "", describeFetchError(name, version, redactURLs(err, repoURL, name, chartURL))
+		return "", describeRepoError(name, version, repoURL, "download the chart listed in", err)
 	}
 	return located, nil
 }
 
-// redactURLs hides credentials in err, for which it needs each URL that may hold some.
-func redactURLs(err error, urls ...string) error {
-	// The index or a redirect can name a URL that the caller does not know.
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		urls = append(urls, urlErr.URL)
+func describeRepoError(name, version, repoURL, action string, err error) error {
+	shown := "the given chart"
+	if public, ok := publicName(name); ok {
+		shown = fmt.Sprintf("chart %q", public)
 	}
-	for _, rawURL := range urls {
-		err = query.RedactError(err, rawURL)
+
+	text := err.Error()
+	if isOrdinaryName(name) {
+		text = strings.ReplaceAll(text, strconv.Quote(name), "")
 	}
-	return err
+	// Helm's text quotes URLs in forms that cannot be redacted reliably.
+	if strings.ContainsAny(text, "@?#") {
+		repository := "the given Helm repository"
+		if address, ok := publicAddress(repoURL); ok {
+			repository = "Helm repository " + address
+		}
+		err = &hiddenError{fmt.Sprintf("cannot %s %s. The details are hidden, because they may contain credentials", action, repository), err}
+	}
+	return describeFetchError(shown, version, err)
+}
+
+// hiddenError keeps the text of cause from being printed, but not from being matched.
+type hiddenError struct {
+	text  string
+	cause error
+}
+
+func (e *hiddenError) Error() string { return e.text }
+
+func (e *hiddenError) Is(target error) bool { return errors.Is(e.cause, target) }
+
+// isOrdinaryName reports whether name cannot be an address with credentials.
+func isOrdinaryName(name string) bool {
+	return !strings.Contains(name, "://") && !query.HasBareCredentials(name) && !strings.ContainsAny(name, "?#") &&
+		(!strings.Contains(name, "@") || !strings.ContainsAny(name, `/\`))
+}
+
+// publicName is like publicAddress for a chart name, which usually is no address.
+func publicName(name string) (public string, ok bool) {
+	if isOrdinaryName(name) {
+		return name, true
+	}
+	return publicAddress(name)
+}
+
+// publicAddress returns rawURL without user info, query and fragment. ok is false if it does not
+// parse, or if its password may have been taken for another part.
+func publicAddress(rawURL string) (address string, ok bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !query.HasScheme(rawURL) {
+		return "", false
+	}
+	_, rest, _ := strings.Cut(rawURL, "://")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 && strings.Contains(rest[i:], "@") {
+		return "", false
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String(), true
 }
 
 func locateFromOCI(ref, version, username, password string) (string, error) {
 	registryClient, err := newRegistryClient(ref, username, password)
 	if err != nil {
-		return "", describeFetchError(ref, version, err)
+		return "", describeFetchError(describeChart("chart %q", ref), version, err)
 	}
 
 	located, err := download(ref, version, username, password, registryClient)
 	if err != nil {
-		return "", describeFetchError(ref, version, explainWithheldCredentials(err))
+		return "", describeFetchError(describeChart("chart %q", ref), version, explainWithheldCredentials(err))
 	}
 	return located, nil
 }
@@ -194,9 +241,9 @@ func sameHost(a, b string) bool {
 	return urlA.Scheme == urlB.Scheme && urlA.Host == urlB.Host
 }
 
-func describeFetchError(name, version string, err error) error {
+func describeFetchError(shownChart, version string, err error) error {
 	if version == "" {
 		version = "latest"
 	}
-	return fmt.Errorf("cannot fetch %s (version %q): %w", describeChart("chart %q", name), version, err)
+	return fmt.Errorf("cannot fetch %s (version %q): %w", shownChart, version, err)
 }
