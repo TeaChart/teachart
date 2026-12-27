@@ -261,7 +261,8 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 		}
 	}
 	shown := scheme
-	if !query.HasScheme(repository) && strings.Contains(repository, "@") {
+	// A leading @ marks a Helm repository alias such as @stable.
+	if !query.HasScheme(repository) && strings.LastIndex(repository, "@") > 0 {
 		shown = "[hidden]"
 	}
 	if teachart {
