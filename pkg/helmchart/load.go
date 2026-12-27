@@ -261,7 +261,7 @@ func repositoryScheme(repository string, teachart, allowGit bool) (string, error
 		}
 	}
 	shown := scheme
-	if query.HasBareCredentials(repository) {
+	if !query.HasScheme(repository) && strings.Contains(repository, "@") {
 		shown = "[hidden]"
 	}
 	if teachart {

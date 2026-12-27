@@ -24,6 +24,7 @@ func TestOCIDependencyRejectsCredentials(t *testing.T) {
 			"git+https://url-user:url-s3cret@127.0.0.1:1/charts": `repository "git+https" is not supported`,
 			"ftp://url-user:url-s3cret@127.0.0.1:1/charts":       `repository "ftp" is not supported`,
 			"url-user:url-s3cret@127.0.0.1:1/charts":             `repository "[hidden]" is not supported`,
+			"url-s3cret@127.0.0.1/charts":                        `repository "[hidden]" is not supported`,
 			"url-user:url-s3cret://url-s3cret@127.0.0.1:1":       `repository "[hidden]" is not supported`,
 		} {
 			dir := t.TempDir()
