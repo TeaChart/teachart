@@ -714,7 +714,6 @@ func TestInstallHookFallback(t *testing.T) {
 		})
 	}
 
-	// Every chart here converts back if its Jobs are not restored.
 	const data = "persistentVolumeClaim: {claimName: data}"
 	in := func(namespace, doc string) string {
 		return strings.Replace(doc, "metadata: {", "metadata: {namespace: "+namespace+", ", 1)
