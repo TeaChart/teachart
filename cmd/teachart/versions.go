@@ -191,7 +191,7 @@ func shownRepo(name string) string {
 
 func withAuthHint(err error, ssh bool) error {
 	switch {
-	case ssh && (isAccessDenied(err) || strings.Contains(err.Error(), "SSH agent")):
+	case ssh && (isAccessDenied(err) || errors.Is(err, repo.ErrNoSSHAgent)):
 		return fmt.Errorf("%w. The source may need authentication, use --private-key", err)
 	case isAccessDenied(err):
 		return fmt.Errorf("%w. The source may need authentication, use --username and --password", err)

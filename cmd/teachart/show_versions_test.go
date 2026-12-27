@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cgi"
@@ -19,10 +20,12 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/release"
+	"github.com/yp05327/teachart/pkg/repo"
 )
 
 const (
@@ -350,7 +353,7 @@ func TestVersionsAuth(t *testing.T) {
 	t.Run("ssh hint", func(t *testing.T) {
 		for _, err := range []error{
 			transport.ErrAuthenticationRequired,
-			fmt.Errorf(`error creating SSH agent: "SSH agent requested but SSH_AUTH_SOCK not-specified"`),
+			repo.ErrNoSSHAgent,
 		} {
 			hinted := withAuthHint(err, true)
 			require.ErrorIs(t, hinted, err)
@@ -358,6 +361,26 @@ func TestVersionsAuth(t *testing.T) {
 			assert.NotContains(t, hinted.Error(), "--username")
 		}
 	})
+}
+
+func TestVersionsWithoutSSHAgent(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	if runtime.GOOS == "windows" {
+		// An agent is found there without the variable.
+		original := ssh.DefaultAuthBuilder
+		ssh.DefaultAuthBuilder = func(string) (ssh.AuthMethod, error) {
+			return nil, errors.New(`error creating SSH agent: "could not detect an agent"`)
+		}
+		t.Cleanup(func() { ssh.DefaultAuthBuilder = original })
+	}
+	f := newTaggedRepo(t)
+	for _, remote := range []string{"git@127.0.0.1:team/demo", "git@127.0.0.1:team/demo@v2"} {
+		f.setRemote(remote)
+		_, err := executeRoot(t, "show", "versions", "demo")
+		require.ErrorIs(t, err, repo.ErrNoSSHAgent)
+		require.EqualError(t, err, "repo `demo`: list remote Git tags: no SSH agent is available. "+
+			"The source may need authentication, use --private-key")
+	}
 }
 
 func TestVersionsRedactsURL(t *testing.T) {

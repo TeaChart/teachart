@@ -20,6 +20,9 @@ import (
 	"github.com/yp05327/teachart/pkg/app"
 )
 
+// ErrNoSSHAgent means that an SSH remote was queried without a key and no SSH agent could be used.
+var ErrNoSSHAgent = errors.New("no SSH agent is available")
+
 // RemoteTags holds the tags a remote advertised, without using any local repository.
 type RemoteTags struct {
 	url  string
@@ -219,6 +222,10 @@ func (r *RemoteTags) publicError(err error) error {
 	}
 	if isAuthError(err) {
 		return transport.ErrAuthenticationRequired
+	}
+	// go-git has no error value for this.
+	if strings.Contains(err.Error(), "error creating SSH agent") {
+		return ErrNoSSHAgent
 	}
 	return query.RedactError(err, r.url)
 }
