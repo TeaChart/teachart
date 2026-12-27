@@ -19,7 +19,7 @@ Use a shell with `date`, `grep` and `cut`, then run `make deps` in the repositor
 | --- | --- |
 | `make deps` | Download Go modules and install the development tools. |
 | `make build` | Build the `teachart` executable in the repository root. Run `./teachart version` to check it. |
-| `make test` | Run Go tests. Use `TEST_TAGS` for build tags and `GOTESTFLAGS` for extra `go test` flags, e.g. `make test TEST_TAGS=integration GOTESTFLAGS='-v -count=1'`. |
+| `make test` | Run Go tests. Use `TEST_TAGS` for build tags and `GOTESTFLAGS` for extra `go test` flags, e.g. `make test GOTESTFLAGS='-v -count=1'`. |
 | `make lint` | Run `golangci-lint`. |
 | `make lint-fix` | Run `golangci-lint` and apply available fixes. |
 | `make checks` | Run `make tidy`, check for changes to `go.mod` and `go.sum`, then run `misspell` and `govulncheck`. |
@@ -37,7 +37,7 @@ make build
 make test
 ```
 
-These commands form the `build` job, which also runs `TestUpgradeHooksOnDocker` on its own and fails if that test is skipped. The `e2e-kind` job runs `make kind-tools`, `make kind-up`, `make test-e2e-kind` and `make test-samples-roundtrip`, using the `main` branch of [TeaChart/gitea](https://github.com/TeaChart/gitea). It fails if any of these tests is skipped. To run them locally, see [Testing with kind](#testing-with-kind).
+These commands form the `build` job, which also runs `TestUpgradeHooksOnDocker` on its own and fails if that test is skipped. Locally, `make test` skips it without a Docker engine that runs Linux containers. The `e2e-kind` job runs `make kind-tools`, `make kind-up`, `make test-e2e-kind` and `make test-samples-roundtrip`, using the `main` branch of [TeaChart/gitea](https://github.com/TeaChart/gitea). It fails if any of these tests is skipped. To run them locally, see [Testing with kind](#testing-with-kind).
 
 [release.yml](../.github/workflows/release.yml) runs `make deps`, `make checks`, `make lint` and `make test` on pushes of tags matching `v*.*.*`. Only after they pass does GoReleaser build and publish the six archives and `checksums.txt`.
 

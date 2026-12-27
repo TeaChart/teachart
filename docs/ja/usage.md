@@ -9,7 +9,7 @@
 標準の Helm チャートと TeaChart 独自形式のチャートのどちらでも、`show`、サービスの選択、インストール記録、`status`、`list`、`logs`、`diff`、`upgrade`、`history`、`rollback` が使えます。
 `show chart` は `Chart.yaml`、`show values` はデフォルトの `values.yaml` を出力します。コピーを編集して `--values`（`-f`）で `install` に渡すか、`--set` で個別の値を上書きします。
 `show versions` は `--version` に指定できるバージョンを一覧表示します。詳しくは[新しいバージョンの確認](#新しいバージョンの確認)を参照してください。
-Git のチャートでは、`show chart`、`show values`、`template`、`lint`、`convert`、`install`、`diff`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
+Git のチャートでは、`show chart`、`show values`、`template`、`convert`、`install`、`diff`、`upgrade` で `--commit` を使ってコミットを指定できます。`--commit` は `--version`（`-v`）より優先されます。認証が必要な場合は認証オプションを再度指定します。
 
 ``` bash
 teachart show versions REPO_NAME

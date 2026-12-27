@@ -15,7 +15,7 @@ TeaChart 之于 Docker Compose，就像 Helm 之于 Kubernetes。Compose 文件�
 - **本地配置。** 直接修改复制来的 Compose 文件，日后就很难合并上游的改动。使用 TeaChart 时，作者维护模板，你在重新安装兼容的 chart 时可以用 `-f` 沿用自己的 `values.yaml`。
 - **输入校验。** Compose 的环境变量没有内置的应用配置校验规则。chart 在 `values.yaml` 中列出默认值，还可以用 `values.schema.json` 在渲染前检查类型错误。
 - **配套文件。** Compose 可以挂载配置文件和脚本。TeaChart 用同一组参数渲染 Compose 文件、应用配置和初始化脚本。
-- **分发与安装。** Compose 根据你提供的项目启动服务。使用 TeaChart 时，先用 `teachart repo add` 添加 Git 仓库，用 `teachart lint` 检查 chart，用 `teachart template` 预览，再运行 `teachart install` 启动服务并显示 `NOTES.txt` 中的说明（如有）。用 `teachart uninstall` 即可卸载。
+- **分发与安装。** Compose 根据你提供的项目启动服务。使用 TeaChart 时，先用 `teachart repo add` 添加 Git 仓库，用 `teachart lint` 检查本地 chart，用 `teachart template` 预览，再运行 `teachart install` 启动服务并显示 `NOTES.txt` 中的说明（如有）。用 `teachart uninstall` 即可卸载。
 - **复用 Helm chart。** Compose 无法直接读取 Helm chart。用 `teachart convert` 可以生成 Compose 项目，也可以用 `teachart install` 直接运行，无需 Kubernetes 集群。
 
 | Docker Compose | TeaChart |

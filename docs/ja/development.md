@@ -19,7 +19,7 @@ Go 1.27 と Docker-in-Docker が用意され、コンテナの作成後に `make
 | --- | --- |
 | `make deps` | Go モジュールをダウンロードし、開発ツールをインストールします。 |
 | `make build` | リポジトリのルートに実行ファイル `teachart` をビルドします。`./teachart version` で確認できます。 |
-| `make test` | Go のテストを実行します。`TEST_TAGS` でビルドタグを、`GOTESTFLAGS` で `go test` の追加オプションを指定できます。例は `make test TEST_TAGS=integration GOTESTFLAGS='-v -count=1'` です。 |
+| `make test` | Go のテストを実行します。`TEST_TAGS` でビルドタグを、`GOTESTFLAGS` で `go test` の追加オプションを指定できます。例は `make test GOTESTFLAGS='-v -count=1'` です。 |
 | `make lint` | `golangci-lint` を実行します。 |
 | `make lint-fix` | `golangci-lint` を実行し、自動修正できる箇所を修正します。 |
 | `make checks` | `make tidy` を実行して `go.mod` と `go.sum` の変更を確認し、続いて `misspell` と `govulncheck` を実行します。 |
@@ -37,7 +37,7 @@ make build
 make test
 ```
 
-これらのコマンドは `build` ジョブで実行されます。このジョブは `TestUpgradeHooksOnDocker` も個別に実行し、このテストがスキップされると失敗します。`e2e-kind` ジョブは [TeaChart/gitea](https://github.com/TeaChart/gitea) の `main` ブランチを使い、`make kind-tools`、`make kind-up`、`make test-e2e-kind`、`make test-samples-roundtrip` を順に実行します。こちらも、いずれかのテストがスキップされると失敗します。ローカルで実行する方法は [kind でテストする](#kind-でテストする)を参照してください。
+これらのコマンドは `build` ジョブで実行されます。このジョブは `TestUpgradeHooksOnDocker` も個別に実行し、このテストがスキップされると失敗します。ローカルの `make test` では、Linux コンテナを実行できる Docker エンジンがない場合、このテストはスキップされます。`e2e-kind` ジョブは [TeaChart/gitea](https://github.com/TeaChart/gitea) の `main` ブランチを使い、`make kind-tools`、`make kind-up`、`make test-e2e-kind`、`make test-samples-roundtrip` を順に実行します。こちらも、いずれかのテストがスキップされると失敗します。ローカルで実行する方法は [kind でテストする](#kind-でテストする)を参照してください。
 
 `v*.*.*` に一致するタグをプッシュすると、[release.yml](../../.github/workflows/release.yml) が `make deps`、`make checks`、`make lint`、`make test` を順に実行します。すべて成功すると、GoReleaser が 6 種類のアーカイブと `checksums.txt` を作成して公開します。
 

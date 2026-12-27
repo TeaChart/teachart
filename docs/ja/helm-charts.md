@@ -14,7 +14,7 @@ Kubernetes リソースを Docker Compose プロジェクトに変換します�
 `Chart.yaml` に `apiVersion` フィールドがあれば、標準の Helm チャートとして扱います。
 それ以外は TeaChart チャートとして扱います。使い方は[チャートのインストールと管理](usage.md)を参照してください。
 `install`、`template`、`convert`、`lint` では、`--chart-type auto|helm|teachart`（デフォルトは `auto`）で種類を指定できます。`show chart` と `show values` はこのオプションを `show` から継承します。
-誤った種類を指定すると、チャートの種類を確認するよう促すエラーが表示され、コマンドが失敗します。
+`install`、`template`、`convert`、`lint` で誤った種類を指定すると、チャートの種類を確認するよう促すエラーが表示され、コマンドが失敗します。`show chart` と `show values` は、有効な種類であればどれを指定してもファイルの内容を表示します。
 
 ## チャートの取得元
 
@@ -32,7 +32,7 @@ teachart install REPO_NAME
 teachart install REPO_NAME//charts/web
 ```
 
-- コマンドでチャートを指定する場合（`install`、`template`、`convert`、`lint`、`show`）、
+- コマンドでチャートを指定する場合（`install`、`template`、`convert`、`show`）、
   引数がローカルに存在するパスなら、常にそのパスを使います。
   同名の Git リポジトリを使うには、`./` を付けずにリポジトリ名だけを指定し、
   現在のディレクトリに同名のディレクトリがないことを確認してください。

@@ -14,7 +14,7 @@ No `helm` binary and no Kubernetes cluster is needed, only Docker.
 If `Chart.yaml` has an `apiVersion` field, the chart is a standard Helm chart.
 Otherwise it is a TeaChart chart, which works as described in [Install and manage charts](usage.md).
 `install`, `template`, `convert` and `lint` accept `--chart-type auto|helm|teachart` (default `auto`) to specify the chart type. `show chart` and `show values` inherit this flag from `show`.
-Forcing the wrong type fails with an error saying the chart type may be wrong.
+With `install`, `template`, `convert` and `lint`, forcing the wrong type fails with an error saying the chart type may be wrong. `show chart` and `show values` print the file with any valid type.
 
 ## Chart sources
 
@@ -32,7 +32,7 @@ teachart install REPO_NAME
 teachart install REPO_NAME//charts/web
 ```
 
-- When you name the chart in the command (`install`, `template`, `convert`, `lint`, `show`),
+- When you name the chart in the command (`install`, `template`, `convert`, `show`),
   an existing local path is always used as a path.
   To use a git repository with the same name, write the bare name without `./`
   and make sure there is no directory with that name in the current directory.

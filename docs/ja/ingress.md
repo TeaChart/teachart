@@ -84,7 +84,7 @@ Firefox など独自の証明書ストアを持つブラウザーでは、設定
 | `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 警告を表示してスキップ。その Ingress のすべてのパスが 503 を返す |
 | `auth-tls-secret` | 警告を表示してスキップ。ingress-nginx はホスト名全体にクライアント証明書を要求するため、その Ingress のホスト名へのリクエストは、ほかの Ingress が同じホスト名に定義したパスも含めてすべて 503 を返す。ホスト名のないルールの場合や、デフォルトバックエンドだけの Ingress の場合は、独自のルールを持たないすべてのホスト名が 503 を返す |
 | `external-dns.alpha.kubernetes.io/*` | 通知。DNS レコードは作成しない |
-| `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身のアノテーション | 警告なしで無視 |
+| `cert-manager.io/*`、`acme.cert-manager.io/*`、`kubernetes.io/ingress.class`、`kubernetes.io/tls-acme`、Helm 自身のアノテーション | 警告なしで無視 |
 | その他のアノテーション | 警告を表示してスキップ。ルートは引き続き使える |
 
 スキップしたアノテーションがあると `--strict` は失敗しますが、通知では失敗しません。アクセスを制限するアノテーションで 503 を返すのは、制限なしでリクエストを転送すると、チャートが保護しているサービスを公開してしまうためです。

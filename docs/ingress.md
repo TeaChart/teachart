@@ -84,7 +84,7 @@ Names without a prefix start with `nginx.ingress.kubernetes.io/`.
 | `auth-url`, `auth-type`, `whitelist-source-range`, `allowlist-source-range`, `denylist-source-range`, `traefik.ingress.kubernetes.io/router.middlewares` | Skipped with a warning. All paths of the Ingress return 503 |
 | `auth-tls-secret` | Skipped with a warning. ingress-nginx requires the client certificate for whole hosts, so every request to the hosts of this Ingress returns 503, including paths that other Ingresses define on them. A rule without a host, or an Ingress with only a default backend, blocks every host that has no rules of its own |
 | `external-dns.alpha.kubernetes.io/*` | Notice. No DNS records are created |
-| `cert-manager.io/*`, `kubernetes.io/ingress.class`, Helm's own annotations | Ignored without a warning |
+| `cert-manager.io/*`, `acme.cert-manager.io/*`, `kubernetes.io/ingress.class`, `kubernetes.io/tls-acme`, Helm's own annotations | Ignored without a warning |
 | Any other annotation | Skipped with a warning. The routes still work |
 
 Skipped annotations fail `--strict`, notices do not. Annotations that restrict access give 503 because forwarding the requests without the restriction would expose a service that the chart protects.

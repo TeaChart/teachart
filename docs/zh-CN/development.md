@@ -19,7 +19,7 @@
 | --- | --- |
 | `make deps` | 下载 Go 模块并安装开发工具。 |
 | `make build` | 在仓库根目录构建 `teachart` 可执行文件。运行 `./teachart version` 验证。 |
-| `make test` | 运行 Go 测试。用 `TEST_TAGS` 指定构建标签，`GOTESTFLAGS` 传递额外的 `go test` 选项，例如 `make test TEST_TAGS=integration GOTESTFLAGS='-v -count=1'`。 |
+| `make test` | 运行 Go 测试。用 `TEST_TAGS` 指定构建标签，`GOTESTFLAGS` 传递额外的 `go test` 选项，例如 `make test GOTESTFLAGS='-v -count=1'`。 |
 | `make lint` | 运行 `golangci-lint`。 |
 | `make lint-fix` | 运行 `golangci-lint` 并自动修复可以修复的问题。 |
 | `make checks` | 运行 `make tidy`，检查 `go.mod` 和 `go.sum` 是否有变动，然后运行 `misspell` 和 `govulncheck`。 |
@@ -37,7 +37,7 @@ make build
 make test
 ```
 
-以上命令属于 `build` 任务。该任务还会单独运行 `TestUpgradeHooksOnDocker`，如果此测试被跳过，任务会失败。`e2e-kind` 任务使用 [TeaChart/gitea](https://github.com/TeaChart/gitea) 的 `main` 分支，依次运行 `make kind-tools`、`make kind-up`、`make test-e2e-kind` 和 `make test-samples-roundtrip`，其中有任何测试被跳过时也会失败。在本地运行的方法见[使用 kind 测试](#使用-kind-测试)。
+以上命令属于 `build` 任务。该任务还会单独运行 `TestUpgradeHooksOnDocker`，如果此测试被跳过，任务会失败。在本地运行 `make test` 时，如果没有能运行 Linux 容器的 Docker 引擎，则会跳过此测试。`e2e-kind` 任务使用 [TeaChart/gitea](https://github.com/TeaChart/gitea) 的 `main` 分支，依次运行 `make kind-tools`、`make kind-up`、`make test-e2e-kind` 和 `make test-samples-roundtrip`，其中有任何测试被跳过时也会失败。在本地运行的方法见[使用 kind 测试](#使用-kind-测试)。
 
 推送匹配 `v*.*.*` 的标签时，[release.yml](../../.github/workflows/release.yml) 依次运行 `make deps`、`make checks`、`make lint` 和 `make test`。全部通过后，GoReleaser 才会构建并发布六个平台压缩包和 `checksums.txt`。
 

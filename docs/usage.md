@@ -9,7 +9,7 @@ English | [简体中文](zh-CN/usage.md) | [日本語](ja/usage.md)
 Both standard Helm charts and TeaChart charts support `show`, service selection, install records, `status`, `list`, `logs`, `diff`, `upgrade`, `history` and `rollback`.
 `show chart` prints `Chart.yaml` and `show values` prints the default `values.yaml`. Edit a copy and pass it to `install` with `--values` (`-f`), or override individual values with `--set`.
 `show versions` lists the versions you can pass to `--version`, see [Check for new versions](#check-for-new-versions).
-For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show chart`, `show values`, `template`, `lint`, `convert`, `install`, `diff` and `upgrade`. Supply authentication flags again when needed.
+For Git charts, `--commit` selects a commit and takes precedence over `--version` (`-v`) on `show chart`, `show values`, `template`, `convert`, `install`, `diff` and `upgrade`. Supply authentication flags again when needed.
 
 ``` bash
 teachart show versions REPO_NAME

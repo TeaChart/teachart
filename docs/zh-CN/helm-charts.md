@@ -14,7 +14,7 @@
 如果 `Chart.yaml` 包含 `apiVersion` 字段，就会被识别为标准 Helm chart。
 否则会被识别为 TeaChart chart，用法见[安装和管理 chart](usage.md)。
 `install`、`template`、`convert` 和 `lint` 支持用 `--chart-type auto|helm|teachart` 指定类型，默认为 `auto`。`show chart` 和 `show values` 从 `show` 继承此选项。
-强制指定了错误的类型时，命令会失败并提示 chart 类型可能有误。
+强制指定了错误的类型时，`install`、`template`、`convert` 和 `lint` 会失败并提示 chart 类型可能有误。`show chart` 和 `show values` 则无论指定哪种有效类型，都会输出文件内容。
 
 ## Chart 来源
 
@@ -32,7 +32,7 @@ teachart install REPO_NAME
 teachart install REPO_NAME//charts/web
 ```
 
-- 在命令中指定 chart 时（`install`、`template`、`convert`、`lint`、`show`），
+- 在命令中指定 chart 时（`install`、`template`、`convert`、`show`），
   如果参数指向本地已有的路径，TeaChart 始终优先使用该路径。
   要使用同名 Git 仓库，请直接写仓库名，省略 `./`，
   并确保当前目录下没有同名目录。

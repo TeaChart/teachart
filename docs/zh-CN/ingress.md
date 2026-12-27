@@ -84,7 +84,7 @@ Firefox 等自带证书库的浏览器需要在设置中导入该文件。要取
 | `auth-url`、`auth-type`、`whitelist-source-range`、`allowlist-source-range`、`denylist-source-range`、`traefik.ingress.kubernetes.io/router.middlewares` | 跳过并显示警告，该 Ingress 的所有路径返回 503 |
 | `auth-tls-secret` | 跳过并显示警告。ingress-nginx 要求该主机名下的所有请求都提供客户端证书，因此发往该 Ingress 各主机名的所有请求都返回 503，包括其他 Ingress 在这些主机名上定义的路径。如果规则没有写主机名，或该 Ingress 只有默认后端，则所有没有自己规则的主机名都返回 503 |
 | `external-dns.alpha.kubernetes.io/*` | 提示。不会创建 DNS 记录 |
-| `cert-manager.io/*`、`kubernetes.io/ingress.class`、Helm 自身的注解 | 忽略，不显示警告 |
+| `cert-manager.io/*`、`acme.cert-manager.io/*`、`kubernetes.io/ingress.class`、`kubernetes.io/tls-acme`、Helm 自身的注解 | 忽略，不显示警告 |
 | 其他注解 | 跳过并显示警告，路由仍然可用 |
 
 跳过的注解会导致 `--strict` 失败，提示则不会。限制访问的注解会使路径返回 503，因为去掉限制直接转发请求，会暴露 chart 原本保护的服务。

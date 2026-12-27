@@ -9,7 +9,7 @@
 标准 Helm chart 和 TeaChart 自有格式的 chart 均支持 `show`、服务选择、安装记录、`status`、`list`、`logs`、`diff`、`upgrade`、`history` 和 `rollback`。
 `show chart` 输出 `Chart.yaml`，`show values` 输出默认的 `values.yaml`。可以编辑副本，用 `--values`（`-f`）传给 `install`，也可以用 `--set` 覆盖个别值。
 `show versions` 列出可以传给 `--version` 的版本，详见[检查新版本](#检查新版本)。
-对于 Git 仓库中的 chart，`show chart`、`show values`、`template`、`lint`、`convert`、`install`、`diff` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
+对于 Git 仓库中的 chart，`show chart`、`show values`、`template`、`convert`、`install`、`diff` 和 `upgrade` 都可以用 `--commit` 指定提交，其优先级高于 `--version`（`-v`）。需要认证时请再次传入认证选项。
 
 ``` bash
 teachart show versions REPO_NAME
