@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -18,11 +19,15 @@ import (
 )
 
 func NewStatusCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobra.Command {
-	return &cobra.Command{
+	opts := &updateOptions{}
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the installed chart and its containers",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.validate(cmd.Flags()); err != nil {
+				return err
+			}
 			r, err := release.Read(globalOptions.GetTempDir())
 			if err != nil {
 				return err
@@ -32,20 +37,47 @@ func NewStatusCmd(ctx context.Context, globalOptions *options.GlobalOptions) *co
 			if history, err := release.LoadHistory(globalOptions.GetTempDir()); err == nil {
 				text += failureStatus(history, r, globalOptions.GetProjectName(), globalOptions.GetTempDir())
 			}
-			if _, err := fmt.Fprintln(out, text); err != nil {
+			if _, err := fmt.Fprint(out, text); err != nil {
 				return err
 			}
-			client, err := compose.NewClient(nil, globalOptions.GetProjectOptions())
-			if err != nil {
+			var checkErr error
+			if opts.check {
+				updates, err := updateStatus(ctx, globalOptions, opts, r)
+				if err != nil {
+					updates = fmt.Sprintf("Update check failed: %s\n", printable(strings.Join(strings.Fields(err.Error()), " ")))
+					checkErr = &updateCheckError{err}
+				}
+				if _, err := fmt.Fprint(out, updates); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(out); err != nil {
 				return err
 			}
-			containers, err := client.Ps(ctx, globalOptions.GetProjectName(), true)
-			if err != nil {
-				return err
+			containersErr := showContainers(ctx, out, globalOptions)
+			if checkErr == nil {
+				return containersErr
 			}
-			return printContainers(out, containers)
+			return errors.Join(checkErr, containersErr)
 		},
 	}
+	flags := cmd.Flags()
+	flags.BoolVar(&opts.check, "check-updates", false, "also ask the chart source for a newer version, without upgrading")
+	flags.BoolVar(&opts.devel, "devel", false, "consider pre-releases as well, requires --check-updates")
+	addAuthFlags(flags, &opts.ChartOptions)
+	return cmd
+}
+
+func showContainers(ctx context.Context, out io.Writer, global *options.GlobalOptions) error {
+	client, err := compose.NewClient(nil, global.GetProjectOptions())
+	if err != nil {
+		return err
+	}
+	containers, err := client.Ps(ctx, global.GetProjectName(), true)
+	if err != nil {
+		return err
+	}
+	return printContainers(out, containers)
 }
 
 func releaseStatus(r *release.Release) string {

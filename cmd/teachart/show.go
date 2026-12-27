@@ -40,7 +40,7 @@ func NewShowCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		Short: "Print the chart's Chart.yaml",
 		Args:  cobra.MaximumNArgs(1),
 		RunE:  showFile("Chart.yaml"),
-	})
+	}, newShowVersionsCmd(ctx, globalOptions, cmd, chartOptions))
 	return cmd
 }
 
