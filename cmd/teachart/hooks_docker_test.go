@@ -54,7 +54,7 @@ spec:
     spec:
       restartPolicy: Never
       {{- if eq .name .root.Values.sidecarOf }}
-      initContainers: [{name: proxy, image: busybox:1.37, restartPolicy: Always, command: [sh, -c, "trap 'exit 0' TERM; sleep 600 & wait"]}]
+      initContainers: [{name: proxy, image: busybox:1.37, restartPolicy: Always, command: [sh, -c, "trap '' TERM; sleep 600"]}]
       {{- end }}
       {{- include "pod" . }}
 {{- end }}
@@ -63,7 +63,7 @@ spec:
 {{- include "app" (dict "root" . "name" "extra") }}
 {{- end }}
 {{- include "job" (dict "root" . "name" (print .Values.app "-seed") "hook" "pre-install" "run" "echo seed") }}
-{{- include "job" (dict "root" . "name" "migrate" "hook" "pre-upgrade" "run" .Values.migrate) }}
+{{- include "job" (dict "root" . "name" .Values.job "hook" "pre-upgrade" "run" .Values.migrate) }}
 {{- include "job" (dict "root" . "name" "report" "hook" "post-upgrade" "run" "echo report $VERSION") }}
 `
 
@@ -91,7 +91,7 @@ func newDockerProject(t *testing.T, name string) *dockerProject {
 	})
 	return &dockerProject{p, writePackageChart(t, map[string]string{
 		"Chart.yaml":         "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
-		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\nsidecarOf: ''\nmigrate: echo migrate $VERSION\n",
+		"values.yaml":        "version: v1\napp: web\nextra: false\npodIP: false\nsidecarOf: ''\njob: migrate\nmigrate: echo migrate $VERSION\n",
 		"templates/all.yaml": dockerHooksChart,
 	})}
 }
@@ -232,13 +232,36 @@ func TestUpgradeHooksOnDocker(t *testing.T) {
 				assert.Equal(t, before, p.state(sidecar))
 			}
 
-			_, err = p.run(newUpgradeCmd, "--set", "version=v3,podIP=true")
+			_, err = p.run(newUpgradeCmd, "--set", "version=v3,podIP=true", "--timeout", "1")
 			require.NoError(t, err)
 			assert.Contains(t, p.state("web"), " running ")
 			assert.Equal(t, "10.213.0.0/16", p.subnet())
 			assert.Contains(t, p.state(sidecar), " exited ")
 		})
 	}
+
+	t.Run("sidecar of a renamed Job", func(t *testing.T) {
+		p := newDockerProject(t, "renamed")
+		_, err := p.run(newInstallCmd, "--dir", p.chart)
+		require.NoError(t, err)
+		_, err = p.run(newUpgradeCmd, "--set", "job=migrate-v2,sidecarOf=migrate-v2")
+		require.NoError(t, err)
+		web, sidecar := p.state("web"), p.state("migrate-v2-init-proxy")
+		require.Contains(t, sidecar, " running ")
+
+		upgrade := []string{"--set", "job=migrate-v3,sidecarOf=migrate-v3,podIP=true", "--timeout", "1"}
+		_, err = p.run(newUpgradeCmd, append(upgrade, "--remove-orphans=false")...)
+		require.ErrorContains(t, err, "these containers still use it: "+p.global.ProjectName+"-migrate-v2-init-proxy-1. ")
+		assert.Equal(t, web, p.state("web"))
+		assert.Equal(t, sidecar, p.state("migrate-v2-init-proxy"))
+		assert.Empty(t, p.container("migrate-v3"), "the upgrade must fail before its Jobs run")
+
+		_, err = p.run(newUpgradeCmd, upgrade...)
+		require.NoError(t, err)
+		assert.Contains(t, p.state("web"), " running ")
+		assert.Equal(t, "10.213.0.0/16", p.subnet())
+		assert.Empty(t, p.container("migrate-v2-init-proxy"))
+	})
 
 	t.Run("interrupt", func(t *testing.T) {
 		p := newDockerProject(t, "interrupt")

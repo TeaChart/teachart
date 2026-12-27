@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/cli"
@@ -154,30 +155,46 @@ func (c *Client) liveNetwork(ctx context.Context, projectName, key, name string)
 	return &inspected.Network, nil
 }
 
-// releaseNetworks stops containers of disabled services, such as sidecars of finished Jobs, if they are
-// attached to a network that Compose is about to recreate. Docker would refuse to remove it.
-func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, disabled []string, timeout *time.Duration) error {
-	if len(disabled) == 0 {
-		return nil
-	}
-	containers, err := c.Ps(ctx, project.Name, true)
+func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, opts UpOptions) error {
+	holders, err := c.networkHolders(ctx, project, opts)
 	if err != nil {
 		return err
 	}
 	var stopOptions client.ContainerStopOptions
-	if timeout != nil {
-		seconds := int(timeout.Seconds())
+	if opts.Create.Timeout != nil {
+		seconds := int(opts.Create.Timeout.Seconds())
 		stopOptions.Timeout = &seconds
 	}
+	for _, ctr := range holders {
+		logrus.Warnf("stopping container %s, because a network it uses has changed and must be recreated", ctr.Name)
+		if _, err := c.dockerCli.Client().ContainerStop(ctx, ctr.ID, stopOptions); err != nil {
+			return fmt.Errorf("stop container %s: %w", ctr.Name, err)
+		}
+	}
+	return nil
+}
+
+// networkHolders returns the containers to stop before Up, because Compose does not detach them from a
+// network that it recreates. It fails if such a container must be kept.
+func (c *Client) networkHolders(ctx context.Context, project *types.Project, opts UpOptions) ([]api.ContainerSummary, error) {
+	if len(project.Networks) == 0 {
+		return nil, nil
+	}
+	containers, err := c.Ps(ctx, project.Name, true)
+	if err != nil {
+		return nil, err
+	}
+	var holders []api.ContainerSummary
 	for key, desired := range project.Networks {
 		if desired.External {
 			continue
 		}
 		live, err := c.liveNetwork(ctx, project.Name, key, desired.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if live == nil || !networkChanged(desired, live) {
+		// Compose does not have to remove the old network if the name changed.
+		if live == nil || live.Name != desired.Name || !networkChanged(desired, live) {
 			continue
 		}
 		// Compose keeps a network that containers outside the service selection use.
@@ -187,17 +204,29 @@ func (c *Client) releaseNetworks(ctx context.Context, project *types.Project, di
 		}) {
 			continue
 		}
+		var kept []string
 		for _, ctr := range containers {
-			if _, attached := live.Containers[ctr.ID]; !attached || !slices.Contains(disabled, ctr.Service) {
+			if _, attached := live.Containers[ctr.ID]; !attached {
 				continue
 			}
-			logrus.Warnf("stopping service %s of a hook Job, because network %s has changed and must be recreated", ctr.Service, live.Name)
-			if _, err := c.dockerCli.Client().ContainerStop(ctx, ctr.ID, stopOptions); err != nil {
-				return fmt.Errorf("stop service %s: %w", ctr.Service, err)
+			_, enabled := project.Services[ctr.Service]
+			_, unselected := project.DisabledServices[ctr.Service]
+			switch {
+			case ctr.Labels[api.OneoffLabel] == "True":
+				kept = append(kept, ctr.Name)
+			case enabled:
+			case slices.Contains(opts.Disabled, ctr.Service), !unselected && opts.Create.RemoveOrphans:
+				holders = append(holders, ctr)
+			default:
+				kept = append(kept, ctr.Name)
 			}
 		}
+		if len(kept) > 0 {
+			return nil, fmt.Errorf("network %s has changed and must be recreated, but these containers still use it: %s. Stop them first, or use --remove-orphans to remove containers of services that no longer exist",
+				live.Name, strings.Join(kept, ", "))
+		}
 	}
-	return nil
+	return holders, nil
 }
 
 // networkChanged repeats the check of Compose, whose hash function is internal.

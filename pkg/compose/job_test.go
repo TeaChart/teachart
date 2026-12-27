@@ -3,6 +3,7 @@
 package compose
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -31,6 +32,7 @@ type jobCompose struct {
 	onStart func()
 
 	networkHash   string
+	oneOff        bool
 	engineStopped []string
 }
 
@@ -71,9 +73,13 @@ func (f *jobCompose) Stop(ctx context.Context, _ string, opts api.StopOptions) e
 }
 
 func (f *jobCompose) Ps(context.Context, string, api.PsOptions) ([]api.ContainerSummary, error) {
+	oneOff := "False"
+	if f.oneOff {
+		oneOff = "True"
+	}
 	data, err := json.Marshal([]map[string]any{
 		{"ID": "web1", "Service": "web", "State": "running", "Labels": map[string]string{api.OneoffLabel: "False"}},
-		{"ID": "job1", "Service": "job", "State": f.state, "Labels": map[string]string{api.OneoffLabel: "False"}},
+		{"ID": "job1", "Name": "demo-job-1", "Service": "job", "State": f.state, "Labels": map[string]string{api.OneoffLabel: oneOff}},
 	})
 	if err != nil {
 		return nil, err
@@ -195,26 +201,48 @@ func TestDisableServices(t *testing.T) {
 func TestReleaseNetworks(t *testing.T) {
 	timeout := 3 * time.Second
 	for name, tc := range map[string]struct {
-		hash       string
-		unselected bool
-		want       []string
+		hash          string
+		network       string
+		unselected    bool
+		orphan        bool
+		removeOrphans bool
+		oneOff        bool
+		stops, fails  bool
 	}{
-		"changed":                             {hash: "old", want: []string{"job1 3"}},
+		"changed":                             {hash: "old", stops: true},
 		"unknown configuration":               {},
+		"renamed network":                     {hash: "old", network: "old_default"},
 		"kept for a service not in selection": {hash: "old", unselected: true},
+		"removed orphan":                      {hash: "old", orphan: true, removeOrphans: true, stops: true},
+		"kept orphan":                         {hash: "old", orphan: true, fails: true},
+		"kept orphan of an unchanged network": {orphan: true},
+		"running one-off":                     {hash: "old", oneOff: true, removeOrphans: true, fails: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fake := &jobCompose{state: "running", networkHash: tc.hash}
-			c := newJobClient(t, fake, "demo_default", 0)
+			fake := &jobCompose{state: "running", networkHash: tc.hash, oneOff: tc.oneOff}
+			c := newJobClient(t, fake, cmp.Or(tc.network, "demo_default"), 0)
 			project, err := fake.LoadProject(t.Context(), api.ProjectLoadOptions{Profiles: []string{"*"}})
 			require.NoError(t, err)
 			if tc.unselected {
 				project = project.WithServicesDisabled("web")
 			}
-			disabled := []string{"job", "prepare"}
-			disableServices(project, disabled)
-			require.NoError(t, c.releaseNetworks(t.Context(), project, disabled, &timeout))
-			assert.Equal(t, tc.want, fake.engineStopped)
+			opts := UpOptions{Create: api.CreateOptions{Timeout: &timeout, RemoveOrphans: tc.removeOrphans}, Disabled: []string{"job", "prepare"}}
+			if tc.orphan {
+				delete(project.Services, "job")
+				opts.Disabled = nil
+			}
+			disableServices(project, opts.Disabled)
+			err = c.releaseNetworks(t.Context(), project, opts)
+			if tc.fails {
+				require.ErrorContains(t, err, "these containers still use it: demo-job-1. ")
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.stops {
+				assert.Equal(t, []string{"job1 3"}, fake.engineStopped)
+			} else {
+				assert.Empty(t, fake.engineStopped)
+			}
 		})
 	}
 }
