@@ -4,12 +4,16 @@ package helmchart
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/downloader"
@@ -17,6 +21,8 @@ import (
 	"helm.sh/helm/v3/pkg/registry"
 	"helm.sh/helm/v3/pkg/repo"
 )
+
+const plainHTTPTimeout = 10 * time.Second
 
 // Locate returns a local path (directory or .tgz) for local, repository and OCI sources.
 // It follows kind even if s.Ref is also an existing local path.
@@ -35,6 +41,10 @@ func Locate(ctx context.Context, s Source, kind SourceKind) (string, error) {
 	case SourceRepo:
 		return locateFromRepo(s.RepoURL, s.Ref, s.chartVersion(), s.Username, s.Password)
 	case SourceOCI:
+		// Validate ignores an address that is also a local path, but here it is downloaded.
+		if err := checkOCICredentials(s.Ref); err != nil {
+			return "", err
+		}
 		return locateFromOCI(s.Ref, s.chartVersion(), s.Username, s.Password)
 	default:
 		return "", fmt.Errorf("%q is not a local path, a Helm repository chart or an OCI reference", s.Ref)
@@ -100,12 +110,36 @@ func download(ref, version, username, password string, registryClient *registry.
 
 // newRegistryClient reads Helm and Docker saved credentials. Explicit credentials are
 // kept in memory and offered only to the registry host of ref; nothing is stored.
+// It may contact the registry to find out whether it only supports plain HTTP.
 func newRegistryClient(ref, username, password string) (*registry.Client, error) {
-	if username == "" {
-		return registry.NewClient()
+	host := ociHost(ref)
+	var options []registry.ClientOption
+	if username != "" {
+		options = append(options, registry.ClientOptBasicAuthForHost(host, username, password))
 	}
+	if usesPlainHTTP(host) {
+		options = append(options, registry.ClientOptPlainHTTP())
+	}
+	return registry.NewClient(options...)
+}
 
-	return registry.NewClient(registry.ClientOptBasicAuthForHost(ociHost(ref), username, password))
+// usesPlainHTTP is needed because ORAS sends no credentials after Helm's own fallback to HTTP.
+// An HTTP answer on the default HTTPS port is not trusted, as it may be an attack to get the credentials.
+func usesPlainHTTP(host string) bool {
+	_, port, err := net.SplitHostPort(host)
+	if err != nil || port == "443" {
+		return false
+	}
+	client := http.Client{
+		Timeout:       plainHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Head("https://" + host + "/v2/")
+	if err != nil {
+		return errors.Is(err, http.ErrSchemeMismatch)
+	}
+	_ = resp.Body.Close()
+	return false
 }
 
 func ociHost(ref string) string {
