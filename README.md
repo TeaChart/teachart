@@ -1287,7 +1287,7 @@ dependencies:
     version: 0.1.0
 ```
 
-We recommend `docker login` for authentication. `push` also accepts `--username` (`-u`) and `--password`, but a password given this way stays in your shell history. `push`, `install` and dependencies reject `oci://` addresses that contain credentials.
+We recommend `docker login` for authentication. `push` also accepts `--username` (`-u`) and `--password`, but a password given this way stays in your shell history. Over plain HTTP, credentials are only sent to `localhost` and private IP addresses, and any other registry needs HTTPS. `push`, `install` and dependencies reject `oci://` addresses that contain credentials.
 
 If the version already exists in the registry, `push` refuses to replace it. Use `--force` (`-f`) to overwrite it:
 

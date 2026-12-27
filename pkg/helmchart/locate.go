@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -108,9 +109,8 @@ func download(ref, version, username, password string, registryClient *registry.
 	return filepath.Abs(filename)
 }
 
-// newRegistryClient reads Helm and Docker saved credentials. Explicit credentials are
-// kept in memory and offered only to the registry host of ref; nothing is stored.
-// It may contact the registry to find out whether it only supports plain HTTP.
+// newRegistryClient offers explicit credentials only to the host of ref and stores nothing. Other hosts
+// use saved logins. It may contact the registry to detect plain HTTP.
 func newRegistryClient(ref, username, password string) (*registry.Client, error) {
 	host := ociHost(ref)
 	var options []registry.ClientOption
@@ -124,10 +124,8 @@ func newRegistryClient(ref, username, password string) (*registry.Client, error)
 }
 
 // usesPlainHTTP is needed because ORAS sends no credentials after Helm's own fallback to HTTP.
-// An HTTP answer on the default HTTPS port is not trusted, as it may be an attack to get the credentials.
 func usesPlainHTTP(host string) bool {
-	_, port, err := net.SplitHostPort(host)
-	if err != nil || port == "443" {
+	if !allowsPlainHTTP(host) {
 		return false
 	}
 	client := http.Client{
@@ -140,6 +138,25 @@ func usesPlainHTTP(host string) bool {
 	}
 	_ = resp.Body.Close()
 	return false
+}
+
+// allowsPlainHTTP keeps an attacker from getting credentials by answering for a TLS registry over HTTP.
+// It does not resolve names, because a spoofed DNS answer could contain a private address.
+func allowsPlainHTTP(host string) bool {
+	name, port, err := net.SplitHostPort(host)
+	if err != nil || port == "443" {
+		return false
+	}
+	name = strings.ToLower(name)
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(name)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 func ociHost(ref string) string {

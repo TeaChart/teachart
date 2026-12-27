@@ -1275,7 +1275,7 @@ dependencies:
     version: 0.1.0
 ```
 
-认证推荐使用 `docker login`。`push` 也支持 `--username`（`-u`）和 `--password`，但这样传入的密码会留在命令行历史中。推送、安装和依赖都不接受带有账号密码的 `oci://` 地址。
+认证推荐使用 `docker login`。`push` 也支持 `--username`（`-u`）和 `--password`，但这样传入的密码会留在命令行历史中。使用普通 HTTP 时，账号密码只会发送给 `localhost` 和私有 IP 地址，其他注册表必须使用 HTTPS。推送、安装和依赖都不接受带有账号密码的 `oci://` 地址。
 
 如果注册表中已有该版本，`push` 会拒绝推送。使用 `--force`（`-f`）可以覆盖：
 
