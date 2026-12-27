@@ -292,6 +292,7 @@ func (c *converter) collect(obj object) error {
 		c.manifests = append(c.manifests, obj)
 	}
 	if w != nil {
+		applyAccountAlias(&w.pod)
 		w.kind, w.name = obj.kind, obj.meta.Name
 		w.namespace = c.objectNamespace(obj)
 		w.workloadID = w.namespace + "/" + w.kind + "/" + w.name

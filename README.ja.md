@@ -914,6 +914,7 @@ Helm に逆変換すると、アップグレードのフックだけが付いた
 次のいずれかに当てはまる場合、インストール用 Job は 1 つも復元されず、initContainer またはフックのない Job に変換されます（「Compose を Helm に変換する」のマッピングを参照）。
 
 - `pre-install` Job に必要な ServiceAccount、ConfigMap、Secret、PVC がチャートに含まれているものの、`pre-install` フックが付いたものがない。任意（optional）の参照は対象外。
+- `pre-install` Job が、チャートに含まれない PVC をアプリケーションと共有している。変換後のチャートはこの PVC を通常のリソースとして作成するため、Job の実行に間に合わない。
 - リリースの名前空間の外にあるインストール用 Job がある。
 - Compose プロジェクトが手書きであるか、古いバージョンの teachart で生成された。
 
@@ -1052,7 +1053,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
-| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob がその PVC を使う場合、teachart が設定する。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する |
+| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob やフックの Job がその PVC を使う場合、またはフックが付いた PVC をサービスがマウントする場合に、teachart が設定する。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する |
 
 プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck`、`tlsSecrets`、`hook` などの新しいフィールドを認識できず、エラーになります。
 

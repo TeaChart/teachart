@@ -67,6 +67,7 @@ func (c *converter) collectCronJob(obj object) error {
 		kind: obj.kind, name: resource.Name, namespace: c.objectNamespace(obj),
 		pod: template.Spec, isJob: true, cronJob: job,
 	}
+	applyAccountAlias(&job.workload.pod)
 	job.workload.workloadID = job.workload.namespace + "/" + obj.kind + "/" + resource.Name
 	job.workload.podID = job.workload.workloadID
 	c.cronJobs = append(c.cronJobs, job)

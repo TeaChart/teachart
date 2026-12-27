@@ -275,15 +275,24 @@ func (c *converter) planRestoredJobs() {
 }
 
 // lateResources returns the resources, as namespace/kind/name, that Helm does not create before pre-install Jobs.
+// These include absent claims of applications, which the conversion back to Helm generates as ordinary ones.
 func (c *converter) lateResources() map[string]bool {
 	late := map[string]bool{}
+	exists := func(key string) bool { _, found := late[key]; return found }
 	for _, obj := range slices.Concat(c.manifests, slices.Collect(maps.Values(c.references))) {
 		key := c.objectNamespace(obj) + "/" + obj.kind + "/" + obj.meta.Name
 		early := slices.Contains(splitHooks(obj.meta.Annotations[hookAnnotation]), hookPreInstall)
-		previous, exists := late[key]
-		late[key] = !early && (previous || !exists)
+		previous, found := late[key]
+		late[key] = !early && (previous || !found)
 	}
 	for _, w := range c.workloads {
+		if w.hook == nil {
+			for _, claim := range w.mountedClaims() {
+				if key := claimOwner(w.namespace, claim); !exists(key) {
+					late[key] = true
+				}
+			}
+		}
 		if w.stateful == nil {
 			continue
 		}
@@ -294,13 +303,25 @@ func (c *converter) lateResources() map[string]bool {
 		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
 			for ordinal := range replicas {
 				key := claimOwner(w.namespace, fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, ordinal))
-				if _, exists := late[key]; !exists {
+				if !exists(key) {
 					late[key] = true
 				}
 			}
 		}
 	}
 	return late
+}
+
+func (w *workload) mountedClaims() []string {
+	var claims []string
+	for _, volume := range w.pod.Volumes {
+		if volume.PersistentVolumeClaim != nil && slices.ContainsFunc(slices.Concat(w.pod.InitContainers, w.pod.Containers), func(ctr corev1.Container) bool {
+			return slices.ContainsFunc(ctr.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.Name == volume.Name })
+		}) {
+			claims = append(claims, volume.PersistentVolumeClaim.ClaimName)
+		}
+	}
+	return claims
 }
 
 // requirements returns the resources, as namespace/kind/name, without which the pod does not start.

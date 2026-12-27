@@ -912,6 +912,7 @@ docker compose run --rm post-migrate
 遇到以下任一情况，所有安装 Job 都不会还原，而是转为 initContainer 或不带钩子的 Job，见“将 Compose 转换为 Helm chart”中的映射：
 
 - `pre-install` Job 需要的 ServiceAccount、ConfigMap、Secret 或 PVC 在 chart 中存在，但都不带 `pre-install` 钩子。可选引用不计入。
+- `pre-install` Job 与应用共用一个 chart 中没有的 PVC。转换后的 chart 会将该 PVC 作为普通资源创建，对该 Job 来说太晚。
 - 有安装 Job 不在发行版所在的命名空间。
 - Compose 项目是手写的，或由旧版 teachart 生成。
 
@@ -1048,7 +1049,7 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
-| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果恢复的 CronJob 使用该 PVC，teachart 会设置该字段，即使该 CronJob 被跳过、没有服务挂载该卷 |
+| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。CronJob 被跳过、没有服务挂载该卷时也会设置 |
 
 将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook` 等新字段，会报错退出。
 

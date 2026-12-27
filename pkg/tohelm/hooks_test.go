@@ -485,6 +485,21 @@ func TestInstallHookAccountRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("deprecated account field", func(t *testing.T) {
+		alias := func(account, doc string) string {
+			return strings.Replace(withAccount(account, doc), "serviceAccountName:", "serviceAccount:", 1)
+		}
+		manifest := alias("web", namespacedDeployment("", "web", noVolume)) + alias("migrate", hookJob("migrate", "pre-install", noVolume)) + accountDoc("migrate", "helm.sh/hook: pre-install")
+		docs, r := roundTripHooks(t, manifest)
+		requireRestored(t, manifest, docs, "Job/migrate@pre-install", "ServiceAccount/migrate@pre-install")
+		require.Len(t, docs, 3)
+		pod := decode[apps.Deployment](t, docs, "Deployment/web").Spec.Template.Spec
+		require.Empty(t, pod.InitContainers)
+		require.Equal(t, "web", pod.ServiceAccountName)
+		require.Equal(t, []string{restoredNotice("migrate", "pre-install", "migrate")}, messagesOf(r, convert.WarningNotice))
+		require.Empty(t, messagesOf(r, convert.WarningSkip))
+	})
+
 	t.Run("all containers of the Job", func(t *testing.T) {
 		job := hooked("helm.sh/hook: pre-install", namespacedDoc("", "batch/v1", "Job", "migrate", `spec:
   template:
@@ -646,26 +661,31 @@ func TestInstallHookFallback(t *testing.T) {
 	}
 	settings := namespacedDoc("", "v1", "ConfigMap", "settings", "data: {mode: full}")
 	login := namespacedDoc("", "v1", "Secret", "login", "stringData: {mode: fake}")
+	shared := namespacedDeployment("", "api", "persistentVolumeClaim: {claimName: data}")
+	cron := namespacedDoc("", "batch/v1", "CronJob", "cron", "spec: {schedule: \"0 0 * * *\", jobTemplate: {spec: {template: {spec: {restartPolicy: Never, "+namespacedPod("persistentVolumeClaim: {claimName: data}")+"}}}}}")
 	for name, tc := range map[string]struct {
 		docs     []string
 		restored bool
 	}{
-		"ordinary account":          {docs: []string{accountDoc("migrate", ""), job(noVolume, "")}},
-		"account of another hook":   {docs: []string{accountDoc("migrate", "helm.sh/hook: post-install"), job(noVolume, "")}},
-		"ordinary ConfigMap":        {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ""))}},
-		"ordinary Secret":           {docs: []string{account, login, job("secret: {secretName: login}", "")}},
-		"ordinary PVC":              {docs: []string{account, namespacedClaim("", "data"), job("persistentVolumeClaim: {claimName: data}", "")}},
-		"PVC of a StatefulSet":      {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-1}", "")}},
-		"another namespace":         {docs: []string{strings.Replace(job(noVolume, ""), "name: migrate", "name: migrate, namespace: other", 1)}},
-		"another Job falls back":    {docs: []string{account, job(noVolume, ""), settings, hookJob("prepare", "pre-install", "configMap: {name: settings}")}},
-		"resources not in chart":    {docs: []string{job("secret: {secretName: login}", env("configMapKeyRef", "settings", ""))}, restored: true},
-		"PVC not in chart":          {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-2}", "")}, restored: true},
-		"optional env":              {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ", optional: true"))}, restored: true},
-		"optional envFrom":          {docs: []string{account, login, job(noVolume, ", envFrom: [{secretRef: {name: login, optional: true}}]")}, restored: true},
-		"optional volume":           {docs: []string{account, login, job("secret: {secretName: login, optional: true}", "")}, restored: true},
-		"optional projected source": {docs: []string{account, settings, job("projected: {sources: [{configMap: {name: settings, optional: true}}]}", "")}, restored: true},
-		"several versions":          {docs: []string{accountDoc("migrate", "helm.sh/hook: pre-upgrade"), account, job(noVolume, "")}, restored: true},
-		"post-install Job":          {docs: []string{accountDoc("migrate", ""), settings, strings.Replace(job("configMap: {name: settings}", ""), "pre-install", "post-install", 1)}, restored: true},
+		"ordinary account":                             {docs: []string{accountDoc("migrate", ""), job(noVolume, "")}},
+		"account of another hook":                      {docs: []string{accountDoc("migrate", "helm.sh/hook: post-install"), job(noVolume, "")}},
+		"ordinary ConfigMap":                           {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ""))}},
+		"ordinary Secret":                              {docs: []string{account, login, job("secret: {secretName: login}", "")}},
+		"ordinary PVC":                                 {docs: []string{account, namespacedClaim("", "data"), job("persistentVolumeClaim: {claimName: data}", "")}},
+		"PVC of a StatefulSet":                         {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-1}", "")}},
+		"PVC not in chart, shared with an application": {docs: []string{account, shared, job("persistentVolumeClaim: {claimName: data}", "")}},
+		"shared PVC with pre-install hook":             {docs: []string{account, shared, hooked("helm.sh/hook: pre-install", namespacedClaim("", "data")), job("persistentVolumeClaim: {claimName: data}", "")}, restored: true},
+		"PVC not in chart, shared with other Jobs":     {docs: []string{account, job("persistentVolumeClaim: {claimName: data}", ""), hookJob("upgrade", "pre-upgrade", "persistentVolumeClaim: {claimName: data}"), cron}, restored: true},
+		"another namespace":                            {docs: []string{strings.Replace(job(noVolume, ""), "name: migrate", "name: migrate, namespace: other", 1)}},
+		"another Job falls back":                       {docs: []string{account, job(noVolume, ""), settings, hookJob("prepare", "pre-install", "configMap: {name: settings}")}},
+		"resources not in chart":                       {docs: []string{job("secret: {secretName: login}", env("configMapKeyRef", "settings", ""))}, restored: true},
+		"PVC not in chart":                             {docs: []string{account, namespacedStatefulSet(""), job("persistentVolumeClaim: {claimName: data-db-2}", "")}, restored: true},
+		"optional env":                                 {docs: []string{account, settings, job(noVolume, env("configMapKeyRef", "settings", ", optional: true"))}, restored: true},
+		"optional envFrom":                             {docs: []string{account, login, job(noVolume, ", envFrom: [{secretRef: {name: login, optional: true}}]")}, restored: true},
+		"optional volume":                              {docs: []string{account, login, job("secret: {secretName: login, optional: true}", "")}, restored: true},
+		"optional projected source":                    {docs: []string{account, settings, job("projected: {sources: [{configMap: {name: settings, optional: true}}]}", "")}, restored: true},
+		"several versions":                             {docs: []string{accountDoc("migrate", "helm.sh/hook: pre-upgrade"), account, job(noVolume, "")}, restored: true},
+		"post-install Job":                             {docs: []string{accountDoc("migrate", ""), settings, strings.Replace(job("configMap: {name: settings}", ""), "pre-install", "post-install", 1)}, restored: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			convertBack(t, convert.Options{}, append(tc.docs, namespacedDeployment("", "web", noVolume)), func(t *testing.T, r *Result, err error) {
@@ -675,7 +695,7 @@ func TestInstallHookFallback(t *testing.T) {
 				docs := hookDocuments(t, renderChart(t, dir))
 				var jobs []string
 				for key := range docs {
-					if strings.HasPrefix(key, "Job/") {
+					if strings.HasPrefix(key, "Job/") && key != "Job/upgrade@pre-upgrade" {
 						jobs = append(jobs, key)
 					}
 				}

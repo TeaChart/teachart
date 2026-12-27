@@ -3,6 +3,7 @@
 package convert
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -39,6 +40,11 @@ func needsIdentity(ctr corev1.Container) bool {
 		}
 	}
 	return false
+}
+
+// applyAccountAlias resolves the deprecated field serviceAccount like the Kubernetes API server.
+func applyAccountAlias(pod *corev1.PodSpec) {
+	pod.ServiceAccountName = cmp.Or(pod.ServiceAccountName, pod.DeprecatedServiceAccount)
 }
 
 func isNativeSidecar(init corev1.Container) bool {

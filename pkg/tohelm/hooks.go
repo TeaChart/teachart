@@ -105,6 +105,8 @@ func (b *builder) noticeRestoredJobs(services map[string]bool) {
 			continue
 		}
 		account, _ := jobPod(m)["serviceAccountName"].(string)
+		alias, _ := jobPod(m)["serviceAccount"].(string)
+		account = cmp.Or(account, alias)
 		if account != "" {
 			account = " with ServiceAccount " + account
 		}
