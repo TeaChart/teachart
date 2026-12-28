@@ -129,13 +129,13 @@ curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
 teachart status -p podinfo
 ```
 
-Open <http://127.0.0.1:9898>. The `PORTS` column of `teachart status` lists the published ports. Ignore the `kubectl` instructions printed by the chart. To uninstall, pass `-p podinfo` again:
+Open <http://127.0.0.1:9898>. The `PORTS` column of `teachart status` lists the published ports. Ignore the `kubectl` instructions printed by the chart. To uninstall, run this in the same directory:
 
 ``` bash
 teachart uninstall -p podinfo
 ```
 
-Without `-p podinfo`, `uninstall` leaves the container running but still deletes `.teachart/`. The command above removes the container, the network and `.teachart/`, and keeps the image and anonymous Docker volumes. Add `-v` to remove those volumes too.
+This removes the container, the network and `.teachart/`, and keeps the image and anonymous Docker volumes. Add `-v` to remove those volumes too. Without `-p`, `uninstall` uses the project name in the install record. A different name is an error and changes nothing. `status`, `upgrade` and `rollback` default to the directory name, so they need `-p podinfo` here.
 
 ## Documentation
 

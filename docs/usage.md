@@ -85,6 +85,7 @@ teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-
 ```
 
 A full uninstall also deletes the install record and the history, even with `--clean-temp=false`. Uninstalling services by name keeps both.
+Without `-p`, both kinds of uninstall use the project name in the install record. A different name is an error and changes nothing. Other commands, such as `status`, `upgrade` and `rollback`, default to the directory name.
 
 ``` bash
 teachart uninstall

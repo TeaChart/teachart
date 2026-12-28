@@ -129,13 +129,13 @@ curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
 teachart status -p podinfo
 ```
 
-打开 <http://127.0.0.1:9898>。`teachart status` 的 `PORTS` 列会显示已开放的端口。chart 输出的 `kubectl` 说明可以忽略。卸载时需要再次传入 `-p podinfo`：
+打开 <http://127.0.0.1:9898>。`teachart status` 的 `PORTS` 列会显示已开放的端口。chart 输出的 `kubectl` 说明可以忽略。要卸载，请在同一目录中运行：
 
 ``` bash
 teachart uninstall -p podinfo
 ```
 
-如果漏掉 `-p podinfo`，`uninstall` 不会停止容器，却仍会删除 `.teachart/`。上面的命令会删除容器、网络和 `.teachart/`，保留镜像和 Docker 匿名卷。加上 `-v` 可一并删除这些卷。
+该命令会删除容器、网络和 `.teachart/`，保留镜像和 Docker 匿名卷。加上 `-v` 可一并删除这些卷。省略 `-p` 时，`uninstall` 使用安装记录中的项目名。传入不同的名字会报错，且不改动任何内容。`status`、`upgrade` 和 `rollback` 默认使用目录名，因此在这里需要 `-p podinfo`。
 
 ## 文档
 

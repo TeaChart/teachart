@@ -85,6 +85,7 @@ teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-
 ```
 
 完整卸载时会一并删除安装记录和历史版本，加上 `--clean-temp=false` 也不例外。按服务名卸载时，两者都会保留。
+省略 `-p` 时，这两种卸载都使用安装记录中的项目名。传入不同的名字会报错，且不改动任何内容。`status`、`upgrade` 和 `rollback` 等其他命令默认使用目录名。
 
 ``` bash
 teachart uninstall

@@ -85,6 +85,7 @@ teachart upgrade web --commit COMMIT_SHA --reset-values -f values.yaml --remove-
 ```
 
 プロジェクト全体をアンインストールすると、`--clean-temp=false` を指定した場合でも、インストール記録と履歴が削除されます。サービス名を指定したアンインストールでは、どちらも残ります。
+`-p` を省略すると、どちらのアンインストールもインストール記録のプロジェクト名を使います。異なる名前を指定するとエラーになり、何も変更されません。`status`、`upgrade`、`rollback` などの他のコマンドは、デフォルトでディレクトリ名を使います。
 
 ``` bash
 teachart uninstall
