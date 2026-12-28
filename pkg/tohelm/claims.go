@@ -330,7 +330,7 @@ func (b *builder) claimNameField(volume *claimUse, others ...*claimUse) string {
 }
 
 // replaceClaim completes advice that makes a volume generate the PVC, which the manifests then must not contain
-// without a hook. conditional is set if the advice states its own condition.
+// without a hook. conditional is set if the advice states its own condition. The message must ask about users.
 func (b *builder) replaceClaim(name string, users ...*claimUse) (advice string, conditional bool) {
 	elsewhere := func(claim *claimUse) bool {
 		return slices.ContainsFunc(users, func(use *claimUse) bool {
@@ -344,6 +344,7 @@ func (b *builder) replaceClaim(name string, users ...*claimUse) (advice string, 
 		return "", false
 	}
 	claim := claims[i]
+	asked := slices.ContainsFunc(users, func(use *claimUse) bool { return use.ordinary && use.String() == claim.String() })
 	var volumes []string
 	for _, source := range slices.Sorted(maps.Keys(b.claims)) {
 		use := b.claims[source]
@@ -352,7 +353,7 @@ func (b *builder) replaceClaim(name string, users ...*claimUse) (advice string, 
 		}
 		volumes = append(volumes, use.volume)
 		same, _ := b.sameNamespace(use, claim)
-		conditional = conditional || !claim.release && !same
+		conditional = conditional || !asked && !same
 	}
 	// Only the first volume generates the PVC, and its order depends on the services.
 	target := "the volume"

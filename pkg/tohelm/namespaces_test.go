@@ -910,7 +910,8 @@ func TestClaimNameAdvice(t *testing.T) {
 		"hook PVC, claim recorded":     {manifests: []any{pvc("data", "", "pre-install")}, recorded: true, x: "service web of namespace apps", y: savedClaim, fields: setNamespace},
 		"ordinary PVC, claim recorded": {manifests: []any{pvc("data", "", "")}, recorded: true, x: "service web of namespace apps", y: savedClaim, fields: setNamespace, remove: remove},
 		"ordinary PVC":                 {manifests: []any{pvc("data", "", "")}, x: "service web", y: savedClaim, fields: setClaim + " and " + setNamespace, remove: remove},
-		"Job and ordinary PVC":         {manifests: []any{job("data"), pvc("data", "", "")}, x: savedJob, y: "service web", fields: setNamespace + " and " + setClaim, remove: remove},
+		"Job and ordinary PVC": {manifests: []any{job("data"), pvc("data", "", "")}, x: savedJob, y: "service web", fields: setNamespace + " and " + setClaim,
+			remove: ", and if PVC data of the release namespace is the same claim, remove it from the manifests and set its size, accessModes and storageClassName on the volume"},
 		"Job and PVC of another namespace": {manifests: []any{job("data"), pvc("data", "other", "")},
 			wantErr: savedJob + " uses PVC data, but manifests contain PVC data of namespace other; " + claimRemedy},
 	} {
@@ -970,7 +971,7 @@ func TestClaimNameAdvice(t *testing.T) {
 		users := map[string]string{mounts["api"]: "api", mounts["web"]: "web"}
 		t.Run("several volumes/claimName/api mounts "+mounts["api"], func(t *testing.T) {
 			_, err := Convert(project(object{"manifests": []any{pvc("data", "", "")}}, mounts, map[string]object{"b": named, "data": {}}), "")
-			require.EqualError(t, err, "service "+users["data"]+" and volume b"+unrecorded+setClaimName+", remove PVC data"+values+"each of the volumes b and data if they do")
+			require.EqualError(t, err, "service "+users["data"]+" and volume b"+unrecorded+setClaimName+" if they do, and if PVC data of the release namespace is the same claim, remove it"+values+"each of the volumes b and data")
 			requireShared(t, project(object{}, mounts, map[string]object{"b": with(named), "data": with(named)}), "data", false)
 		})
 		t.Run("several volumes/namespaces/api mounts "+mounts["api"], func(t *testing.T) {
@@ -981,17 +982,37 @@ func TestClaimNameAdvice(t *testing.T) {
 	}
 
 	web := map[string]string{"web": "data"}
-	const conditional = ", and if PVC data of namespace other is the same claim, remove it" + values + "the volume"
+	t.Run("unknown release namespace", func(t *testing.T) {
+		recordedPods := func(top object, data object, b object) *types.Project {
+			p := project(top, map[string]string{"api": "b", "web": "data"}, map[string]object{"b": b, "data": data})
+			p.Services["main"] = types.ServiceConfig{Image: "nginx"}
+			for name, namespace := range map[string]string{"api": "apps", "web": "apps", "main": "main"} {
+				svc := p.Services[name]
+				svc.Extensions = types.Extensions{xkube.Key: object{"container": object{"pod": namespace + "/" + name}}}
+				p.Services[name] = svc
+			}
+			return p
+		}
+		manifests := object{"manifests": []any{pvc("data", "", "")}}
+		_, err := Convert(recordedPods(manifests, object{}, named), "")
+		require.EqualError(t, err, "service web of namespace apps and volume b"+unrecorded+setClaimName+" if they do, and if PVC data of the release namespace is the same claim, remove it"+values+"each of the volumes b and data")
+		requireShared(t, recordedPods(object{}, with(named), with(named)), "data", false)
+		_, err = Convert(recordedPods(manifests, named, named), "")
+		require.ErrorContains(t, err, "PVC data of the release namespace in the manifests"+unrecorded)
+		_, err = Convert(recordedPods(object{"manifests": manifests["manifests"], "namespace": "main"}, named, named), "")
+		require.ErrorContains(t, err, claimRemedy)
+	})
+
 	t.Run("explicit namespace/claimName", func(t *testing.T) {
 		clean := job("data")
 		clean["metadata"].(object)["namespace"] = "other"
 		_, err := Convert(project(object{"manifests": []any{clean, pvc("data", "other", "")}}, web, map[string]object{"b": named, "data": {}}), "")
-		require.EqualError(t, err, "service web and volume b"+unrecorded+setClaimName+" if they do"+conditional)
+		require.EqualError(t, err, "service web and volume b"+unrecorded+setClaimName+" if they do, and if PVC data of namespace other is the same claim, remove it"+values+"the volume")
 		requireShared(t, project(object{"manifests": []any{clean}}, web, map[string]object{"b": named, "data": with(named)}), "data", true)
 	})
 	t.Run("explicit namespace/namespaces", func(t *testing.T) {
 		_, err := Convert(project(object{"manifests": []any{pvc("data", "other", "")}}, web, map[string]object{"data": {}}), "")
-		require.EqualError(t, err, "service web and PVC data of namespace other in the manifests"+unrecorded+setClaim+conditional)
+		require.EqualError(t, err, "service web and PVC data of namespace other in the manifests"+unrecorded+setClaim+remove)
 		requireShared(t, project(object{}, web, map[string]object{"data": with(object{"claim": object{"namespace": "other", "name": "data"}})}), "data", false)
 	})
 	t.Run("explicit namespace/changed name", func(t *testing.T) {
@@ -999,7 +1020,7 @@ func TestClaimNameAdvice(t *testing.T) {
 		r, err := Convert(project(object{"manifests": []any{pvc("data.v1", "other", "")}}, mounts, map[string]object{"data.v1": {}}), "")
 		require.NoError(t, err)
 		require.Contains(t, messagesOf(r, convert.WarningSkip), "service web: volume data.v1 maps to PVC data-v1, but PVC data.v1 of namespace other in the manifests keeps PVC data.v1, so they may no longer share the claim; "+
-			"if they do share it, set claimName to data.v1 in x-kubernetes of the volume"+strings.Replace(conditional, "PVC data", "PVC data.v1", 1)+", or "+again)
+			"if they do share it, set claimName to data.v1 in x-kubernetes of the volume, remove PVC data.v1"+values+"the volume, or "+again)
 		requireShared(t, project(object{}, mounts, map[string]object{"data.v1": with(object{"claimName": "data.v1"})}), "data.v1", false)
 	})
 
