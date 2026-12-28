@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -455,4 +456,61 @@ func TestLastDefinitionInNamespaceWins(t *testing.T) {
 		})
 		slices.Reverse(docs)
 	}
+}
+
+func TestClaimSources(t *testing.T) {
+	pod := func(claim string) string {
+		return "containers: [{name: main, image: busybox, volumeMounts: [{name: v, mountPath: /v}]}]\nvolumes: [{name: v, persistentVolumeClaim: {claimName: " + claim + "}}]"
+	}
+	claim := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data.v1}\nspec: {accessModes: [ReadWriteOnce]}"
+	statefulSet := workloadManifest("apps/v1", "StatefulSet", "db", "serviceName: db\nvolumeClaimTemplates: [{metadata: {name: files}, spec: {accessModes: [ReadWriteOnce]}}]",
+		"containers: [{name: db, image: postgres, volumeMounts: [{name: files, mountPath: /files}]}]")
+	docs := []string{claim, deployment("web", pod("data.v1")), inNamespace("other", deployment("api", pod("data.v1"))), deployment("reader", pod("files-db-0")), statefulSet}
+
+	source := func(namespace, name string) map[string]any {
+		return map[string]any{"namespace": namespace, "name": name}
+	}
+	extensions := func(r *Result) map[string]map[string]any {
+		found := map[string]map[string]any{}
+		for volume, config := range r.Project.Volumes {
+			found[volume], _ = config.Extensions[kubeKey].(map[string]any)
+		}
+		return found
+	}
+	base := convertManifest(t, joinDocs(docs...))
+	assert.Equal(t, map[string]map[string]any{
+		"data.v1":    {"accessModes": []string{"ReadWriteOnce"}, "claim": source("default", "data.v1")},
+		"data.v1-1":  {"claim": source("other", "data.v1")},
+		"files":      {"accessModes": []string{"ReadWriteOnce"}},
+		"files-db-0": {"claim": source("default", "files-db-0")},
+	}, extensions(base))
+	assert.Equal(t, "default", base.Project.Extensions[kubeKey].(map[string]any)["namespace"])
+	assert.Equal(t, "data.v1", base.Project.Services["web"].Volumes[0].Source)
+	assert.Equal(t, "data.v1-1", base.Project.Services["api"].Volumes[0].Source)
+
+	for kind, saved := range map[string]func(name, claim string) string{
+		"Job": func(name, claim string) string {
+			return withAnnotation(workloadManifest("batch/v1", "Job", name, "", "restartPolicy: Never\n"+pod(claim)), "helm.sh/hook", "pre-delete")
+		},
+		"Pod": func(name, claim string) string {
+			return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + ", annotations: {helm.sh/hook: test}}\nspec:\n" + indent(pod(claim), 2)
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			r := convertManifest(t, joinDocs(append(slices.Clone(docs), saved("one", "data.v1"), saved("two", "files-db-0"), saved("three", "unused"))...))
+			assert.Equal(t, base.Project.Services, r.Project.Services)
+			want := extensions(base)
+			want["data.v1"]["claimName"] = "data.v1"
+			assert.Equal(t, want, extensions(r))
+		})
+	}
+
+	t.Run("without claims", func(t *testing.T) {
+		r := convertManifest(t, deployment("web", "containers: [{name: web, image: nginx}]"))
+		assert.Empty(t, r.Project.Extensions)
+	})
+	t.Run("only a StatefulSet", func(t *testing.T) {
+		r := convertManifest(t, inNamespace("other", statefulSet))
+		assert.Equal(t, types.Extensions{kubeKey: map[string]any{"namespace": "default"}}, r.Project.Extensions)
+	})
 }

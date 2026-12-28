@@ -255,7 +255,8 @@ spec:
   status: {}
 status: {}`
 	r := convertManifest(t, joinDocs(manifest, deployment("web", "containers: [{name: web, image: nginx}]")))
-	want := parseYAML(t, `manifests:
+	want := parseYAML(t, `namespace: default
+manifests:
 - apiVersion: example.org/v1
   kind: Settings
   metadata: {name: settings, annotations: null}
@@ -401,7 +402,8 @@ volumes:
 	assert.Equal(t, []string{"data", "data-db", "data-db-1", "data-db-1-1", "data-db-1-2"}, sortedKeys(project.Volumes))
 	assert.Equal(t, "data-db-1", project.Services["data-db"].Volumes[0].Source)
 	assert.Equal(t, "data-db-1", project.Services["data-db-init-init"].Volumes[0].Source)
-	assert.Equal(t, parseYAML(t, `manifests:
+	assert.Equal(t, parseYAML(t, `namespace: default
+manifests:
 - apiVersion: v1
   kind: ServiceAccount
   metadata: {name: app}

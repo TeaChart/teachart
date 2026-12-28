@@ -20,7 +20,8 @@ func TestHAStatefulSet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(content), string(again))
 	doc := parseYAML(t, string(content))
-	assert.Equal(t, parseYAML(t, `manifests:
+	assert.Equal(t, parseYAML(t, `namespace: default
+manifests:
 - apiVersion: v1
   kind: ServiceAccount
   metadata: {name: cache, namespace: demo}
@@ -136,7 +137,7 @@ volumes:
 	data, err := r.MarshalYAML()
 	require.NoError(t, err)
 	doc := parseYAML(t, string(data))
-	assert.Equal(t, parseYAML(t, `shared: {x-kubernetes: {accessModes: [ReadWriteMany], size: 4Gi, storageClassName: ""}}`), doc["volumes"])
+	assert.Equal(t, parseYAML(t, `shared: {x-kubernetes: {accessModes: [ReadWriteMany], size: 4Gi, storageClassName: "", claim: {namespace: default, name: shared}}}`), doc["volumes"])
 	ext := doc[kubeKey].(map[string]any)
 	assert.NotContains(t, ext, "services")
 	manifests := ext["manifests"].([]any)
@@ -152,7 +153,7 @@ func TestExternalNameOnlyInManifests(t *testing.T) {
 	assert.Equal(t, []string{"skip: skipped 1 ExternalName Service resource(s): outside"}, warningStrings(r.Warnings))
 	data, err := r.MarshalYAML()
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"manifests": []any{parseYAML(t, external)}}, parseYAML(t, string(data))[kubeKey])
+	assert.Equal(t, map[string]any{"namespace": "default", "manifests": []any{parseYAML(t, external)}}, parseYAML(t, string(data))[kubeKey])
 }
 
 func TestStatefulPolicies(t *testing.T) {

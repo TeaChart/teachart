@@ -1,0 +1,5 @@
+image: alpine:3.25.1
+
+persistence:
+  # Size of each of the two volumes.
+  size: 16Mi

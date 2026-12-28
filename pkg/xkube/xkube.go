@@ -18,6 +18,8 @@ import (
 const Key = "x-kubernetes"
 
 type Project struct {
+	// Namespace is that of the release. Manifests without a namespace belong to it.
+	Namespace string           `json:"namespace,omitempty"`
 	Manifests []map[string]any `json:"manifests,omitempty"`
 	Services  []Service        `json:"services,omitempty"`
 }
@@ -127,6 +129,13 @@ type Volume struct {
 	StorageClassName *string  `json:"storageClassName,omitempty"`
 	// ClaimName is set if a preserved manifest refers to the claim.
 	ClaimName string `json:"claimName,omitempty"`
+	// Claim is the original PVC, whose name can differ from that of the volume.
+	Claim *Claim `json:"claim,omitempty"`
+}
+
+type Claim struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 func typePath(path string, raw any, field string) string {
@@ -423,6 +432,12 @@ func validatePodSecurity(path string, s *PodSecurityContext) error {
 
 func DecodeVolume(name string, ext map[string]any) (Volume, error) {
 	var v Volume
-	err := decode("volumes."+name+"."+Key, ext, &v)
-	return v, err
+	path := "volumes." + name + "." + Key
+	if err := decode(path, ext, &v); err != nil {
+		return v, err
+	}
+	if c := v.Claim; c != nil && (c.Namespace == "" || c.Name == "") {
+		return v, fmt.Errorf("%s.claim: namespace and name are required", path)
+	}
+	return v, nil
 }

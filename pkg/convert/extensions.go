@@ -33,6 +33,11 @@ func cleanManifest(raw map[string]any) map[string]any {
 
 func (c *converter) projectExtensions() types.Extensions {
 	ext := map[string]any{}
+	if c.recordClaims() || len(c.manifests) > 0 || slices.ContainsFunc(c.workloads, func(w *workload) bool {
+		return w.stateful != nil && len(w.stateful.Spec.VolumeClaimTemplates) > 0
+	}) {
+		ext["namespace"] = c.namespace()
+	}
 	if len(c.manifests) > 0 {
 		slices.SortStableFunc(c.manifests, func(a, b object) int {
 			return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.meta.Namespace, b.meta.Namespace), cmp.Compare(a.meta.Name, b.meta.Name))
@@ -40,7 +45,7 @@ func (c *converter) projectExtensions() types.Extensions {
 		var manifests []any
 		for _, obj := range c.manifests {
 			manifest := cleanManifest(obj.raw)
-			// The conversion back to Helm does not know the release namespace, so it is left out.
+			// The chart must also install into other namespaces, so that of the release is left out.
 			if meta, ok := manifest["metadata"]; ok {
 				manifest["metadata"] = c.withoutReleaseNamespace(meta)
 			}

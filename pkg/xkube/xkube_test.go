@@ -43,6 +43,19 @@ func TestVolumeEmptyDir(t *testing.T) {
 	}
 }
 
+func TestVolumeClaim(t *testing.T) {
+	v, err := DecodeVolume("data", map[string]any{Key: map[string]any{"claim": map[string]any{"namespace": "apps", "name": "data.v1"}}})
+	require.NoError(t, err)
+	require.Equal(t, &Claim{Namespace: "apps", Name: "data.v1"}, v.Claim)
+	for _, claim := range []map[string]any{{"name": "data"}, {"namespace": "apps"}, {"namespace": "apps", "name": "data", "typo": true}} {
+		_, err := DecodeVolume("data", map[string]any{Key: map[string]any{"claim": claim}})
+		require.ErrorContains(t, err, "volumes.data.x-kubernetes.claim")
+	}
+	p, err := DecodeProject(map[string]any{Key: map[string]any{"namespace": "apps"}})
+	require.NoError(t, err)
+	require.Equal(t, "apps", p.Namespace)
+}
+
 func TestComposeOnly(t *testing.T) {
 	for _, value := range []bool{false, true} {
 		w, err := DecodeService("helper", map[string]any{Key: map[string]any{"composeOnly": value}})
