@@ -693,4 +693,41 @@ func TestClaimsWithoutSources(t *testing.T) {
 			}
 		})
 	}
+
+	for saved, doc := range map[string]string{
+		"PVC my-data of the release namespace in the manifests": hooked("helm.sh/hook: pre-install", namespacedClaim("", "my-data")),
+		"Deployment hooked of the release namespace":            namespacedHook("", "Deployment", "hooked", "pre-upgrade", claimVolumeOf("my-data")),
+	} {
+		const field = "claimName to my-data in x-kubernetes of volume my_data if they do"
+		for name, tc := range map[string]struct {
+			volume, service object
+			want            string
+		}{
+			"nothing recorded":    {want: "service web and " + saved + " both map to PVC my-data, but " + unknown + field},
+			"same namespace":      {service: object{"container": object{"pod": "compose-ns/web"}}, want: "service web of namespace compose-ns and " + saved + " both map to PVC my-data, but " + unknown + field},
+			"different namespace": {service: object{"container": object{"pod": "other/web"}}, want: "service web of namespace other and " + saved + " both map to PVC my-data; " + claimRemedy},
+			"claimName":           {volume: object{"claimName": "my-data"}},
+		} {
+			t.Run("normalized key/"+saved+"/"+name, func(t *testing.T) {
+				p := produce(t, doc)
+				web := service("my_data")
+				if tc.service != nil {
+					web.Extensions = types.Extensions{xkube.Key: tc.service}
+				}
+				p.Services, p.Volumes = types.Services{"web": web}, types.Volumes{"my_data": {}}
+				if tc.volume != nil {
+					p.Volumes["my_data"] = types.VolumeConfig{Extensions: types.Extensions{xkube.Key: tc.volume}}
+				}
+				r, err := Convert(p, "")
+				if tc.want != "" {
+					require.EqualError(t, err, tc.want)
+					return
+				}
+				require.NoError(t, err)
+				docs := renderedHooks(t, r)
+				require.Equal(t, "my-data", deploymentClaim(t, docs, "web"))
+				require.Len(t, claimsOf(docs), 1)
+			})
+		}
+	}
 }
