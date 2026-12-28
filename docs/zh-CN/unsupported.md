@@ -58,7 +58,7 @@
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和还原的钩子 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
+| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和还原的钩子 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果其他命名空间有同名的 PVC（无论是否带钩子），即使不带 `--strict`，转换也会报错并退出。chart 中没有该 Job 自己的 PVC 时也是如此。如果应用或未还原的 Job 使用带钩子的 PVC，而其他命名空间也有同名的带钩子的 PVC，转换同样会报错并退出。遇到这两种情况，请在原 chart 中为其中一个 PVC 改名，然后重新转换。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
