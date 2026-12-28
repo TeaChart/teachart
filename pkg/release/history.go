@@ -132,8 +132,7 @@ func WriteHistory(tempDir string, e *HistoryEntry) error {
 	entry := *e
 	entry.SchemaVersion = HistorySchemaVersion
 	entry.Release = e.Release.encoded()
-	// The generated files share this directory, and containers may mount it as another user.
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
+	if err := EnsureTempDir(tempDir); err != nil {
 		return err
 	}
 	if err := makeHistoryDir(HistoryPath(tempDir)); err != nil {
