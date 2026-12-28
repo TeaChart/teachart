@@ -5,21 +5,23 @@ package convert
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
 )
 
-// ManifestClaims returns the names of the PVCs in the pod of a Job, CronJob or Pod.
+// ManifestClaims returns the names of the PVCs that the pods of a workload use.
 func ManifestClaims(manifest map[string]any) []string {
-	pod, _ := manifest["spec"].(map[string]any)
+	spec, _ := manifest["spec"].(map[string]any)
+	pod := spec
 	switch manifest["kind"] {
 	case "Pod":
 	case "CronJob":
 		job, _ := pod["jobTemplate"].(map[string]any)
 		pod, _ = job["spec"].(map[string]any)
 		fallthrough
-	case "Job":
+	case "Job", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet":
 		template, _ := pod["template"].(map[string]any)
 		pod, _ = template["spec"].(map[string]any)
 	default:
@@ -32,6 +34,27 @@ func ManifestClaims(manifest map[string]any) []string {
 		source, _ := volume["persistentVolumeClaim"].(map[string]any)
 		if claim, _ := source["claimName"].(string); claim != "" {
 			claims = append(claims, claim)
+		}
+	}
+	if manifest["kind"] == "StatefulSet" {
+		claims = append(claims, templateClaims(manifest, spec)...)
+	}
+	return claims
+}
+
+func templateClaims(set, spec map[string]any) []string {
+	replicas := 1
+	if value := spec["replicas"]; value != nil {
+		replicas, _ = strconv.Atoi(fmt.Sprint(value))
+	}
+	meta, _ := set["metadata"].(map[string]any)
+	var claims []string
+	templates, _ := spec["volumeClaimTemplates"].([]any)
+	for _, item := range templates {
+		template, _ := item.(map[string]any)
+		templateMeta, _ := template["metadata"].(map[string]any)
+		for ordinal := range replicas {
+			claims = append(claims, fmt.Sprintf("%v-%v-%d", templateMeta["name"], meta["name"], ordinal))
 		}
 	}
 	return claims

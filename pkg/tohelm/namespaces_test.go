@@ -474,8 +474,11 @@ func TestHookSecretOfAnotherNamespace(t *testing.T) {
 func namespacedHook(namespace, kind, name, hook, volume string) string {
 	body := "spec: {" + namespacedPod(volume) + "}"
 	version := "v1"
-	if kind == "Job" {
+	switch kind {
+	case "Job":
 		version, body = "batch/v1", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(volume)+"}}}"
+	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet":
+		version, body = "apps/v1", "spec: {template: {metadata: {labels: {app: "+name+"}}, "+body+"}}"
 	}
 	return hooked("helm.sh/hook: "+hook, namespacedDoc(namespace, version, kind, name, body))
 }
@@ -501,9 +504,13 @@ func TestSharedClaims(t *testing.T) {
 	for _, namespace := range []string{"", "other"} {
 		for _, claim := range []string{"data", "data.v1"} {
 			for key, saved := range map[string]string{
-				"Job/clean@pre-delete": namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf(claim)),
-				"Pod/check@test":       namespacedHook(namespace, "Pod", "check", "test", claimVolumeOf(claim)),
-				"CronJob/backup":       namespacedCronJob(namespace, "backup", claimVolumeOf(claim)),
+				"Job/clean@pre-delete":           namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf(claim)),
+				"Pod/check@test":                 namespacedHook(namespace, "Pod", "check", "test", claimVolumeOf(claim)),
+				"CronJob/backup":                 namespacedCronJob(namespace, "backup", claimVolumeOf(claim)),
+				"Deployment/hooked@pre-upgrade":  namespacedHook(namespace, "Deployment", "hooked", "pre-upgrade", claimVolumeOf(claim)),
+				"StatefulSet/hooked@pre-upgrade": namespacedHook(namespace, "StatefulSet", "hooked", "pre-upgrade", claimVolumeOf(claim)),
+				"DaemonSet/hooked@pre-upgrade":   namespacedHook(namespace, "DaemonSet", "hooked", "pre-upgrade", claimVolumeOf(claim)),
+				"ReplicaSet/hooked@pre-upgrade":  namespacedHook(namespace, "ReplicaSet", "hooked", "pre-upgrade", claimVolumeOf(claim)),
 			} {
 				t.Run(fmt.Sprintf("%q/%s/%s", namespace, claim, key), func(t *testing.T) {
 					docs := []string{namespacedDeployment(namespace, "web", claimVolumeOf(claim)), namespacedClaim(namespace, claim), saved}
@@ -528,6 +535,30 @@ func TestSharedClaims(t *testing.T) {
 			})
 		})
 	}
+
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"} {
+		t.Run("saved "+kind+" of another namespace", func(t *testing.T) {
+			docs := []string{namespacedDeployment("", "web", claimVolumeOf("data")), namespacedHook("other", kind, "hooked", "pre-upgrade", claimVolumeOf("data"))}
+			convertBack(t, convert.Options{}, docs, func(t *testing.T, _ *Result, err error) {
+				require.ErrorContains(t, err, kind+" hooked of namespace other and service web of namespace compose-ns both map to PVC data; "+claimRemedy)
+			})
+		})
+	}
+	t.Run("volumeClaimTemplates of a saved StatefulSet", func(t *testing.T) {
+		saved := func(namespace string) string {
+			return hooked("helm.sh/hook: pre-upgrade", namespacedStatefulSet(namespace))
+		}
+		web := namespacedDeployment("", "web", claimVolumeOf("data-db-1"))
+		convertBack(t, convert.Options{}, []string{web, saved("other")}, func(t *testing.T, _ *Result, err error) {
+			require.ErrorContains(t, err, "StatefulSet db of namespace other and service web of namespace compose-ns both map to PVC data-db-1; "+claimRemedy)
+		})
+		convertBack(t, convert.Options{}, []string{web, saved("")}, func(t *testing.T, r *Result, err error) {
+			require.NoError(t, err)
+			require.Equal(t, "data-db-1", deploymentClaim(t, renderedHooks(t, r), "web"))
+		})
+		unused := strings.Replace(web, "data-db-1", "data-db-2", 1)
+		convertBack(t, convert.Options{}, []string{unused, saved("other")}, func(t *testing.T, _ *Result, err error) { require.NoError(t, err) })
+	})
 
 	t.Run("applications of two namespaces", func(t *testing.T) {
 		docs := []string{namespacedDeployment("", "web", claimVolumeOf("data")), namespacedClaim("", "data"),
@@ -573,35 +604,54 @@ func TestClaimsWithoutSources(t *testing.T) {
 		return namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf("data"))
 	}
 	const unknown = "the project does not record whether they use the same claim; convert the original chart again with this version of teachart, or set "
+	other := namespacedDeployment("other", "web", claimVolumeOf("data"))
 	for name, tc := range map[string]struct {
 		docs []string
 		want string
+		// named cases depend on the claimName that earlier versions of teachart write.
+		named bool
 	}{
-		"release namespace":      {docs: []string{web, clean("")}},
-		"StatefulSet":            {docs: []string{namespacedDeployment("", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}},
-		"known other namespace":  {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data")), namespacedDeployment("", "api", noVolume), clean("other")}},
-		"CronJob":                {docs: []string{web, namespacedCronJob("", "backup", claimVolumeOf("data"))}},
-		"different namespaces":   {docs: []string{web, clean("other")}, want: "Job clean of namespace other and service web of namespace compose-ns both map to PVC data; " + claimRemedy},
-		"StatefulSet of another": {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}, want: "service web of namespace other and StatefulSet db of namespace compose-ns both map to PVC data-db-0; " + claimRemedy},
-		"unknown release":        {docs: []string{web, namespacedDeployment("other", "api", noVolume), clean("")}, want: unknown + "namespace in x-kubernetes of the project"},
+		"CronJob of the guessed namespace": {docs: []string{other, namespacedCronJob("", "backup", claimVolumeOf("data"))}, named: true,
+			want: "service web of namespace other and volume data-1 both map to PVC data, but " + unknown + "claimName to data in x-kubernetes of volume data if they do"},
+		"skipped CronJob of the guessed namespace": {docs: []string{other, strings.Replace(namespacedCronJob("", "backup", claimVolumeOf("data")), "@daily", "@every 1h", 1)}, named: true,
+			want: "service web of namespace other and volume data-1 both map to PVC data, but " + unknown},
+		"CronJob and StatefulSet": {docs: []string{namespacedStatefulSet("other"), namespacedCronJob("", "backup", claimVolumeOf("data-db-0"))}, named: true,
+			want: "volume data-db-0 and StatefulSet db of namespace other both map to PVC data-db-0, but " + unknown},
+		"hook PVC of the guessed namespace": {docs: []string{namespacedClaim("other", "data"), other, hooked("helm.sh/hook: pre-install", namespacedClaim("", "data"))},
+			want: "service web of namespace other and a hook PVC in the manifests both map to PVC data, but " + unknown + "claimName to data in x-kubernetes of volume data if they do"},
+		"hook PVC of the release namespace": {docs: []string{web, hooked("helm.sh/hook: pre-install", namespacedClaim("", "data"))}, named: true},
+		"release namespace":                 {docs: []string{web, clean("")}},
+		"StatefulSet":                       {docs: []string{namespacedDeployment("", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}},
+		"known other namespace":             {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data")), namespacedDeployment("", "api", noVolume), clean("other")}},
+		"CronJob":                           {docs: []string{web, namespacedCronJob("", "backup", claimVolumeOf("data"))}},
+		"different namespaces":              {docs: []string{web, clean("other")}, want: "Job clean of namespace other and service web of namespace compose-ns both map to PVC data; " + claimRemedy},
+		"StatefulSet of another":            {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}, want: "service web of namespace other and StatefulSet db of namespace compose-ns both map to PVC data-db-0; " + claimRemedy},
+		"unknown release":                   {docs: []string{web, namespacedDeployment("other", "api", noVolume), clean("")}, want: unknown + "namespace in x-kubernetes of the project"},
 		"release only in an upgrade Job": {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data")), hookJob("migrate", "pre-upgrade", noVolume), clean("")},
 			want: unknown + "namespace in x-kubernetes of the project"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			p := produce(t, strings.Join(tc.docs, ""))
-			delete(p.Extensions[xkube.Key].(object), "namespace")
-			for _, volume := range p.Volumes {
-				ext := volume.Extensions[xkube.Key].(object)
-				delete(ext, "claim")
-				delete(ext, "claimName")
+		for _, named := range []bool{true, false} {
+			if tc.named && !named {
+				continue
 			}
-			_, err := Convert(p, "")
-			if tc.want == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tc.want)
-		})
+			t.Run(fmt.Sprintf("%s/claimName %t", name, named), func(t *testing.T) {
+				p := produce(t, strings.Join(tc.docs, ""))
+				delete(p.Extensions[xkube.Key].(object), "namespace")
+				for _, volume := range p.Volumes {
+					ext := volume.Extensions[xkube.Key].(object)
+					delete(ext, "claim")
+					if !named {
+						delete(ext, "claimName")
+					}
+				}
+				_, err := Convert(p, "")
+				if tc.want == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.want)
+			})
+		}
 	}
 
 	job := object{"apiVersion": "batch/v1", "kind": "Job", "metadata": object{"name": "clean", "annotations": object{hookAnnotation: "pre-delete"}},

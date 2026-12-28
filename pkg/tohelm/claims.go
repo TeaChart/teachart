@@ -30,6 +30,9 @@ type claimUse struct {
 	release   bool
 	// missing is the field that would record the namespace.
 	missing string
+	// volume is the Compose volume behind the claim, and unrecorded means that it has no claim field.
+	volume     string
+	unrecorded bool
 	// chosen claims have no namespace, but the project sets their claimName.
 	chosen bool
 	// renamed claims got their name from a volume that is not named like the claim.
@@ -74,6 +77,10 @@ func (b *builder) useVolume(owner, u *unit, key, source, name string, v xkube.Vo
 	use := b.claims[source]
 	if use == nil {
 		use = &claimUse{kind: "service", name: name, missing: "claim in x-kubernetes of volume " + key}
+		if source == volumeSource(key) {
+			use.volume = key
+		}
+		use.unrecorded = v.Claim == nil
 		switch {
 		case v.Claim != nil:
 			use.source, use.namespace = v.Claim.Name, v.Claim.Namespace
@@ -245,7 +252,8 @@ func (b *builder) sameNamespace(x, y *claimUse) (same, known bool) {
 // claimsConflict in pkg/convert.
 func (b *builder) checkClaims() error {
 	uses, claims := b.manifestClaims()
-	uses = slices.Concat(uses, b.volumeClaims(), b.statefulSetClaims())
+	volumes, sets := b.volumeClaims(), b.statefulSetClaims()
+	uses = slices.Concat(uses, volumes, sets)
 	for i, x := range uses {
 		for _, y := range uses[i+1:] {
 			b.warnRenamedSet(x, y)
@@ -263,6 +271,9 @@ func (b *builder) checkClaims() error {
 		if err := b.differentManifests(x, claims); err != nil {
 			return err
 		}
+	}
+	if err := b.checkUnrecordedClaims(volumes, sets); err != nil {
+		return err
 	}
 	for i, x := range uses {
 		for _, y := range slices.Concat(uses[i+1:], claims) {
@@ -324,6 +335,46 @@ func describeNamespace(use *claimUse) string {
 	return "namespace " + use.namespace
 }
 
+// checkUnrecordedClaims covers projects of earlier versions of teachart, whose release namespace is only a
+// guess. They set claimName on the volume of each claim that a CronJob, restored Job or hook PVC refers to.
+func (b *builder) checkUnrecordedClaims(volumes, sets []*claimUse) error {
+	named := map[string][]string{}
+	for _, key := range slices.Sorted(maps.Keys(b.volumes)) {
+		if name := b.volumes[key].ClaimName; name != "" {
+			named[name] = append(named[name], key)
+		}
+	}
+	for _, set := range sets {
+		for _, key := range named[set.name] {
+			if b.volumes[key].Claim == nil && b.claims[volumeSource(key)] == nil {
+				return unrecordedClaim("volume "+key, set, set.name, "claim in x-kubernetes of the volume and namespace in x-kubernetes of the project")
+			}
+		}
+	}
+	for _, use := range volumes {
+		if !use.unrecorded || b.volumes[use.volume].ClaimName != "" {
+			continue
+		}
+		others := named[use.name]
+		if len(others) > 0 && use.volume == "" {
+			return fmt.Errorf("%s (%s) and volume %s both map to PVC %s; %s", use, use.label, others[0], use.name, claimNameRemedy)
+		}
+		remedy := fmt.Sprintf("claimName to %s in x-kubernetes of volume %s if they do", use.name, use.volume)
+		if len(others) > 0 {
+			return unrecordedClaim(use, "volume "+others[0], use.name, remedy)
+		}
+		if len(b.hookClaims[use.name]) > 0 {
+			return unrecordedClaim(use, "a hook PVC in the manifests", use.name, remedy)
+		}
+	}
+	return nil
+}
+
+func unrecordedClaim(x, y any, name, remedy string) error {
+	return fmt.Errorf("%s and %s both map to PVC %s, but the project does not record whether they use the same claim; convert the original chart again with this version of teachart, or set %s",
+		x, y, name, remedy)
+}
+
 func (b *builder) unknownOrSplitClaims(x, y *claimUse) error {
 	if x.source != y.source {
 		return nil
@@ -337,8 +388,7 @@ func (b *builder) unknownOrSplitClaims(x, y *claimUse) error {
 				missing = append(missing, use.missing)
 			}
 		}
-		return fmt.Errorf("%s and %s both map to PVC %s, but the project does not record whether they use the same claim; convert the original chart again with this version of teachart, or set %s",
-			x, y, x.name, strings.Join(missing, " and "))
+		return unrecordedClaim(x, y, x.name, strings.Join(missing, " and "))
 	case x.name != y.name && same && (x.renamed || y.renamed) && x.renamedSet == "" && y.renamedSet == "":
 		return fmt.Errorf("%s and %s share PVC %s, but would get the PVCs %s and %s; %s", x, y, x.source, x.name, y.name, claimRemedy)
 	}
