@@ -40,6 +40,8 @@ type claimUse struct {
 	renamedSet string
 	// saved is set for everything that comes from the manifests.
 	saved bool
+	// ordinary PVCs in the manifests have no hook.
+	ordinary bool
 	// pods and owners are the namespaces of the services and of the pods that contain them.
 	pods, owners []string
 }
@@ -149,6 +151,7 @@ func (b *builder) manifestClaims() (uses, claims []*claimUse) {
 		}
 		if kind == "PersistentVolumeClaim" {
 			use.kind = "PVC"
+			use.ordinary = len(manifestHooks(m)) == 0
 			add(&claims, name)
 		}
 		for _, claim := range convert.ManifestClaims(m) {
@@ -301,7 +304,7 @@ func (b *builder) differentClaims(x, y *claimUse) error {
 			if same, known := b.sameNamespace(x, y); known && !same {
 				return fmt.Errorf("%s and %s both map to PVC %s; %s", x, y, x.name, claimRemedy)
 			}
-			return unrecordedClaim(x, y, x.name, claimNameField(x))
+			return unrecordedClaim(x, y, x.name, b.claimNameField(x, y))
 		}
 		return fmt.Errorf("%s (%s) and %s (%s) both map to PVC %s; %s", x, x.label, y, y.label, x.name, claimNameRemedy)
 	}
@@ -317,8 +320,23 @@ func (b *builder) unnamedVolume(use *claimUse) bool {
 	return use.volume != "" && v.Claim == nil && v.ClaimName == ""
 }
 
-func claimNameField(use *claimUse) string {
-	return fmt.Sprintf("claimName to %s in x-kubernetes of volume %s if they do", use.name, use.volume)
+func (b *builder) claimNameField(volume *claimUse, others ...*claimUse) string {
+	return fmt.Sprintf("claimName to %s in x-kubernetes of volume %s%s if they do", volume.name, volume.volume, b.replaceClaim(volume.name, append(others, volume)...))
+}
+
+// replaceClaim completes advice to set claimName to name. The volume then generates its own PVC, unless the
+// PVC in the manifests has a hook. PVCs that are known to be in another namespace than a user must stay.
+func (b *builder) replaceClaim(name string, users ...*claimUse) string {
+	_, claims := b.manifestClaims()
+	for _, claim := range claims {
+		if claim.ordinary && claim.name == name && !slices.ContainsFunc(users, func(use *claimUse) bool {
+			same, known := b.sameNamespace(use, claim)
+			return known && !same
+		}) {
+			return fmt.Sprintf(", remove PVC %s from the manifests and set its size, accessModes and storageClassName on the volume", name)
+		}
+	}
+	return ""
 }
 
 func (b *builder) differentManifests(use *claimUse, claims []*claimUse) error {
@@ -383,10 +401,10 @@ func (b *builder) checkUnrecordedClaims(volumes, sets []*claimUse) error {
 			return fmt.Errorf("%s (%s) and volume %s both map to PVC %s; %s", use, use.label, others[0], use.name, claimNameRemedy)
 		}
 		if len(others) > 0 {
-			return unrecordedClaim(use, "volume "+others[0], use.name, claimNameField(use))
+			return unrecordedClaim(use, "volume "+others[0], use.name, b.claimNameField(use))
 		}
 		if len(b.hookClaims[use.name]) > 0 {
-			return unrecordedClaim(use, "a hook PVC in the manifests", use.name, claimNameField(use))
+			return unrecordedClaim(use, "a hook PVC in the manifests", use.name, b.claimNameField(use))
 		}
 	}
 	return nil
@@ -423,8 +441,8 @@ func (b *builder) warnRenamedVolume(volume, saved *claimUse) {
 	if !b.unnamedVolume(volume) || volume.source != saved.source || volume.name == saved.name || known && !same {
 		return
 	}
-	b.warn(convert.WarningSkip, "%s: volume %s maps to PVC %s, but %s keeps PVC %s, so they may no longer share the claim; if they do share it, set claimName to %s in x-kubernetes of the volume, or convert the original chart again with this version of teachart",
-		volume, volume.volume, volume.name, saved, saved.name, saved.name)
+	b.warn(convert.WarningSkip, "%s: volume %s maps to PVC %s, but %s keeps PVC %s, so they may no longer share the claim; if they do share it, set claimName to %s in x-kubernetes of the volume%s, or convert the original chart again with this version of teachart",
+		volume, volume.volume, volume.name, saved, saved.name, saved.name, b.replaceClaim(saved.name, volume, saved))
 }
 
 // warnRenamedSet also warns if the project does not record the namespaces.
