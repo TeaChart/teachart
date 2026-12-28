@@ -67,6 +67,7 @@
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
 | `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
+| StatefulSet（例如 `my.db`）被改名，而其他工作负载仍按旧名称使用它的 PVC | 显示警告，并视为跳过，除非能确定两者来自不同的命名空间。两者不再共用该 PVC。请在原 chart 中为 StatefulSet 改名，然后重新转换 |
 | 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为同一 Pod 中的原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
 | 多个服务依赖同一个一次性服务或原生 sidecar | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
 | 服务并入 Pod，但指定的 ServiceAccount 与该 Pod 的不同 | 对每个这样的 Pod，跳过该服务的 `serviceAccountName`。容器以 Pod 的账号运行，可能缺少权限。请用当前版本的 teachart 从原 chart 重新转换，或自行调整账号 |

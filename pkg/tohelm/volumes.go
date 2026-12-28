@@ -529,10 +529,12 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			} else if template := p.templates[v.Source]; template != "" {
 				mount["name"] = template
 			} else {
-				if err := b.checkHookClaims(u, b.volumes[v.Source]); err != nil {
+				volume := b.volumes[v.Source]
+				if err := b.checkHookClaims(u, volume); err != nil {
 					return nil, err
 				}
-				name, err := b.claim(p, v.Source, "volume:"+v.Source, b.volumes[v.Source])
+				b.warnRenamedClaim(u.key, cmp.Or(u.podNamespace(), p.owner.podNamespace()), cmp.Or(volume.ClaimName, v.Source), cmp.Or(volume.ClaimName, dns(v.Source)))
+				name, err := b.claim(p, v.Source, "volume:"+v.Source, volume)
 				if err != nil {
 					return nil, err
 				}

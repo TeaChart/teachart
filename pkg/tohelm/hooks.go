@@ -152,9 +152,44 @@ func (b *builder) checkSavedClaims() error {
 				return fmt.Errorf("%s %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",
 					m["kind"], meta["name"], describeNamespaces(own), claim, claim, describeNamespaces(others...), claimRemedy)
 			}
+			b.warnRenamedClaim(fmt.Sprintf("%s %s", m["kind"], meta["name"]), own, claim, claim)
 		}
 	}
 	return nil
+}
+
+// warnRenamedClaim expects the original and the generated name of the claim that the user mounts, and ""
+// for a namespace that the project does not record.
+func (b *builder) warnRenamedClaim(user, namespace, original, generated string) {
+	for _, key := range slices.Sorted(maps.Keys(b.units)) {
+		u := b.units[key]
+		s := u.ext.StatefulSet
+		if u.key != key || s == nil || u.name == s.Name {
+			continue
+		}
+		own, _, _ := strings.Cut(u.statefulSource(), "/")
+		if namespace != "" && own != "" && namespace != own {
+			continue
+		}
+		for _, template := range s.VolumeClaimTemplates {
+			for ordinal := range max(s.Replicas, s.Ordinal+1) {
+				name := template["metadata"].(object)["name"]
+				renamed := fmt.Sprintf("%s-%s-%d", name, u.name, ordinal)
+				if original == fmt.Sprintf("%s-%s-%d", name, s.Name, ordinal) && generated != renamed {
+					b.warn(convert.WarningSkip, "%s: PVC %s is no longer a claim of StatefulSet %s, which is renamed to %s and uses PVC %s instead; if they shared the claim, they no longer do, rename the StatefulSet in the original chart and convert it again",
+						user, original, s.Name, u.name, renamed)
+				}
+			}
+		}
+	}
+}
+
+func (u *unit) podNamespace() string {
+	namespace, _, ok := strings.Cut(u.ext.Container.Pod, "/")
+	if !ok {
+		return ""
+	}
+	return namespace
 }
 
 func (b *builder) checkHookClaims(u *unit, v xkube.Volume) error {

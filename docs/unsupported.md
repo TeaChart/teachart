@@ -67,6 +67,7 @@ English | [简体中文](zh-CN/unsupported.md) | [日本語](ja/unsupported.md)
 | `build` | Skip when `image` is present. Missing `image` is an error |
 | Invalid service name | Notice. Lowercase, replace invalid runs such as `_` with `-`, trim hyphens, prefix `svc-` if needed and shorten names over 63 characters with a hash. Environment references stay unchanged. Name or PVC collisions are errors |
 | User or group names other than `root` | Skip each unsupported name with a warning. The user and group are checked independently |
+| Renamed StatefulSet, such as `my.db`, whose PVC another workload uses by its old name | Warning that counts as a skip, unless the two are known to be from different namespaces. They no longer share the PVC. Rename the StatefulSet in the original chart and convert it again |
 | `depends_on` targeting a long-running service | Skip the dependency, unless the target becomes a native sidecar in the same pod. Kubernetes provides no startup order. Missing dependencies that reach conversion are ignored with a notice. Cycles are errors |
 | Shared one-shot dependency or native sidecar | Notice. The initContainer runs in each dependent pod. Skip initContainer ports (including `expose`). Probes are omitted silently. Native sidecars keep their ports and probes |
 | Service merged into a pod that uses a different ServiceAccount | Skip the service's `serviceAccountName`, for each such pod. The container runs with the pod's account and can lack permissions. Convert the original chart again with this version of teachart, or adjust the account yourself |
