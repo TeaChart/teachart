@@ -905,6 +905,48 @@ spec:
 	require.Zero(t, *decode[apps.StatefulSet](t, render(t, r), "StatefulSet/idle").Spec.Replicas)
 }
 
+func TestRoundTripStatefulSetServiceName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		field  string
+		legacy bool
+		want   string
+	}{
+		"omitted":      {},
+		"legacy empty": {legacy: true},
+		"valid":        {field: "serviceName: peers", want: "peers"},
+	} {
+		for _, replicas := range []int32{1, 3} {
+			t.Run(fmt.Sprintf("%s with %d replicas", name, replicas), func(t *testing.T) {
+				p := produce(t, fmt.Sprintf(`apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  replicas: %d
+  %s
+  template:
+    spec:
+      containers: [{name: db, image: postgres}]
+`, replicas, tc.field))
+				require.Len(t, p.Services, int(replicas))
+				if tc.legacy {
+					for _, svc := range p.Services {
+						svc.Extensions[xkube.Key].(map[string]any)["statefulSet"].(map[string]any)["serviceName"] = ""
+					}
+				}
+				r, err := Convert(p, "")
+				require.NoError(t, err)
+				docs := render(t, r)
+				set := decode[apps.StatefulSet](t, docs, "StatefulSet/db")
+				require.Equal(t, &replicas, set.Spec.Replicas)
+				require.Equal(t, tc.want, set.Spec.ServiceName)
+				if tc.want == "" {
+					require.NotContains(t, docs["StatefulSet/db"], "serviceName")
+				}
+			})
+		}
+	}
+}
+
 func TestRoundTripFSGroup(t *testing.T) {
 	p := produce(t, `apiVersion: apps/v1
 kind: StatefulSet

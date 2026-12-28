@@ -291,6 +291,55 @@ spec:
 	}
 }
 
+func TestConvertStatefulSetServiceName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		field string
+		err   string
+	}{
+		"omitted": {},
+		"valid":   {field: "serviceName: peers"},
+		"invalid": {field: "serviceName: My_DB", err: `StatefulSet db: spec.serviceName "My_DB": a lowercase RFC 1123 label must consist of`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			chart, project, output := filepath.Join(dir, "chart"), filepath.Join(dir, "compose"), filepath.Join(dir, "helm")
+			require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+			manifest := fmt.Sprintf(`apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  %s
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: db, image: nginx}]
+`, tc.field)
+			for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/db.yaml": manifest} {
+				require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+			}
+			_, _, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", project)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				assert.NoDirExists(t, project)
+				return
+			}
+			require.NoError(t, err)
+			_, _, err = runTeachart(t, "convert", filepath.Join(project, "compose.yaml"), "-o", output)
+			require.NoError(t, err)
+			for _, file := range []string{filepath.Join(project, "compose.yaml"), filepath.Join(output, "templates", "db.yaml")} {
+				content, err := os.ReadFile(file)
+				require.NoError(t, err)
+				if tc.field == "" {
+					assert.NotContains(t, string(content), "serviceName")
+				} else {
+					assert.Contains(t, string(content), tc.field)
+				}
+			}
+		})
+	}
+}
+
 func TestConvertComposeWarnsOnce(t *testing.T) {
 	const recorded = "    depends_on: {db: {condition: service_healthy, required: false}}\n    x-kubernetes: {composeOnlyDependsOn: [db]}\n"
 	const included = "include: [other.yaml]\n"

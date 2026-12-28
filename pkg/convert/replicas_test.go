@@ -3,6 +3,7 @@ package convert
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -196,6 +197,66 @@ func TestStatefulReplicaBoundary(t *testing.T) {
 	ten := convertManifest(t, workloadManifest("apps/v1", "StatefulSet", "db", "serviceName: peers\nreplicas: 10", pod))
 	assert.Len(t, ten.Project.Services, 10)
 	assert.Empty(t, ten.Warnings)
+}
+
+func TestStatefulSetServiceName(t *testing.T) {
+	const pod = "containers:\n- {name: db, image: postgres}"
+	manifest := func(replicas int, field string) string {
+		return workloadManifest("apps/v1", "StatefulSet", "db", fmt.Sprintf("replicas: %d\n%s", replicas, field), pod)
+	}
+	services := map[int][]string{1: {"db"}, 2: {"db-0", "db-1"}}
+
+	for name, field := range map[string]string{"omitted": "", "null": "serviceName: null", "empty": `serviceName: ""`} {
+		for replicas, names := range services {
+			t.Run(fmt.Sprintf("%s with %d replicas", name, replicas), func(t *testing.T) {
+				r := convertManifest(t, manifest(replicas, field))
+				require.Len(t, r.Project.Services, replicas)
+				content, err := r.MarshalYAML()
+				require.NoError(t, err)
+				assert.NotContains(t, string(content), "serviceName")
+				for ordinal, service := range names {
+					svc := r.Project.Services[service]
+					assert.Equal(t, map[string]any{"name": "db", "ordinal": ordinal, "replicas": replicas}, svc.Extensions[kubeKey].(map[string]any)["statefulSet"])
+					if network := svc.Networks["default"]; network != nil {
+						for _, alias := range network.Aliases {
+							assert.False(t, strings.HasPrefix(alias, fmt.Sprintf("db-%d.", ordinal)), alias)
+						}
+					}
+				}
+			})
+		}
+	}
+
+	for replicas, names := range services {
+		t.Run(fmt.Sprintf("valid with %d replicas", replicas), func(t *testing.T) {
+			r := convertManifest(t, manifest(replicas, "serviceName: peers"))
+			require.Len(t, r.Project.Services, replicas)
+			for ordinal, service := range names {
+				svc := r.Project.Services[service]
+				assert.Equal(t, "peers", svc.Extensions[kubeKey].(map[string]any)["statefulSet"].(map[string]any)["serviceName"])
+				if replicas > 1 {
+					alias := fmt.Sprintf("db-%d.peers", ordinal)
+					require.NotNil(t, svc.Networks["default"])
+					assert.Subset(t, svc.Networks["default"].Aliases, []string{alias, alias + ".default", alias + ".default.svc", alias + ".default.svc.cluster.local"})
+				}
+			}
+		})
+	}
+
+	for _, value := range []string{"db.peers", "Peers", "my_db", strings.Repeat("a", 64)} {
+		for _, replicas := range []int{0, 1, 2} {
+			_, err := Convert([]Input{{Name: "all.yaml", Content: manifest(replicas, "serviceName: "+value)}}, Options{ProjectName: "demo"})
+			require.ErrorContains(t, err, fmt.Sprintf("StatefulSet db: spec.serviceName %q: ", value), "replicas %d", replicas)
+		}
+	}
+
+	for _, hook := range []string{"test", "pre-install"} {
+		t.Run(hook+" hook", func(t *testing.T) {
+			r := convertManifest(t, joinDocs(deployment("web", mainContainer), withAnnotation(manifest(1, "serviceName: My_DB"), hookAnnotation, hook)))
+			assert.Len(t, r.Project.Services, 1)
+			assert.Contains(t, r.Project.Services, "web")
+		})
+	}
 }
 
 func TestZeroReplicaInitContainers(t *testing.T) {
