@@ -118,3 +118,22 @@ func TestSharedHookAccountOnKind(t *testing.T) {
 	run(t, helm(ns, "uninstall", release, "--wait", "--timeout", accountTimeout))
 	checkHookJob(t, ns, "pre-delete", account)
 }
+
+func TestSharedClaimsOnKind(t *testing.T) {
+	requireKind(t)
+	const release = "claims"
+	chart := roundTripChart(t, release, "../data/shared-claims-chart")
+	ns := createNamespace(t, release)
+	check := func(want string, args ...string) {
+		t.Helper()
+		if got := output(t, kubectl(ns, args...)); got != want {
+			t.Fatalf("kubectl %s returned %q, want %q", strings.Join(args, " "), got, want)
+		}
+	}
+
+	helmInstall(t, ns, release, chart, accountTimeout)
+	check("written by db", "exec", "deployment/reader", "--", "cat", "/data/message")
+	run(t, helm(ns, "uninstall", release, "--wait", "--timeout", accountTimeout))
+	checkHookJob(t, ns, "clean", "default")
+	check("written by writer", "logs", "job/clean")
+}

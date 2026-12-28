@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reader
+  labels:
+    app: reader
+spec:
+  selector:
+    matchLabels:
+      app: reader
+  template:
+    metadata:
+      labels:
+        app: reader
+    spec:
+      containers:
+        - name: reader
+          image: {{ .Values.image | quote }}
+          command:
+            - sh
+            - -euc
+            - |
+              trap 'exit 0' TERM
+              sleep infinity & wait
+          readinessProbe:
+            exec:
+              command: [grep, -q, ., /data/message]
+            periodSeconds: 1
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-db-0

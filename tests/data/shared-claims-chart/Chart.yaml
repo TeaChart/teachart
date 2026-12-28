@@ -1,0 +1,6 @@
+apiVersion: v2
+name: shared-claims-chart
+description: Standard Helm chart used to test claims shared with a StatefulSet and with a delete hook Job
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
