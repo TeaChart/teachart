@@ -129,13 +129,13 @@ curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:9898
 teachart status -p podinfo
 ```
 
-<http://127.0.0.1:9898> を開きます。公開されたポートは `teachart status` の `PORTS` 列で確認できます。チャートが表示する `kubectl` の手順は無視してかまいません。アンインストールするときも `-p podinfo` を指定します。
+<http://127.0.0.1:9898> を開きます。公開されたポートは `teachart status` の `PORTS` 列で確認できます。チャートが表示する `kubectl` の手順は無視してかまいません。アンインストールするには、同じディレクトリで次のコマンドを実行します。
 
 ``` bash
 teachart uninstall -p podinfo
 ```
 
-`-p podinfo` を付けないと、`uninstall` はコンテナを停止しないまま `.teachart/` を削除します。上のコマンドは、コンテナ、ネットワーク、`.teachart/` を削除し、イメージと匿名の Docker ボリュームを残します。`-v` を付けると、これらのボリュームも削除されます。
+このコマンドは、コンテナ、ネットワーク、`.teachart/` を削除し、イメージと匿名の Docker ボリュームを残します。`-v` を付けると、これらのボリュームも削除されます。`-p` を省略すると、`uninstall` はインストール記録のプロジェクト名を使います。異なる名前を指定するとエラーになり、何も変更されません。`status`、`upgrade`、`rollback` はデフォルトでディレクトリ名を使うため、ここでは `-p podinfo` が必要です。
 
 ## ドキュメント
 
