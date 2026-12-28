@@ -121,19 +121,31 @@ func TestSharedHookAccountOnKind(t *testing.T) {
 
 func TestSharedClaimsOnKind(t *testing.T) {
 	requireKind(t)
-	const release = "claims"
-	chart := roundTripChart(t, release, "../data/shared-claims-chart")
-	ns := createNamespace(t, release)
-	check := func(want string, args ...string) {
+	const release, source = "claims", "../data/shared-claims-chart"
+	check := func(t *testing.T, chart string) {
 		t.Helper()
-		if got := output(t, kubectl(ns, args...)); got != want {
-			t.Fatalf("kubectl %s returned %q, want %q", strings.Join(args, " "), got, want)
+		ns := createNamespace(t, release)
+		checkOutput := func(want string, args ...string) {
+			t.Helper()
+			if got := output(t, kubectl(ns, args...)); got != want {
+				t.Fatalf("kubectl %s returned %q, want %q", strings.Join(args, " "), got, want)
+			}
 		}
-	}
 
-	helmInstall(t, ns, release, chart, accountTimeout)
-	check("written by db", "exec", "deployment/reader", "--", "cat", "/data/message")
-	run(t, helm(ns, "uninstall", release, "--wait", "--timeout", accountTimeout))
-	checkHookJob(t, ns, "clean", "default")
-	check("written by writer", "logs", "job/clean")
+		helmInstall(t, ns, release, chart, accountTimeout)
+		checkOutput("written by db", "exec", "deployment/reader", "--", "cat", "/data/message")
+		// Helm keeps the hook Job, whose pod blocks the deletion of its PVC, so --wait would time out.
+		run(t, helm(ns, "uninstall", release, "--timeout", accountTimeout))
+		checkHookJob(t, ns, "clean", "default")
+		checkOutput("written by writer", "logs", "job/clean")
+
+		run(t, kubectl(ns, "wait", "--for=delete", "pod", "-l", "!batch.kubernetes.io/job-name", "--timeout=2m"))
+		if deleted := output(t, kubectl(ns, "get", "pvc", "data", "-o", "jsonpath={.metadata.deletionTimestamp}")); deleted == "" {
+			t.Fatal("PVC data is not being deleted")
+		}
+		run(t, kubectl(ns, "delete", "job", "clean", "--timeout=1m"))
+		run(t, kubectl(ns, "wait", "--for=delete", "pvc/data", "--timeout=1m"))
+	}
+	t.Run("original", func(t *testing.T) { check(t, source) })
+	t.Run("converted", func(t *testing.T) { check(t, roundTripChart(t, release, source)) })
 }
