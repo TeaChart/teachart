@@ -136,7 +136,7 @@ TeaChart 将每个非空的渲染结果保存到项目目录下的 `.teachart/` 
 
 在 `demo/` 的父目录中运行以下命令。`teachart template` 会显示渲染后的文件，加上 `--save` 即可写入磁盘。
 `teachart lint` 会以严格模式渲染并检查 Compose 配置。
-它只检查本地 chart，不接受 `--version` 和 `--commit`。要检查某个版本，请先检出或下载该版本，再传入其路径。
+它只检查本地 chart，不接受 `--version`、`--commit` 和 `--private-key`。要检查某个版本，请先检出或下载该版本，再传入其路径。
 
 ``` bash
 teachart template --dir ./demo

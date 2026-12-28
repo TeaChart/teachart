@@ -116,6 +116,14 @@ func TestLintRejectsChartWithoutComposeFiles(t *testing.T) {
 	require.Contains(t, out, "1 chart(s) linted, 1 chart(s) failed")
 }
 
+func requireLintRejects(t *testing.T, flag string, args ...string) {
+	t.Helper()
+	out, err := executeRoot(t, append([]string{"lint"}, args...)...)
+	require.EqualError(t, err, flag+" cannot be used with `lint`, which only checks local charts")
+	require.NotContains(t, out, "==> Linting")
+	require.NotContains(t, out, "chart(s) linted")
+}
+
 func TestLintRejectsVersionAndCommit(t *testing.T) {
 	chart := newLintChart(t, "compose.yaml", "services:\n  app:\n    image: busybox\n")
 	missing := filepath.Join(t.TempDir(), "missing")
@@ -140,10 +148,37 @@ func TestLintRejectsVersionAndCommit(t *testing.T) {
 		{"missing path", []string{missing, "--version", "v9.9.9"}, "--version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := executeRoot(t, append([]string{"lint"}, tc.args...)...)
-			require.EqualError(t, err, tc.flag+" cannot be used with `lint`, which only checks local charts")
-			require.NotContains(t, out, "==> Linting")
-			require.NotContains(t, out, "chart(s) linted")
+			requireLintRejects(t, tc.flag, tc.args...)
+		})
+	}
+}
+
+func TestLintRejectsPrivateKey(t *testing.T) {
+	chart := newLintChart(t, "compose.yaml", "services:\n  app:\n    image: busybox\n")
+	keyDir := t.TempDir()
+	missing := filepath.Join(keyDir, "missing-key")
+	existing := filepath.Join(keyDir, "key")
+	require.NoError(t, os.WriteFile(existing, []byte("dummy"), 0600))
+
+	out, err := executeRoot(t, "lint", chart)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "1 chart(s) linted, 0 chart(s) failed")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		flag string
+	}{
+		{"missing file", []string{chart, "--private-key", missing}, "--private-key"},
+		{"existing file", []string{chart, "--private-key", existing}, "--private-key"},
+		{"empty", []string{chart, "--private-key", ""}, "--private-key"},
+		{"several paths", []string{chart, chart, "--private-key", missing}, "--private-key"},
+		{"dir", []string{"--dir", chart, "--private-key", missing}, "--private-key"},
+		{"with version", []string{"--private-key", missing, "--version", "v9.9.9", chart}, "--version"},
+		{"with commit", []string{"--private-key", missing, "--commit", "deadbeef", chart}, "--commit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireLintRejects(t, tc.flag, tc.args...)
 		})
 	}
 }
@@ -155,7 +190,8 @@ func TestLintHelp(t *testing.T) {
 	require.True(t, found, out)
 	require.Contains(t, description, "Only local charts are checked.")
 	require.Regexp(t, `(?m)^\s+--repo string\s+Helm repository or registry whose host --username and --password are used for when fetching dependencies$`, flags)
-	require.NotRegexp(t, `(?m)^\s+(-\w, )?--(version|commit)\b`, flags)
+	require.Regexp(t, `(?m)^\s+--password string\s+password for chart repo$`, flags)
+	require.NotRegexp(t, `(?m)^\s+(-\w, )?--(version|commit|private-key)\b`, flags)
 }
 
 func TestLintResolvesEnvFileFromProjectDir(t *testing.T) {
