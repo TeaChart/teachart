@@ -156,7 +156,7 @@ func (b *builder) checkClaimNames() error {
 		}
 		for _, template := range s.VolumeClaimTemplates {
 			for ordinal := range max(s.Replicas, s.Ordinal+1) {
-				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], dns(s.Name), ordinal)
 				if volume := b.claimNames[name]; volume != "" {
 					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
 				}

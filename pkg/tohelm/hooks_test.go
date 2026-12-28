@@ -752,6 +752,7 @@ func TestInstallHookFallback(t *testing.T) {
 		"absent PVC of post-install Job":       {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data)}, reversed: true},
 		"PVC only in the other namespace":      {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data), namespacedClaim("other", "data")}},
 		"PVC of a StatefulSet":                 {docs: []string{namespacedStatefulSet("other"), hookIn("post-install", "persistentVolumeClaim: {claimName: data-db-1}")}},
+		"PVC of a renamed StatefulSet":         {docs: []string{strings.Replace(namespacedStatefulSet("other"), "name: db", "name: my.db", 1), hookIn("post-install", "persistentVolumeClaim: {claimName: data-my-db-1}")}},
 		"ConfigMap of a CronJob":               {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}},
 		"Secret of a CronJob":                  {docs: []string{cronJob(loginVolume), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
 		"ConfigMap of a hook":                  {docs: []string{hookIn("post-install", settingsVolume), config("a"), in("other", hooked("helm.sh/hook: pre-upgrade", config("b")))}},

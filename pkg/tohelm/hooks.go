@@ -176,7 +176,7 @@ func (b *builder) checkStatefulSetClaims(u *unit) error {
 	}
 	for _, template := range s.VolumeClaimTemplates {
 		for ordinal := range s.Replicas {
-			claim := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+			claim := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], u.name, ordinal)
 			others := slices.DeleteFunc(claimNamespaces(b.hookClaims[claim]), func(namespace string) bool { return namespace == "" || namespace == own })
 			if len(others) > 0 {
 				return fmt.Errorf("StatefulSet %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",

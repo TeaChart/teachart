@@ -218,6 +218,10 @@ func TestSavedJobClaimsOfDifferentNamespaces(t *testing.T) {
 }
 
 func TestStatefulSetClaimsOfDifferentNamespaces(t *testing.T) {
+	renamed := strings.Replace(namespacedStatefulSet(""), "name: db", "name: my.db", 1)
+	cronJob := func(claim string) string {
+		return namespacedCronJob("other", "two", "persistentVolumeClaim: {claimName: "+claim+"}")
+	}
 	hookClaim := func(namespace, name string) string {
 		return hooked("helm.sh/hook: post-upgrade", namespacedClaim(namespace, name))
 	}
@@ -229,15 +233,19 @@ func TestStatefulSetClaimsOfDifferentNamespaces(t *testing.T) {
 		forget  bool
 		wantErr string
 	}{
-		"first replica":              {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
-		"last replica":               {docs: []string{namespacedStatefulSet("team"), hookClaim("other", "data-db-1")}, wantErr: clash("team", "data-db-1")},
-		"own and another namespace":  {docs: []string{namespacedStatefulSet("team"), hookClaim("team", "data-db-0"), hookClaim("other", "data-db-0")}, wantErr: clash("team", "data-db-0")},
-		"no such replica":            {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-2")}},
-		"no replicas":                {docs: []string{strings.Replace(namespacedStatefulSet(""), "replicas: 2", "replicas: 0", 1), hookClaim("other", "data-db-0")}},
-		"same namespace":             {docs: []string{namespacedStatefulSet("other"), hookClaim("other", "data-db-0")}},
-		"release namespace":          {docs: []string{namespacedStatefulSet(""), hookClaim("", "data-db-0")}},
-		"PVC without namespace":      {docs: []string{namespacedStatefulSet("team"), hookClaim("", "data-db-0")}},
-		"namespace of the pod unset": {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, forget: true},
+		"first replica":                           {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
+		"last replica":                            {docs: []string{namespacedStatefulSet("team"), hookClaim("other", "data-db-1")}, wantErr: clash("team", "data-db-1")},
+		"own and another namespace":               {docs: []string{namespacedStatefulSet("team"), hookClaim("team", "data-db-0"), hookClaim("other", "data-db-0")}, wantErr: clash("team", "data-db-0")},
+		"no such replica":                         {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-2")}},
+		"no replicas":                             {docs: []string{strings.Replace(namespacedStatefulSet(""), "replicas: 2", "replicas: 0", 1), hookClaim("other", "data-db-0")}},
+		"same namespace":                          {docs: []string{namespacedStatefulSet("other"), hookClaim("other", "data-db-0")}},
+		"release namespace":                       {docs: []string{namespacedStatefulSet(""), hookClaim("", "data-db-0")}},
+		"PVC without namespace":                   {docs: []string{namespacedStatefulSet("team"), hookClaim("", "data-db-0")}},
+		"namespace of the pod unset":              {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, forget: true},
+		"original name of a renamed StatefulSet":  {docs: []string{renamed, hookClaim("other", "data-my.db-0")}},
+		"generated name of a renamed StatefulSet": {docs: []string{renamed, hookClaim("other", "data-my-db-0")}, wantErr: "StatefulSet my.db of namespace compose-ns uses PVC data-my-db-0, but manifests contain PVC data-my-db-0 of namespace other; " + claimRemedy},
+		"CronJob, original name":                  {docs: []string{renamed, cronJob("data-my.db-1")}},
+		"CronJob, generated name":                 {docs: []string{renamed, cronJob("data-my-db-1")}, wantErr: "and StatefulSet my.db both map to PVC data-my-db-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := produceOptions(t, strings.Join(tc.docs, ""), convert.Options{NoSymlinks: true})
@@ -253,7 +261,7 @@ func TestStatefulSetClaimsOfDifferentNamespaces(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Contains(t, render(t, r), "StatefulSet/db")
+			require.Contains(t, strings.Join(slices.Collect(maps.Keys(render(t, r))), " "), "StatefulSet/")
 		})
 	}
 }
