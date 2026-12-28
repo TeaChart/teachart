@@ -798,6 +798,13 @@ func TestClaimNameAdvice(t *testing.T) {
 			"volumes": []any{object{"name": "v", "persistentVolumeClaim": object{"claimName": claim}}}}}})
 	}
 	const again = "convert the original chart again with this version of teachart"
+	requireSpec := func(t *testing.T, spec core.PersistentVolumeClaimSpec) {
+		t.Helper()
+		require.Equal(t, []core.PersistentVolumeAccessMode{core.ReadWriteMany}, spec.AccessModes)
+		require.NotNil(t, spec.StorageClassName)
+		require.Equal(t, "fast", *spec.StorageClassName)
+		require.Equal(t, "5Gi", spec.Resources.Requests.Storage().String())
+	}
 	requireShared := func(t *testing.T, p *types.Project, claim string, withJob bool) {
 		t.Helper()
 		r, err := Convert(p, "")
@@ -811,9 +818,10 @@ func TestClaimNameAdvice(t *testing.T) {
 		require.Len(t, claims, 1)
 		generated := decode[core.PersistentVolumeClaim](t, docs, claims[0])
 		require.Equal(t, claim, generated.Name)
-		require.Equal(t, []core.PersistentVolumeAccessMode{core.ReadWriteMany}, generated.Spec.AccessModes)
-		require.Equal(t, "fast", *generated.Spec.StorageClassName)
-		require.Equal(t, "5Gi", generated.Spec.Resources.Requests.Storage().String())
+		requireSpec(t, generated.Spec)
+		if _, ok := p.Services["api"]; ok {
+			require.Equal(t, claim, deploymentClaim(t, docs, "api"))
+		}
 		if withJob {
 			require.Equal(t, claim, decode[batch.Job](t, docs, "Job/clean@pre-delete").Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 		}
@@ -933,4 +941,177 @@ func TestClaimNameAdvice(t *testing.T) {
 			requireShared(t, project(object{"manifests": manifests, "namespace": "apps"}, claim), "data", len(tc.manifests) > 1)
 		})
 	}
+
+	const unrecorded = " both map to PVC data, but the project does not record whether they use the same claim; " + again + ", or set "
+	const setClaimName = "claimName to data in x-kubernetes of volume data"
+	const values = " from the manifests and set its size, accessModes and storageClassName on "
+	spec := object{"size": "5Gi", "accessModes": []any{"ReadWriteMany"}, "storageClassName": "fast"}
+	with := func(fields object) object {
+		fields = maps.Clone(fields)
+		maps.Copy(fields, spec)
+		return fields
+	}
+	service := func(volume string) types.ServiceConfig {
+		return types.ServiceConfig{Image: "nginx", Volumes: []types.ServiceVolumeConfig{{Type: "volume", Source: volume, Target: "/data"}}}
+	}
+	project := func(top object, mounts map[string]string, volumes map[string]object) *types.Project {
+		p := &types.Project{Name: "demo", Extensions: types.Extensions{xkube.Key: top}, Services: types.Services{}, Volumes: types.Volumes{}}
+		for name, volume := range mounts {
+			p.Services[name] = service(volume)
+		}
+		for name, ext := range volumes {
+			p.Volumes[name] = types.VolumeConfig{Extensions: types.Extensions{xkube.Key: ext}}
+		}
+		return p
+	}
+	named := object{"claimName": "data"}
+	recorded := object{"claimName": "data", "claim": object{"namespace": "apps", "name": "data"}}
+	for _, mounts := range []map[string]string{{"api": "b", "web": "data"}, {"api": "data", "web": "b"}} {
+		users := map[string]string{mounts["api"]: "api", mounts["web"]: "web"}
+		t.Run("several volumes/claimName/api mounts "+mounts["api"], func(t *testing.T) {
+			_, err := Convert(project(object{"manifests": []any{pvc("data", "", "")}}, mounts, map[string]object{"b": named, "data": {}}), "")
+			require.EqualError(t, err, "service "+users["data"]+" and volume b"+unrecorded+setClaimName+", remove PVC data"+values+"each of the volumes b and data if they do")
+			requireShared(t, project(object{}, mounts, map[string]object{"b": with(named), "data": with(named)}), "data", false)
+		})
+		t.Run("several volumes/namespaces/api mounts "+mounts["api"], func(t *testing.T) {
+			_, err := Convert(project(object{"manifests": []any{pvc("data", "", "")}}, mounts, map[string]object{"b": recorded, "data": recorded}), "")
+			require.EqualError(t, err, "service "+users["b"]+" of namespace apps and "+savedClaim+unrecorded+setNamespace+", and if they do, remove PVC data"+values+"each of the volumes b and data")
+			requireShared(t, project(object{"namespace": "apps"}, mounts, map[string]object{"b": with(recorded), "data": with(recorded)}), "data", false)
+		})
+	}
+
+	web := map[string]string{"web": "data"}
+	const conditional = ", and if PVC data of namespace other is the same claim, remove it" + values + "the volume"
+	t.Run("explicit namespace/claimName", func(t *testing.T) {
+		clean := job("data")
+		clean["metadata"].(object)["namespace"] = "other"
+		_, err := Convert(project(object{"manifests": []any{clean, pvc("data", "other", "")}}, web, map[string]object{"b": named, "data": {}}), "")
+		require.EqualError(t, err, "service web and volume b"+unrecorded+setClaimName+" if they do"+conditional)
+		requireShared(t, project(object{"manifests": []any{clean}}, web, map[string]object{"b": named, "data": with(named)}), "data", true)
+	})
+	t.Run("explicit namespace/namespaces", func(t *testing.T) {
+		_, err := Convert(project(object{"manifests": []any{pvc("data", "other", "")}}, web, map[string]object{"data": {}}), "")
+		require.EqualError(t, err, "service web and PVC data of namespace other in the manifests"+unrecorded+setClaim+conditional)
+		requireShared(t, project(object{}, web, map[string]object{"data": with(object{"claim": object{"namespace": "other", "name": "data"}})}), "data", false)
+	})
+	t.Run("explicit namespace/changed name", func(t *testing.T) {
+		mounts := map[string]string{"web": "data.v1"}
+		r, err := Convert(project(object{"manifests": []any{pvc("data.v1", "other", "")}}, mounts, map[string]object{"data.v1": {}}), "")
+		require.NoError(t, err)
+		require.Contains(t, messagesOf(r, convert.WarningSkip), "service web: volume data.v1 maps to PVC data-v1, but PVC data.v1 of namespace other in the manifests keeps PVC data.v1, so they may no longer share the claim; "+
+			"if they do share it, set claimName to data.v1 in x-kubernetes of the volume"+strings.Replace(conditional, "PVC data", "PVC data.v1", 1)+", or "+again)
+		requireShared(t, project(object{}, mounts, map[string]object{"data.v1": with(object{"claimName": "data.v1"})}), "data.v1", false)
+	})
+
+	const claimSpec = "spec: {accessModes: [ReadWriteMany], storageClassName: fast, resources: {requests: {storage: 5Gi}}}"
+	claimDoc := func(namespace, name string) string {
+		return namespacedDoc(namespace, "v1", "PersistentVolumeClaim", name, claimSpec)
+	}
+	setDoc := func(name string) string {
+		doc := strings.Replace(namespacedStatefulSet(""), "name: db", "name: "+name, 1)
+		return strings.Replace(doc, "spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}", claimSpec, 1)
+	}
+	requireSet := func(t *testing.T, docs map[string]string, name string) {
+		t.Helper()
+		templates := decode[apps.StatefulSet](t, docs, "StatefulSet/"+name).Spec.VolumeClaimTemplates
+		require.Len(t, templates, 1)
+		requireSpec(t, templates[0].Spec)
+	}
+	for name, tc := range map[string]struct {
+		before, after string
+		want          string
+		// claims are the PVCs by Deployment and set is the StatefulSet afterwards.
+		claims map[string]string
+		set    string
+	}{
+		"claim of another namespace": {
+			before: namespacedDeployment("", "web", claimVolumeOf("data")) + claimDoc("", "data") + namespacedHook("other", "Job", "clean", "pre-delete", claimVolumeOf("data")),
+			after:  namespacedDeployment("", "web", claimVolumeOf("data")) + claimDoc("", "data") + namespacedHook("other", "Job", "clean", "pre-delete", claimVolumeOf("logs")),
+			want:   claimRemedy, claims: map[string]string{"web": "data"}},
+		"different claims": {
+			before: namespacedDeployment("", "web", claimVolumeOf("data.v1")) + claimDoc("", "data.v1") + namespacedDeployment("", "api", claimVolumeOf("data-v1")) + claimDoc("", "data-v1"),
+			after:  namespacedDeployment("", "web", claimVolumeOf("data.v1")) + claimDoc("", "data.v1") + namespacedDeployment("", "api", claimVolumeOf("data-v2")) + claimDoc("", "data-v2"),
+			want:   claimNameRemedy, claims: map[string]string{"web": "data-v1", "api": "data-v2"}},
+		"split claim": {
+			before: claimDoc("other", "data-db-0") + namespacedDeployment("", "web", claimVolumeOf("data-db-0")) + setDoc("db"),
+			after:  claimDoc("other", "logs") + namespacedDeployment("", "web", claimVolumeOf("data-db-0")) + setDoc("db"),
+			want:   claimRemedy, claims: map[string]string{"web": "data-db-0"}, set: "db"},
+		"renamed StatefulSet": {
+			before: namespacedCronJob("", "backup", claimVolumeOf("data-my.db-0")) + setDoc("my.db"),
+			after:  namespacedCronJob("", "backup", claimVolumeOf("data-my-db-0")) + setDoc("my-db"),
+			want:   "rename the StatefulSet in the original chart and convert it again", set: "my-db"},
+	} {
+		t.Run("rename/"+name, func(t *testing.T) {
+			r, err := Convert(produce(t, tc.before), "")
+			if err != nil {
+				require.ErrorContains(t, err, tc.want)
+			} else {
+				require.Contains(t, strings.Join(messagesOf(r, convert.WarningSkip), "\n"), tc.want)
+			}
+			r, err = Convert(produce(t, tc.after), "")
+			require.NoError(t, err)
+			require.NotContains(t, strings.Join(messagesOf(r, convert.WarningSkip), "\n"), "PVC")
+			docs := renderedHooks(t, r)
+			for deployment, claim := range tc.claims {
+				require.Equal(t, claim, deploymentClaim(t, docs, deployment))
+				if tc.set == "" {
+					requireSpec(t, decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/"+claim).Spec)
+				}
+			}
+			if tc.set != "" {
+				requireSet(t, docs, tc.set)
+			}
+			if name == "renamed StatefulSet" {
+				require.Contains(t, docs["CronJob/backup"]+"\n", "claimName: data-my-db-0\n")
+			}
+		})
+	}
+	t.Run("rename/volume in the project", func(t *testing.T) {
+		_, err := Convert(project(object{}, map[string]string{"web": "data.v1", "api": "data-v1"}, map[string]object{"data.v1": spec, "data-v1": spec}), "")
+		require.ErrorContains(t, err, claimNameRemedy)
+		r, err := Convert(project(object{}, map[string]string{"web": "data.v1", "api": "data-v2"}, map[string]object{"data.v1": spec, "data-v2": spec}), "")
+		require.NoError(t, err)
+		docs := renderedHooks(t, r)
+		for deployment, claim := range map[string]string{"web": "data-v1", "api": "data-v2"} {
+			require.Equal(t, claim, deploymentClaim(t, docs, deployment))
+			requireSpec(t, decode[core.PersistentVolumeClaim](t, docs, "PersistentVolumeClaim/"+claim).Spec)
+		}
+	})
+
+	setProject := func(top object, pod string, volumes map[string]object) *types.Project {
+		p := project(top, nil, volumes)
+		ext := object{"statefulSet": object{"name": "db", "serviceName": "db", "replicas": 1, "ordinal": 0, "volumeClaimTemplates": []any{object{
+			"metadata": object{"name": "data"}, "spec": pvc("data", "", "")["spec"]}}}}
+		if pod != "" {
+			ext["container"] = object{"pod": pod}
+		}
+		p.Services["db"] = types.ServiceConfig{Image: "nginx", Extensions: types.Extensions{xkube.Key: ext}}
+		return p
+	}
+	const pod = "apps/StatefulSet/db/0"
+	for _, hook := range []string{"", "pre-install"} {
+		t.Run(fmt.Sprintf("StatefulSet/container.pod/hook %q", hook), func(t *testing.T) {
+			manifests := []any{pvc("data-db-0", "", hook)}
+			_, err := Convert(setProject(object{"manifests": manifests}, "", nil), "")
+			require.ErrorContains(t, err, again+", or set container.pod in x-kubernetes of the services of StatefulSet db and "+setNamespace)
+			r, err := Convert(setProject(object{"manifests": manifests, "namespace": "apps"}, pod, nil), "")
+			require.NoError(t, err)
+			docs := renderedHooks(t, r)
+			requireSet(t, docs, "db")
+			claims := claimsOf(docs)
+			require.Len(t, claims, 1)
+			claim := decode[core.PersistentVolumeClaim](t, docs, claims[0])
+			require.Equal(t, "data-db-0", claim.Name)
+			requireSpec(t, claim.Spec)
+		})
+	}
+	t.Run("StatefulSet/volume without a service", func(t *testing.T) {
+		_, err := Convert(setProject(object{}, pod, map[string]object{"data": {"claimName": "data-db-0"}}), "")
+		require.ErrorContains(t, err, again+", or set claim in x-kubernetes of the volume and "+setNamespace)
+		r, err := Convert(setProject(object{"namespace": "apps"}, pod, map[string]object{"data": {"claimName": "data-db-0", "claim": object{"namespace": "apps", "name": "data-db-0"}}}), "")
+		require.NoError(t, err)
+		docs := renderedHooks(t, r)
+		requireSet(t, docs, "db")
+		require.Empty(t, claimsOf(docs))
+	})
 }

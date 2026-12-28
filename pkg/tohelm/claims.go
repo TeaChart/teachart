@@ -321,22 +321,49 @@ func (b *builder) unnamedVolume(use *claimUse) bool {
 }
 
 func (b *builder) claimNameField(volume *claimUse, others ...*claimUse) string {
-	return fmt.Sprintf("claimName to %s in x-kubernetes of volume %s%s if they do", volume.name, volume.volume, b.replaceClaim(volume.name, append(others, volume)...))
+	field := fmt.Sprintf("claimName to %s in x-kubernetes of volume %s", volume.name, volume.volume)
+	replace, conditional := b.replaceClaim(volume.name, append(others, volume)...)
+	if conditional {
+		return field + " if they do" + replace
+	}
+	return field + replace + " if they do"
 }
 
-// replaceClaim completes advice to set claimName to name. The volume then generates its own PVC, unless the
-// PVC in the manifests has a hook. PVCs that are known to be in another namespace than a user must stay.
-func (b *builder) replaceClaim(name string, users ...*claimUse) string {
-	_, claims := b.manifestClaims()
-	for _, claim := range claims {
-		if claim.ordinary && claim.name == name && !slices.ContainsFunc(users, func(use *claimUse) bool {
+// replaceClaim completes advice that makes a volume generate the PVC, which the manifests then must not contain
+// without a hook. conditional is set if the advice states its own condition.
+func (b *builder) replaceClaim(name string, users ...*claimUse) (advice string, conditional bool) {
+	elsewhere := func(claim *claimUse) bool {
+		return slices.ContainsFunc(users, func(use *claimUse) bool {
 			same, known := b.sameNamespace(use, claim)
 			return known && !same
-		}) {
-			return fmt.Sprintf(", remove PVC %s from the manifests and set its size, accessModes and storageClassName on the volume", name)
-		}
+		})
 	}
-	return ""
+	_, claims := b.manifestClaims()
+	i := slices.IndexFunc(claims, func(claim *claimUse) bool { return claim.ordinary && claim.name == name && !elsewhere(claim) })
+	if i < 0 {
+		return "", false
+	}
+	claim := claims[i]
+	var volumes []string
+	for _, source := range slices.Sorted(maps.Keys(b.claims)) {
+		use := b.claims[source]
+		if use.volume == "" || use.name != name && !slices.Contains(users, use) || elsewhere(use) {
+			continue
+		}
+		volumes = append(volumes, use.volume)
+		same, _ := b.sameNamespace(use, claim)
+		conditional = conditional || !claim.release && !same
+	}
+	// Only the first volume generates the PVC, and its order depends on the services.
+	target := "the volume"
+	if len(volumes) > 1 {
+		target = "each of the volumes " + strings.Join(volumes, " and ")
+	}
+	values := "from the manifests and set its size, accessModes and storageClassName on " + target
+	if conditional {
+		return fmt.Sprintf(", and if PVC %s of %s is the same claim, remove it %s", name, describeNamespace(claim), values), true
+	}
+	return fmt.Sprintf(", remove PVC %s %s", name, values), false
 }
 
 func (b *builder) differentManifests(use *claimUse, claims []*claimUse) error {
@@ -430,9 +457,11 @@ func (b *builder) unknownOrSplitClaims(x, y *claimUse) error {
 		}
 		remedy := strings.Join(missing, " and ")
 		if x.volume != "" || y.volume != "" {
-			if replace := b.replaceClaim(x.name, x, y); replace != "" {
-				remedy += ", and if they do" + replace
+			replace, conditional := b.replaceClaim(x.name, x, y)
+			if replace != "" && !conditional {
+				remedy += ", and if they do"
 			}
+			remedy += replace
 		}
 		return unrecordedClaim(x, y, x.name, remedy)
 	case x.name != y.name && same && (x.renamed || y.renamed) && x.renamedSet == "" && y.renamedSet == "":
@@ -447,8 +476,9 @@ func (b *builder) warnRenamedVolume(volume, saved *claimUse) {
 	if !b.unnamedVolume(volume) || volume.source != saved.source || volume.name == saved.name || known && !same {
 		return
 	}
+	replace, _ := b.replaceClaim(saved.name, volume, saved)
 	b.warn(convert.WarningSkip, "%s: volume %s maps to PVC %s, but %s keeps PVC %s, so they may no longer share the claim; if they do share it, set claimName to %s in x-kubernetes of the volume%s, or convert the original chart again with this version of teachart",
-		volume, volume.volume, volume.name, saved, saved.name, saved.name, b.replaceClaim(saved.name, volume, saved))
+		volume, volume.volume, volume.name, saved, saved.name, saved.name, replace)
 }
 
 // warnRenamedSet also warns if the project does not record the namespaces.

@@ -138,7 +138,7 @@ teachart の更新後、最初の差分表示やアップグレードのプレ�
 名前空間が記録されていないために変換が失敗した場合は、このバージョンの teachart で元のチャートを変換し直すか、エラーに示されたフィールドを手動で追加してください。
 `manifests` で名前空間を省略したリソースは、リリースの名前空間がわかる場合にだけ `claim` と比較できます。そのため、ボリュームの `claim` とトップレベルの `namespace` の両方が必要になることがあります。
 ボリュームに名前空間の情報がない場合は、代わりに `claimName` にその PVC 名を設定することもできます。二つのボリュームが同じ PVC を表す場合は、両方に `claimName` を設定してください。
-`claim` と `claimName` のどちらを使う場合も、`manifests` にフックの付いていない同じ PVC があるときは、ボリュームから PVC が生成されるため、その PVC を `manifests` から削除し、`size`、`accessModes`、`storageClassName` をボリュームに設定してください。
+`claim` と `claimName` のどちらを使う場合も、`manifests` にフックの付いていない同じ PVC があるときは、ボリュームから PVC が生成されるため、その PVC を `manifests` から削除し、`size`、`accessModes`、`storageClassName` をボリュームに設定してください。複数のボリュームがその PVC を表す場合、teachart はそのうち一つの値だけを使うため、すべてのボリュームにこれらの値を設定してください。
 `claim` も `claimName` もないボリュームの PVC 名が正規化によって変わり（`data.v1` が `data-v1` になるなど）、保存されたワークロードや `manifests` の PVC が元の名前のままの場合、teachart はデータを共有しなくなる可能性があると警告します。`--strict` を付けると変換は失敗します。
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
