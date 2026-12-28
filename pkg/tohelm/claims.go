@@ -428,7 +428,13 @@ func (b *builder) unknownOrSplitClaims(x, y *claimUse) error {
 				missing = append(missing, use.missing)
 			}
 		}
-		return unrecordedClaim(x, y, x.name, strings.Join(missing, " and "))
+		remedy := strings.Join(missing, " and ")
+		if x.volume != "" || y.volume != "" {
+			if replace := b.replaceClaim(x.name, x, y); replace != "" {
+				remedy += ", and if they do" + replace
+			}
+		}
+		return unrecordedClaim(x, y, x.name, remedy)
 	case x.name != y.name && same && (x.renamed || y.renamed) && x.renamedSet == "" && y.renamedSet == "":
 		return fmt.Errorf("%s and %s share PVC %s, but would get the PVCs %s and %s; %s", x, y, x.source, x.name, y.name, claimRemedy)
 	}

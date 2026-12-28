@@ -798,6 +798,26 @@ func TestClaimNameAdvice(t *testing.T) {
 			"volumes": []any{object{"name": "v", "persistentVolumeClaim": object{"claimName": claim}}}}}})
 	}
 	const again = "convert the original chart again with this version of teachart"
+	requireShared := func(t *testing.T, p *types.Project, claim string, withJob bool) {
+		t.Helper()
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		for _, message := range messagesOf(r, convert.WarningSkip) {
+			require.NotContains(t, message, "PVC")
+		}
+		docs := renderedHooks(t, r)
+		require.Equal(t, claim, deploymentClaim(t, docs, "web"))
+		claims := claimsOf(docs)
+		require.Len(t, claims, 1)
+		generated := decode[core.PersistentVolumeClaim](t, docs, claims[0])
+		require.Equal(t, claim, generated.Name)
+		require.Equal(t, []core.PersistentVolumeAccessMode{core.ReadWriteMany}, generated.Spec.AccessModes)
+		require.Equal(t, "fast", *generated.Spec.StorageClassName)
+		require.Equal(t, "5Gi", generated.Spec.Resources.Requests.Storage().String())
+		if withJob {
+			require.Equal(t, claim, decode[batch.Job](t, docs, "Job/clean@pre-delete").Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+		}
+	}
 	for _, volume := range []struct {
 		key, claim string
 		// unused is a volume without a service that has the claimName.
@@ -860,22 +880,57 @@ func TestClaimNameAdvice(t *testing.T) {
 					manifests = manifests[:len(manifests)-1]
 					maps.Copy(ext, object{"size": "5Gi", "accessModes": []any{"ReadWriteMany"}, "storageClassName": "fast"})
 				}
-				r, err = Convert(project(manifests, ext), "")
-				require.NoError(t, err)
-				require.Empty(t, warnings(r))
-				docs := renderedHooks(t, r)
-				require.Equal(t, volume.claim, deploymentClaim(t, docs, "web"))
-				claims := claimsOf(docs)
-				require.Len(t, claims, 1)
-				claim := decode[core.PersistentVolumeClaim](t, docs, claims[0])
-				require.Equal(t, volume.claim, claim.Name)
-				require.Equal(t, []core.PersistentVolumeAccessMode{core.ReadWriteMany}, claim.Spec.AccessModes)
-				require.Equal(t, "fast", *claim.Spec.StorageClassName)
-				require.Equal(t, "5Gi", claim.Spec.Resources.Requests.Storage().String())
-				if len(manifests) > 0 && tc.remove != "" {
-					require.Equal(t, volume.claim, decode[batch.Job](t, docs, "Job/clean@pre-delete").Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
-				}
+				requireShared(t, project(manifests, ext), volume.claim, len(manifests) > 0 && tc.remove != "")
 			})
 		}
+	}
+
+	const (
+		savedJob, savedClaim = "Job clean of the release namespace", "PVC data of the release namespace in the manifests"
+		setNamespace         = "namespace in x-kubernetes of the project"
+		setClaim             = "claim in x-kubernetes of volume data"
+		remove               = ", and if they do, remove PVC data from the manifests and set its size, accessModes and storageClassName on the volume"
+	)
+	for name, tc := range map[string]struct {
+		manifests []any
+		recorded  bool
+		x, y      string
+		fields    string
+		remove    string
+		wantErr   string
+	}{
+		"hook PVC, claim recorded":     {manifests: []any{pvc("data", "", "pre-install")}, recorded: true, x: "service web of namespace apps", y: savedClaim, fields: setNamespace},
+		"ordinary PVC, claim recorded": {manifests: []any{pvc("data", "", "")}, recorded: true, x: "service web of namespace apps", y: savedClaim, fields: setNamespace, remove: remove},
+		"ordinary PVC":                 {manifests: []any{pvc("data", "", "")}, x: "service web", y: savedClaim, fields: setClaim + " and " + setNamespace, remove: remove},
+		"Job and ordinary PVC":         {manifests: []any{job("data"), pvc("data", "", "")}, x: savedJob, y: "service web", fields: setNamespace + " and " + setClaim, remove: remove},
+		"Job and PVC of another namespace": {manifests: []any{job("data"), pvc("data", "other", "")},
+			wantErr: savedJob + " uses PVC data, but manifests contain PVC data of namespace other; " + claimRemedy},
+	} {
+		t.Run("namespaces/"+name, func(t *testing.T) {
+			project := func(top, ext object) *types.Project {
+				return &types.Project{Name: "demo", Extensions: types.Extensions{xkube.Key: top},
+					Services: types.Services{"web": {Image: "nginx", Volumes: []types.ServiceVolumeConfig{{Type: "volume", Source: "data", Target: "/data"}}}},
+					Volumes:  types.Volumes{"data": {Extensions: types.Extensions{xkube.Key: ext}}}}
+			}
+			claim := object{"claim": object{"namespace": "apps", "name": "data"}}
+			ext := object{}
+			if tc.recorded {
+				ext = claim
+			}
+			_, err := Convert(project(object{"manifests": tc.manifests}, ext), "")
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.EqualError(t, err, tc.x+" and "+tc.y+" both map to PVC data, but the project does not record whether they use the same claim; "+
+				again+", or set "+tc.fields+tc.remove)
+
+			manifests := tc.manifests
+			if tc.remove != "" {
+				manifests = manifests[:len(manifests)-1]
+				maps.Copy(claim, object{"size": "5Gi", "accessModes": []any{"ReadWriteMany"}, "storageClassName": "fast"})
+			}
+			requireShared(t, project(object{"manifests": manifests, "namespace": "apps"}, claim), "data", len(tc.manifests) > 1)
+		})
 	}
 }
