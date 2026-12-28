@@ -121,9 +121,9 @@ func describeNamespaces(namespaces ...string) string {
 	return strings.Join(names, " and ")
 }
 
-// checkSavedJobClaims rejects a claim of another namespace even if the Job's own namespace has none,
+// checkSavedClaims rejects a claim of another namespace even if the namespace of the Job or Pod has none,
 // because the user may have created that one.
-func (b *builder) checkSavedJobClaims() error {
+func (b *builder) checkSavedClaims() error {
 	claims := map[string][]object{}
 	for _, m := range b.top.Manifests {
 		if m["kind"] == "PersistentVolumeClaim" {
@@ -141,6 +141,8 @@ func (b *builder) checkSavedJobClaims() error {
 			spec, _ := m["spec"].(object)
 			template, _ := spec["jobTemplate"].(object)
 			pod = jobPod(template)
+		case "Pod":
+			pod, _ = m["spec"].(object)
 		}
 		meta, _ := m["metadata"].(object)
 		own := manifestNamespace(m)
@@ -162,6 +164,27 @@ func (b *builder) checkHookClaims(u *unit, v xkube.Volume) error {
 	}
 	return fmt.Errorf("service %s uses PVC %s, but manifests contain hook PVCs %s of %s; %s",
 		u.key, v.ClaimName, v.ClaimName, describeNamespaces(namespaces...), claimRemedy)
+}
+
+// checkStatefulSetClaims skips hook claims without a namespace, because the project does not record
+// whether the StatefulSet was in the release namespace.
+func (b *builder) checkStatefulSetClaims(u *unit) error {
+	s := u.ext.StatefulSet
+	own, _, _ := strings.Cut(u.statefulSource(), "/")
+	if own == "" {
+		return nil
+	}
+	for _, template := range s.VolumeClaimTemplates {
+		for ordinal := range s.Replicas {
+			claim := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+			others := slices.DeleteFunc(claimNamespaces(b.hookClaims[claim]), func(namespace string) bool { return namespace == "" || namespace == own })
+			if len(others) > 0 {
+				return fmt.Errorf("StatefulSet %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",
+					s.Name, describeNamespaces(own), claim, claim, describeNamespaces(others...), claimRemedy)
+			}
+		}
+	}
+	return nil
 }
 
 // ordinaryVolume reports whether the volume has the spec of an ordinary claim, which the original chart

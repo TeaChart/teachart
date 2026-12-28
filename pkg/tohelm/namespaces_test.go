@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/convert"
+	"github.com/yp05327/teachart/pkg/xkube"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 )
@@ -169,6 +170,9 @@ func TestSavedJobClaimsOfDifferentNamespaces(t *testing.T) {
 			return hooked("helm.sh/hook: pre-upgrade", namespacedDoc(namespace, "batch/v1", "Job", "migrate", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(volume)+"}}}"))
 		},
 		"CronJob": func(namespace, volume string) string { return namespacedCronJob(namespace, "migrate", volume) },
+		"Pod": func(namespace, volume string) string {
+			return hooked("helm.sh/hook: test", namespacedDoc(namespace, "v1", "Pod", "migrate", "spec: {"+namespacedPod(volume)+"}"))
+		},
 	} {
 		for name, tc := range map[string]struct {
 			docs    []string
@@ -202,6 +206,55 @@ func TestSavedJobClaimsOfDifferentNamespaces(t *testing.T) {
 				})
 			})
 		}
+	}
+
+	t.Run("Job of a delete hook next to a restored install Job", func(t *testing.T) {
+		clean := hooked("helm.sh/hook: pre-delete", namespacedDoc("other", "batch/v1", "Job", "clean", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(data)+"}}}"))
+		docs := []string{withAccount("seed", hookJob("seed", "post-install", data)), namespacedClaim("", "data"), clean}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, _ *Result, err error) {
+			require.ErrorContains(t, err, "Job clean"+clash(other, release))
+		})
+	})
+}
+
+func TestStatefulSetClaimsOfDifferentNamespaces(t *testing.T) {
+	hookClaim := func(namespace, name string) string {
+		return hooked("helm.sh/hook: post-upgrade", namespacedClaim(namespace, name))
+	}
+	clash := func(own, claim string) string {
+		return "StatefulSet db of namespace " + own + " uses PVC " + claim + ", but manifests contain PVC " + claim + " of namespace other; " + claimRemedy
+	}
+	for name, tc := range map[string]struct {
+		docs    []string
+		forget  bool
+		wantErr string
+	}{
+		"first replica":              {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
+		"last replica":               {docs: []string{namespacedStatefulSet("team"), hookClaim("other", "data-db-1")}, wantErr: clash("team", "data-db-1")},
+		"own and another namespace":  {docs: []string{namespacedStatefulSet("team"), hookClaim("team", "data-db-0"), hookClaim("other", "data-db-0")}, wantErr: clash("team", "data-db-0")},
+		"no such replica":            {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-2")}},
+		"no replicas":                {docs: []string{strings.Replace(namespacedStatefulSet(""), "replicas: 2", "replicas: 0", 1), hookClaim("other", "data-db-0")}},
+		"same namespace":             {docs: []string{namespacedStatefulSet("other"), hookClaim("other", "data-db-0")}},
+		"release namespace":          {docs: []string{namespacedStatefulSet(""), hookClaim("", "data-db-0")}},
+		"PVC without namespace":      {docs: []string{namespacedStatefulSet("team"), hookClaim("", "data-db-0")}},
+		"namespace of the pod unset": {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, forget: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := produceOptions(t, strings.Join(tc.docs, ""), convert.Options{NoSymlinks: true})
+			if tc.forget {
+				for _, svc := range p.Services {
+					container, _ := svc.Extensions[xkube.Key].(object)["container"].(object)
+					delete(container, "pod")
+				}
+			}
+			r, err := Convert(p, "")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, render(t, r), "StatefulSet/db")
+		})
 	}
 }
 
