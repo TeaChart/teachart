@@ -46,7 +46,7 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		values:        values.Options{},
 	}
 
-	rejected := []string{"version", "commit"}
+	rejected := []string{"version", "commit", "private-key"}
 	cmd := &cobra.Command{
 		Use:   "lint [PATHS]",
 		Short: "Lint local charts.",
