@@ -119,23 +119,24 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
-| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。其他保存的 Job 或 Pod（例如 `pre-delete` Job 或测试 Pod）与同一命名空间的应用共用该 PVC 时也会设置，但属于 StatefulSet 的 PVC 除外。CronJob 被跳过、没有服务挂载该卷时同样会设置。`claimName` 相同的卷，如果 `claim` 也相同，或都没有命名空间信息，则共用一个 PVC，大小和访问模式以第一个卷为准 |
+| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。其他保存的工作负载（例如 `pre-delete` Job、测试 Pod 或带钩子的 Deployment）与同一命名空间的应用共用该 PVC 时也会设置，但属于 StatefulSet 的 PVC 除外。CronJob 被跳过、没有服务挂载该卷时同样会设置。`claimName` 相同的卷，如果 `claim` 也相同，或都没有命名空间信息，则共用一个 PVC，大小和访问模式以第一个卷为准 |
 | 同一卷 | `claim` 用 `namespace` 和 `name`（均为必填）记录原 PVC，例如 `claim: {namespace: other, name: data-db-0}`。Helm → Compose 会为每个来自 PVC 的卷写入该字段，由 `volumeClaimTemplates` 生成的卷除外。teachart 用它区分不同的 PVC，它不会设置 PVC 名 |
 | 顶层 `x-kubernetes.namespace` | 原发行版所在的命名空间，`manifests` 中未写命名空间的资源属于该命名空间。项目含有 PVC 卷、`volumeClaimTemplates` 或 `manifests` 时，Helm → Compose 会写入该字段。它不会设置生成的 chart 的命名空间 |
 
 将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook`、`claim` 和顶层 `namespace` 等新字段，会报错退出。
 更新 teachart 后，首次查看差异或预览升级时，会显示一次新增的 `claim`、`claimName` 和 `namespace` 字段，卷不会重建。
 
-旧版本生成的项目和手写的项目可能没有 `claim` 和顶层 `namespace`。此时如果 PVC 重名，teachart 按以下规则处理：
+旧版本生成的项目和手写的项目可能没有 `claim` 和顶层 `namespace`。此时如果 PVC 重名，teachart 按以下规则处理，其中第一条优先于其他规则：
 
+- 如果卷没有 `claim` 和 `claimName`，而它的 PVC 名与另一个卷的 `claimName` 或 `manifests` 中带钩子的 PVC 重名，转换会报错并退出。如果没有 `claim` 的卷未被任何生成的工作负载挂载，而它的 `claimName` 与 StatefulSet 的 PVC 重名，同样会报错。在旧项目中，这些情况说明 PVC 可能来自不同的命名空间。
 - 比较服务中记录的 Pod 命名空间。命名空间相同的 PVC 照常共用，不同则转换报错并退出。
-- 如果所有 Pod 都在同一个命名空间，且 `manifests` 没有明确写出它，teachart 会将其视为发行版所在的命名空间。因此，只有一个命名空间的旧项目通常仍能转换。
+- 如果所有 Pod 都在同一个命名空间，且 `manifests` 没有明确写出它，teachart 会将其视为发行版所在的命名空间。因此，只有一个命名空间的旧项目通常仍能转换。如果发行版所在的命名空间中只有保存的资源（例如 `pre-delete` Job），这一判断会出错，请重新转换原 chart。
 - 如果卷没有任何命名空间信息，而你为它设置了相同名称的 `claimName`，则视为你已指明这是同一个 PVC。
 - 除此之外，如果无法判断是否为同一个 PVC，转换会报错并退出。例如在手写的项目中，卷和保存的 Job 使用相同的 PVC 名，但没有任何地方记录命名空间。
 
 如果因为没有记录命名空间而转换失败，请用当前版本的 teachart 重新转换原 chart，或手动添加报错信息中指出的字段。
 `manifests` 中未写命名空间的资源，只有在已知发行版的命名空间时才能与 `claim` 比较，因此可能需要同时设置卷的 `claim` 和顶层 `namespace`。
-如果卷没有任何命名空间信息，将 `claimName` 设为该 PVC 名即可。
+如果卷没有任何命名空间信息，将 `claimName` 设为该 PVC 名即可。如果两个卷对应同一个 PVC，请为两个卷都设置。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。
