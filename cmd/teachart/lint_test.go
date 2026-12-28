@@ -116,6 +116,48 @@ func TestLintRejectsChartWithoutComposeFiles(t *testing.T) {
 	require.Contains(t, out, "1 chart(s) linted, 1 chart(s) failed")
 }
 
+func TestLintRejectsVersionAndCommit(t *testing.T) {
+	chart := newLintChart(t, "compose.yaml", "services:\n  app:\n    image: busybox\n")
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	out, err := executeRoot(t, "lint", chart)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "1 chart(s) linted, 0 chart(s) failed")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		flag string
+	}{
+		{"version", []string{chart, "--version", "v9.9.9"}, "--version"},
+		{"version shorthand", []string{chart, "-v", "v9.9.9"}, "--version"},
+		{"default version", []string{chart, "--version", "latest"}, "--version"},
+		{"commit", []string{chart, "--commit", "deadbeef"}, "--commit"},
+		{"empty commit", []string{chart, "--commit", ""}, "--commit"},
+		{"both", []string{chart, "--commit", "deadbeef", "--version", "v9.9.9"}, "--version"},
+		{"several paths", []string{chart, chart, "--version", "v9.9.9"}, "--version"},
+		{"dir", []string{"--dir", chart, "--commit", "deadbeef"}, "--commit"},
+		{"missing path", []string{missing, "--version", "v9.9.9"}, "--version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := executeRoot(t, append([]string{"lint"}, tc.args...)...)
+			require.EqualError(t, err, tc.flag+" cannot be used with `lint`, which only checks local charts")
+			require.NotContains(t, out, "==> Linting")
+			require.NotContains(t, out, "chart(s) linted")
+		})
+	}
+}
+
+func TestLintHelp(t *testing.T) {
+	out, err := executeRoot(t, "lint", "-h")
+	require.NoError(t, err)
+	description, flags, found := strings.Cut(out, "\nFlags:\n")
+	require.True(t, found, out)
+	require.Contains(t, description, "Only local charts are checked.")
+	require.Regexp(t, `(?m)^\s+--repo string\s+Helm repository or registry whose host --username and --password are used for when fetching dependencies$`, flags)
+	require.NotRegexp(t, `(?m)^\s+(-\w, )?--(version|commit)\b`, flags)
+}
+
 func TestLintResolvesEnvFileFromProjectDir(t *testing.T) {
 	project := t.TempDir()
 	const config = `services:
