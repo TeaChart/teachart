@@ -33,6 +33,7 @@ English | [简体中文](zh-CN/unsupported.md) | [日本語](ja/unsupported.md)
 | Random host ports | Multi-replica Deployments and ReplicaSets get random host ports. Use the service name in the notice. For a scaled `web` service, find replica 2 with `docker compose port --index 2 web 8080`. For separate services `web-0` and `web-1`, use `docker compose port web-1 8080` (equivalent to `docker compose port --index 1 web-1 8080` in the notice) |
 | Fixed host ports | Only StatefulSet ordinal 0 publishes the Service port. Duplicate fixed port/protocol pairs trigger a conflict warning and may fail at startup |
 | DaemonSet, large StatefulSet | Notice. Run one DaemonSet replica and all StatefulSet replicas (warn above 10 about CPU and memory) |
+| StatefulSet with a non-empty `serviceName` that is not a DNS-1123 label | Error. Conversion stops |
 | Duplicate workload name | Notice. Append the lowercase kind. A second collision is an error |
 | `grpc` liveness probe | Skip. `httpGet` and `tcpSocket` are converted, but skipped if the container has no port with the given name, or if the probe has no `host` and only another container of the pod declares the port |
 | Readiness and startup probes | Compose ignores them without a warning, except that `startupProbe` extends `start_period` for `httpGet` and `tcpSocket` liveness probes. `httpGet`, `tcpSocket` and `grpc` probes are kept in `x-kubernetes` for Helm. For native sidecars, `startupProbe` becomes the `healthcheck` (skipped with a warning if it cannot be converted), and `exec` probes are kept too |
