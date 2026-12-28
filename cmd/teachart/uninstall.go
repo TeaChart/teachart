@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	compose_cmd "github.com/docker/compose/v5/cmd/compose"
@@ -55,9 +56,25 @@ func NewUninstallCmd(ctx context.Context, globalOptions *options.GlobalOptions) 
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			services := uniqueServices(args)
-			client, err := compose.NewClient(services, opts.GetProjectOptions())
+			project, recorded, err := uninstallProject(globalOptions, services)
+			if err != nil {
+				return err
+			}
+			omitted := globalOptions.ProjectName == ""
+			if recorded && omitted {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "NOTICE: uninstalling project %q from the install record\n", project)
+			}
+
+			projectOptions := opts.GetProjectOptions()
+			projectOptions.ProjectName = project
+			client, err := compose.NewClient(services, projectOptions)
 			if err != nil {
 				return errors.Wrap(err, "Create compose client error")
+			}
+			if !recorded && omitted && len(services) == 0 {
+				if err := checkUnrecordedProject(ctx, client, opts.GetTempDir()); err != nil {
+					return err
+				}
 			}
 
 			return runUninstall(ctx, client, opts, services)
@@ -82,6 +99,64 @@ func (o *downOptions) toDownOptions() api.DownOptions {
 		down.Timeout = &timeout
 	}
 	return down
+}
+
+func uninstallProject(global *options.GlobalOptions, services []string) (project string, recorded bool, err error) {
+	tempDir := global.GetTempDir()
+	project, err = readRecordedProject(tempDir)
+	if err != nil {
+		return "", false, fmt.Errorf("cannot read the install record, nothing was changed: %w", err)
+	}
+	if project == "" {
+		return global.GetProjectName(), false, nil
+	}
+	if global.ProjectName != "" && !strings.EqualFold(global.ProjectName, project) {
+		command := strings.Join(append([]string{"teachart uninstall -p", project}, services...), " ")
+		return "", false, fmt.Errorf("project %q does not match project %q of the install record in %s, nothing was changed, run %s",
+			global.ProjectName, project, tempDir, command)
+	}
+	return project, true, nil
+}
+
+// readRecordedProject falls back to the history, which a failed first install leaves without a release
+// record. It returns an empty name if there is neither.
+func readRecordedProject(tempDir string) (string, error) {
+	r, err := release.Read(tempDir)
+	if err == nil {
+		return r.Project, nil
+	}
+	if !errors.Is(err, release.ErrNotFound) {
+		return "", err
+	}
+	history, err := release.LoadHistory(tempDir)
+	if err != nil {
+		return "", err
+	}
+	if len(history.Entries) > 0 {
+		return history.Entries[0].Release.Project, nil
+	}
+	if len(history.Unreadable) > 0 {
+		return "", fmt.Errorf("no readable revision in %s: %w", release.HistoryPath(tempDir), history.Unreadable[0].Err)
+	}
+	return "", nil
+}
+
+// checkUnrecordedProject fails if the directory name is probably not the name of the installed project.
+func checkUnrecordedProject(ctx context.Context, client *compose.Client, tempDir string) error {
+	if _, err := os.Lstat(tempDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	containers, err := client.ContainerServices(ctx, true)
+	if err != nil {
+		return err
+	}
+	if len(containers) == 0 {
+		return fmt.Errorf("no install record in %s and project %q has no containers, nothing was changed, pass -p to name the project to uninstall",
+			tempDir, client.ProjectName)
+	}
+	return nil
 }
 
 func runUninstall(ctx context.Context, client *compose.Client, opts *uninstallOptions, services []string) error {
