@@ -24,6 +24,7 @@ const (
 
 	defaultAccount = "default"
 	accountRemedy  = "convert the original chart again with this version of teachart, or adjust the ServiceAccount yourself"
+	claimRemedy    = "claims from different namespaces cannot have the same name in one chart, rename one in the original chart and convert it again"
 )
 
 // splitAnnotation returns the sorted values of a list in an annotation of m.
@@ -65,11 +66,7 @@ func (b *builder) readHooks() {
 			if !slices.Contains(hooks, hookPreInstall) {
 				continue
 			}
-			volumes, _ := jobPod(m)["volumes"].([]any)
-			for _, item := range volumes {
-				volume, _ := item.(object)
-				source, _ := volume["persistentVolumeClaim"].(object)
-				claim, _ := source["claimName"].(string)
+			for _, claim := range podClaims(jobPod(m)) {
 				b.installJobClaims[claim] = true
 			}
 		}
@@ -82,6 +79,94 @@ func jobPod(m object) object {
 	pod, _ := template["spec"].(object)
 	return pod
 }
+
+func podClaims(pod object) []string {
+	var claims []string
+	volumes, _ := pod["volumes"].([]any)
+	for _, item := range volumes {
+		volume, _ := item.(object)
+		source, _ := volume["persistentVolumeClaim"].(object)
+		if claim, _ := source["claimName"].(string); claim != "" {
+			claims = append(claims, claim)
+		}
+	}
+	return claims
+}
+
+func manifestNamespace(m object) string {
+	meta, _ := m["metadata"].(object)
+	namespace, _ := meta["namespace"].(string)
+	return namespace
+}
+
+// claimNamespaces returns the sorted namespaces of the claims, with "" for that of the release.
+func claimNamespaces(claims []object) []string {
+	var namespaces []string
+	for _, m := range claims {
+		namespaces = append(namespaces, manifestNamespace(m))
+	}
+	slices.Sort(namespaces)
+	return slices.Compact(namespaces)
+}
+
+func describeNamespaces(namespaces ...string) string {
+	var names []string
+	for _, namespace := range namespaces {
+		if namespace == "" {
+			names = append(names, "the release namespace")
+		} else {
+			names = append(names, "namespace "+namespace)
+		}
+	}
+	return strings.Join(names, " and ")
+}
+
+// checkSavedJobClaims rejects a claim of another namespace even if the Job's own namespace has none,
+// because the user may have created that one.
+func (b *builder) checkSavedJobClaims() error {
+	claims := map[string][]object{}
+	for _, m := range b.top.Manifests {
+		if m["kind"] == "PersistentVolumeClaim" {
+			meta, _ := m["metadata"].(object)
+			name, _ := meta["name"].(string)
+			claims[name] = append(claims[name], m)
+		}
+	}
+	for _, m := range b.top.Manifests {
+		var pod object
+		switch m["kind"] {
+		case "Job":
+			pod = jobPod(m)
+		case "CronJob":
+			spec, _ := m["spec"].(object)
+			template, _ := spec["jobTemplate"].(object)
+			pod = jobPod(template)
+		}
+		meta, _ := m["metadata"].(object)
+		own := manifestNamespace(m)
+		for _, claim := range podClaims(pod) {
+			others := slices.DeleteFunc(claimNamespaces(claims[claim]), func(namespace string) bool { return namespace == own })
+			if len(others) > 0 {
+				return fmt.Errorf("%s %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",
+					m["kind"], meta["name"], describeNamespaces(own), claim, claim, describeNamespaces(others...), claimRemedy)
+			}
+		}
+	}
+	return nil
+}
+
+func (b *builder) checkHookClaims(u *unit, v xkube.Volume) error {
+	namespaces := claimNamespaces(b.hookClaims[v.ClaimName])
+	if len(namespaces) < 2 || ordinaryVolume(v) {
+		return nil
+	}
+	return fmt.Errorf("service %s uses PVC %s, but manifests contain hook PVCs %s of %s; %s",
+		u.key, v.ClaimName, v.ClaimName, describeNamespaces(namespaces...), claimRemedy)
+}
+
+// ordinaryVolume reports whether the volume has the spec of an ordinary claim, which the original chart
+// contained next to a hook claim of the same name.
+func ordinaryVolume(v xkube.Volume) bool { return v.Size != "" || len(v.AccessModes) > 0 }
 
 // hookJobKey identifies a Job by its name and its hooks, as Jobs with different hooks can share a name.
 // It leaves out hooks that Helm → Compose does not record. job may start with a namespace.
@@ -203,8 +288,7 @@ func (b *builder) usesHookClaim(u *unit, key, name string, v xkube.Volume) (bool
 	if v.ClaimName != name {
 		return false, fmt.Errorf("volume %s and a hook in the manifests both map to PVC %s; if they are the same claim, set claimName to %s in x-kubernetes of the volume", key, name, name)
 	}
-	// The volume has the spec of an ordinary claim, which the original chart contained next to the hook.
-	if v.Size != "" || len(v.AccessModes) > 0 {
+	if ordinaryVolume(v) {
 		return false, nil
 	}
 	switch {

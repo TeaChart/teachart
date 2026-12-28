@@ -763,7 +763,7 @@ func TestInstallHookFallback(t *testing.T) {
 		"hook PVC, post-install Job":           {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-install")}, wantErr: hookClaimErr},
 		"PVC of a delete hook":                 {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-delete")}, wantErr: hookClaimErr},
 		"hook PVC and ordinary PVC of the Job": {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data"), hookClaim("other", "post-install")}, wantErr: hookClaimErr},
-		"hook PVCs in both namespaces":         {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), hookClaim("other", "post-install")}},
+		"hook PVCs in both namespaces":         {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), hookClaim("other", "post-install")}, wantErr: "service migrate uses PVC data, but manifests contain hook PVCs data of the release namespace and namespace other; " + claimRemedy},
 		"hook PVC of the Job":                  {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), namespacedClaim("other", "data")}, restored: true},
 		"PVC of the same namespace":            {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data")}, restored: true},
 		"PVC with another generated name":      {docs: []string{namespacedDeployment("other", "api", "persistentVolumeClaim: {claimName: data.v1}"), hookIn("post-install", "persistentVolumeClaim: {claimName: data.v1}"), namespacedClaim("", "data.v1")}, restored: true},

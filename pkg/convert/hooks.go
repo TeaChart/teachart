@@ -280,7 +280,7 @@ func (c *converter) restoreInstallJobs() {
 }
 
 // claimsConflict reports whether the conversion back to Helm would reject two claims of the same name, or
-// give a restored Job the claim of another namespace.
+// a restored Job because of a claim of another namespace.
 func (c *converter) claimsConflict(mounted map[string]bool) bool {
 	for _, w := range c.restoredJobs() {
 		for _, volume := range w.pod.Volumes {

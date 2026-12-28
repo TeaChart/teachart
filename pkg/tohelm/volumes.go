@@ -529,6 +529,9 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			} else if template := p.templates[v.Source]; template != "" {
 				mount["name"] = template
 			} else {
+				if err := b.checkHookClaims(u, b.volumes[v.Source]); err != nil {
+					return nil, err
+				}
 				name, err := b.claim(p, v.Source, "volume:"+v.Source, b.volumes[v.Source])
 				if err != nil {
 					return nil, err

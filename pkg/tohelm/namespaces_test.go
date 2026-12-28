@@ -154,6 +154,57 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 	})
 }
 
+func TestSavedJobClaimsOfDifferentNamespaces(t *testing.T) {
+	const data = "persistentVolumeClaim: {claimName: data}"
+	const release, other = "the release namespace", "namespace other"
+	hookClaim := func(namespace string) string {
+		return hooked("helm.sh/hook: post-upgrade", namespacedClaim(namespace, "data"))
+	}
+	clash := func(own, others string) string {
+		return " of " + own + " uses PVC data, but manifests contain PVC data of " + others + "; " + claimRemedy
+	}
+	larger := strings.Replace(namespacedClaim("", "data"), "1Gi", "2Gi", 1)
+	for kind, job := range map[string]func(namespace, volume string) string{
+		"Job": func(namespace, volume string) string {
+			return hooked("helm.sh/hook: pre-upgrade", namespacedDoc(namespace, "batch/v1", "Job", "migrate", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(volume)+"}}}"))
+		},
+		"CronJob": func(namespace, volume string) string { return namespacedCronJob(namespace, "migrate", volume) },
+	} {
+		for name, tc := range map[string]struct {
+			docs    []string
+			wantErr string
+			claims  int
+		}{
+			"own PVC absent":                      {docs: []string{job("", data), hookClaim("other")}, wantErr: kind + " migrate" + clash(release, other)},
+			"own PVC equal":                       {docs: []string{job("", data), namespacedClaim("", "data"), hookClaim("other")}, wantErr: kind + " migrate" + clash(release, other)},
+			"own PVC different":                   {docs: []string{job("", data), larger, hookClaim("other")}, wantErr: kind + " migrate" + clash(release, other)},
+			"own hook PVC":                        {docs: []string{job("", data), hookClaim(""), hookClaim("other")}, wantErr: kind + " migrate" + clash(release, other)},
+			"PVC of the release namespace":        {docs: []string{job("other", data), hookClaim("")}, wantErr: kind + " migrate" + clash(other, release)},
+			"PVCs of several namespaces":          {docs: []string{job("", data), hookClaim("zoo"), hookClaim("other")}, wantErr: kind + " migrate" + clash(release, "namespace other and namespace zoo")},
+			"unused PVCs of different namespaces": {docs: []string{job("", noVolume), hookClaim(""), hookClaim("other")}, wantErr: "duplicate generated resource /PersistentVolumeClaim/data"},
+			"same namespace":                      {docs: []string{job("other", data), hookClaim("other")}, claims: 1},
+			"release namespace":                   {docs: []string{job("", data), hookClaim("compose-ns")}, claims: 1},
+			"PVC not in chart":                    {docs: []string{job("other", data)}},
+			"unused PVC":                          {docs: []string{job("", noVolume), hookClaim("other")}, claims: 1},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				convertBack(t, convert.Options{}, tc.docs, func(t *testing.T, r *Result, err error) {
+					if tc.wantErr != "" {
+						require.ErrorContains(t, err, tc.wantErr)
+						return
+					}
+					require.NoError(t, err)
+					dir := t.TempDir()
+					require.NoError(t, r.Write(dir))
+					docs := hookDocuments(t, renderChart(t, dir))
+					require.Len(t, claimsOf(docs), tc.claims)
+					require.Len(t, docs, tc.claims+1)
+				})
+			})
+		}
+	}
+}
+
 func namespacedIngress(namespace, version, name, secret string) string {
 	return namespacedDoc(namespace, "v1", "Service", name, "spec: {selector: {app: "+name+"}, ports: [{port: 80}]}") +
 		namespacedDeployment(namespace, name, "emptyDir: {}") +
