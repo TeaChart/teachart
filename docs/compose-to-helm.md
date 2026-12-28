@@ -72,7 +72,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | Scheduler and task services of a CronJob | Omitted. The original CronJob returns, see [CronJobs](cronjobs.md) |
 | Job with only upgrade hooks | The original Job returns with its hooks, weight, delete policy, ConfigMaps, Secrets and PVCs. Changes to its service in `compose.yaml` are not included |
 | Job with an install hook | If any install Job of the chart names a ServiceAccount other than `default`, all of them return as the original Jobs, like Jobs with only upgrade hooks. For exceptions, see [Hook Jobs](helm-charts.md#hook-jobs). Otherwise the Job follows the rule for `restart: "no"` above and becomes an initContainer or a Job without a hook. If it also had an upgrade hook, `helm upgrade` then no longer runs it as one. If it has the same name as a restored hook Job, it is renamed `<name>-install`, with a notice |
-| PVC with a hook that a generated workload mounts | If a restored `pre-install` Job also uses it, keeps only the `pre-install` hook, without the delete policy `hook-succeeded`. In other cases, keeps its hook only if that is `pre-install` alone and the delete policy does not include `hook-succeeded`. Otherwise it becomes an ordinary PVC, with a notice. If the PVC still exists as a hook, `helm upgrade` may need `--take-ownership`. Conversion fails if another namespace has a hook PVC of the same name, see [Compose → Helm](unsupported.md#compose--helm) |
+| PVC with a hook that a generated workload mounts | If a restored `pre-install` Job also uses it, keeps only the `pre-install` hook, without the delete policy `hook-succeeded`. In other cases, keeps its hook only if that is `pre-install` alone and the delete policy does not include `hook-succeeded`. Otherwise it becomes an ordinary PVC, with a notice. If the PVC still exists as a hook, `helm upgrade` may need `--take-ownership`. Conversion fails if a different PVC would get the same name, see [Compose → Helm](unsupported.md#compose--helm) |
 
 ## `x-kubernetes`
 
@@ -120,9 +120,18 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Maps claim template names to Compose volume names when they differ from `<claim>-<set>-<ordinal>` |
 | `volumes.<name>.x-kubernetes` | `accessModes` (list), `size` and `storageClassName` set PVC defaults. An explicit empty `storageClassName` requests no class |
 | Same volume | `emptyDir` is an optional boolean (default `false`). Set it to `true` to restore the volume as a pod-local `emptyDir` |
-| Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob or hook Job uses the PVC, or when a service mounts a PVC that has a hook. It is also set on a volume that no service mounts because the CronJob was skipped |
+| Same volume | `claimName` is optional and sets the name of the PVC, which otherwise comes from the volume key. teachart sets it when a restored CronJob or hook Job uses the PVC, or when a service mounts a PVC that has a hook. It is also set when another saved Job or Pod, such as a `pre-delete` Job or a test Pod, shares the PVC with an application in the same namespace, unless the PVC belongs to a StatefulSet, and on a volume that no service mounts because the CronJob was skipped |
+| Same volume | `claim` records the original PVC as `namespace` and `name`, for example `claim: {namespace: other, name: data-db-0}`. Helm → Compose writes it for every volume that comes from a PVC, except those from `volumeClaimTemplates`. teachart uses it to tell PVCs apart. It does not set the PVC name |
+| Top-level `x-kubernetes.namespace` | Namespace of the original release, which resources in `manifests` without a namespace belong to. Helm → Compose writes it if the project has PVC volumes, `volumeClaimTemplates` or `manifests`. It does not set the namespace of the generated chart |
 
-Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck`, `tlsSecrets` and `hook` as unknown and fail.
+Convert a project back to Helm with the same or a newer version of teachart than the one that generated it. Older versions report newer fields such as `composeOnlyHealthcheck`, `tlsSecrets`, `hook`, `claim` and the top-level `namespace` as unknown and fail.
+
+Projects from older versions and hand-written projects can lack `claim` and the top-level `namespace`. If PVC names then coincide, teachart decides as follows:
+
+- It compares the pod namespaces recorded in the services. PVCs from the same namespace are shared as before, and different namespaces make the conversion fail.
+- If all pods are in one namespace and `manifests` does not name it explicitly, teachart takes it as the release namespace. Older projects with a single namespace therefore usually still convert.
+- If a volume has no namespace information, a `claimName` that you set to the same name states that it is the same PVC.
+- In all other cases, the conversion fails if teachart cannot tell whether the PVCs are the same. Convert the original chart again with this version of teachart, or add `claim` to the volumes by hand.
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.

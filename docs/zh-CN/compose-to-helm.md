@@ -71,7 +71,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | CronJob 的调度服务和任务服务 | 省略，并还原原有的 CronJob，见[CronJob](cronjobs.md) |
 | 只带升级钩子的 Job | 还原原有的 Job，包括钩子、权重、删除策略，以及它使用的 ConfigMap、Secret 和 PVC。在 `compose.yaml` 中对其服务所做的修改不会体现在结果中 |
 | 带安装钩子的 Job | 只要 chart 中有一个安装 Job 指定了 `default` 以外的 ServiceAccount，所有安装 Job 都会像只带升级钩子的 Job 一样还原，例外情况见[钩子 Job](helm-charts.md#钩子-job)。否则按上文 `restart: "no"` 的规则转为 initContainer 或不带钩子的 Job。此时，如果原来还带有升级钩子，`helm upgrade` 不再将它作为钩子运行；如果与还原的钩子 Job 同名，则改名为 `<name>-install`，并显示提示 |
-| 由生成的工作负载挂载的带钩子的 PVC | 如果还原的 `pre-install` Job 也使用该 PVC，则只保留 `pre-install` 钩子，并去掉删除策略 `hook-succeeded`。其他情况下，仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示。如果该 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership`。如果其他命名空间有同名的带钩子的 PVC，转换会报错并退出，见[Compose → Helm](unsupported.md#compose--helm) |
+| 由生成的工作负载挂载的带钩子的 PVC | 如果还原的 `pre-install` Job 也使用该 PVC，则只保留 `pre-install` 钩子，并去掉删除策略 `hook-succeeded`。其他情况下，仅当钩子只有 `pre-install` 且删除策略不含 `hook-succeeded` 时保留钩子，否则转为普通 PVC，并显示提示。如果该 PVC 仍作为钩子资源存在，`helm upgrade` 可能需要加上 `--take-ownership`。如果转换后与另一个不同的 PVC 重名，转换会报错并退出，见[Compose → Helm](unsupported.md#compose--helm) |
 
 ## `x-kubernetes`
 
@@ -119,9 +119,18 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose 卷名不符合 `<claim>-<set>-<ordinal>` 格式时，记录卷声明模板名到 Compose 卷名的映射 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（列表）、`size` 和 `storageClassName` 设置 PVC 默认值。显式指定空的 `storageClassName` 表示不使用存储类 |
 | 同一卷 | `emptyDir` 是可选布尔值，默认为 `false`。设为 `true` 时将卷还原为 Pod 内的 `emptyDir` |
-| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。CronJob 被跳过、没有服务挂载该卷时也会设置 |
+| 同一卷 | `claimName` 可选，用于指定 PVC 名，未设置时根据卷的键名生成。如果还原的 CronJob 或钩子 Job 使用该 PVC，或服务挂载了带钩子的 PVC，teachart 会设置该字段。其他保存的 Job 或 Pod（例如 `pre-delete` Job 或测试 Pod）与同一命名空间的应用共用该 PVC 时也会设置，但属于 StatefulSet 的 PVC 除外。CronJob 被跳过、没有服务挂载该卷时同样会设置 |
+| 同一卷 | `claim` 用 `namespace` 和 `name` 记录原 PVC，例如 `claim: {namespace: other, name: data-db-0}`。Helm → Compose 会为每个来自 PVC 的卷写入该字段，由 `volumeClaimTemplates` 生成的卷除外。teachart 用它区分不同的 PVC，它不会设置 PVC 名 |
+| 顶层 `x-kubernetes.namespace` | 原发行版所在的命名空间，`manifests` 中未写命名空间的资源属于该命名空间。项目含有 PVC 卷、`volumeClaimTemplates` 或 `manifests` 时，Helm → Compose 会写入该字段。它不会设置生成的 chart 的命名空间 |
 
-将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook` 等新字段，会报错退出。
+将项目转回 Helm 时，请使用与生成它时相同或更新版本的 teachart。旧版本不认识 `composeOnlyHealthcheck`、`tlsSecrets`、`hook`、`claim` 和顶层 `namespace` 等新字段，会报错退出。
+
+旧版本生成的项目和手写的项目可能没有 `claim` 和顶层 `namespace`。此时如果 PVC 重名，teachart 按以下规则处理：
+
+- 比较服务中记录的 Pod 命名空间。命名空间相同的 PVC 照常共用，不同则转换报错并退出。
+- 如果所有 Pod 都在同一个命名空间，且 `manifests` 没有明确写出它，teachart 会将其视为发行版所在的命名空间。因此，只有一个命名空间的旧项目通常仍能转换。
+- 如果卷没有任何命名空间信息，而你为它设置了相同名称的 `claimName`，则视为你已指明这是同一个 PVC。
+- 除此之外，如果无法判断是否为同一个 PVC，转换会报错并退出。请用当前版本的 teachart 重新转换原 chart，或手动为卷添加 `claim`。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。

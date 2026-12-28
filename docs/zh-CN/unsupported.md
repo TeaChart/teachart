@@ -58,7 +58,9 @@
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。还原的 Job、CronJob 或 Pod 使用的 PVC 中的数据可能不同，因此不会合并：如果其他命名空间有同名的 PVC，并且该 PVC 带钩子或被其他工作负载使用，即使不带 `--strict`，转换也会报错并退出。chart 中没有该 Job、CronJob 或 Pod 自己的 PVC 时也是如此。对于 Pod 以及不带安装或升级钩子的 Job，无法检测到仅由应用使用的普通 PVC。如果应用或未还原的 Job 使用带钩子的 PVC，而其他命名空间也有同名的带钩子的 PVC，转换同样会报错并退出。如果 StatefulSet 通过 `volumeClaimTemplates` 创建的 PVC 与其他命名空间（release 的命名空间除外）中带钩子的 PVC 同名，也会如此。遇到以上情况，请在原 chart 中为其中一个 PVC 改名，然后重新转换。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
+| 来自不同命名空间的 ConfigMap 和 Secret | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，不会合并 |
+| 不同的 PVC 转换后重名 | 其中的数据可能不同，因此即使不带 `--strict`，转换也会报错并退出。只有原命名空间和原名称都相同，才算同一个 PVC，可以共用。检查范围包括应用、生成的 Job，以及保存的 Job、CronJob 和 Pod 使用的 PVC，`manifests` 中的 PVC（无论是否带钩子），以及 StatefulSet 当前副本的 PVC。chart 中没有这些 PVC 时也会检查；同一命名空间中的 `data.v1` 和 `data-v1` 这类名称同样会报错。如果多个命名空间中只有应用和生成的 Job 使用某个名称，卷名中的序号会让它们各用各的 PVC，可以正常转换。其他情况请在原 chart 中为其中一个 PVC 改名，然后重新转换。旧版生成或手写的项目见 [`x-kubernetes`](compose-to-helm.md#x-kubernetes) |
+| 同一个 PVC 转换后名称不同 | 使用者将不再共用数据，因此即使不带 `--strict`，转换也会报错并退出。如果卷名带上了序号（例如 `data-db-0-1`），而 StatefulSet 或保存的 Job、CronJob、Pod 仍按原名使用该 PVC，就会出现这种情况。请在原 chart 中为另一命名空间的同名 PVC 改名，然后重新转换 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
