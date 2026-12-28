@@ -190,6 +190,7 @@ func TestLintHelp(t *testing.T) {
 	require.True(t, found, out)
 	require.Contains(t, description, "Only local charts are checked.")
 	require.Regexp(t, `(?m)^\s+--repo string\s+Helm repository or registry whose host --username and --password are used for when fetching dependencies$`, flags)
+	require.Regexp(t, `(?m)^\s+--password string\s+password for chart repo$`, flags)
 	require.NotRegexp(t, `(?m)^\s+(-\w, )?--(version|commit|private-key)\b`, flags)
 }
 

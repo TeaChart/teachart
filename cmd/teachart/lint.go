@@ -78,6 +78,7 @@ get the files of that version, then pass their path.`,
 	addChartFlags(flags, opts.ChartOptions)
 	flags.Lookup("dir").Usage = "additional chart directory to lint, appended to PATHS"
 	flags.Lookup("repo").Usage = "Helm repository or registry whose host --username and --password are used for when fetching dependencies"
+	flags.Lookup("password").Usage = "password for chart repo"
 	for _, name := range rejected {
 		flags.Lookup(name).Hidden = true
 	}
