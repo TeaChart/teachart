@@ -701,6 +701,41 @@ func TestConvertFailureDoesNotCreateOutputDir(t *testing.T) {
 	assert.NoDirExists(t, outputDir)
 }
 
+func TestConvertClaimCollision(t *testing.T) {
+	const manifests = `apiVersion: batch/v1
+kind: Job
+metadata: {name: migrate, annotations: {helm.sh/hook: pre-upgrade}}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers: [{name: migrate, image: busybox, volumeMounts: [{name: data, mountPath: /data}]}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: data}}]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: other, annotations: {helm.sh/hook: post-upgrade}}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+`
+	dir := t.TempDir()
+	chart, project := filepath.Join(dir, "chart"), filepath.Join(dir, "compose")
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
+	for name, content := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\nversion: 1.0.0\n", "templates/all.yaml": manifests} {
+		require.NoError(t, os.WriteFile(filepath.Join(chart, name), []byte(content), 0o600))
+	}
+	_, _, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", project)
+	require.NoError(t, err)
+
+	for name, flags := range map[string][]string{"default": nil, "strict": {"--strict"}} {
+		t.Run(name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "helm")
+			_, _, err := runTeachart(t, append([]string{"convert", filepath.Join(project, "compose.yaml"), "-o", output}, flags...)...)
+			require.ErrorContains(t, err, "Job migrate of the release namespace uses PVC data, but manifests contain PVC data of namespace other")
+			assert.NoDirExists(t, output)
+		})
+	}
+}
+
 func TestConvertRejectsEmptyImageNamingTheService(t *testing.T) {
 	outputDir, _, _, err := convertHelmTestChart(t, "--set", "web.image.repository=")
 	require.Error(t, err)

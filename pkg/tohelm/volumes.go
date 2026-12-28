@@ -156,7 +156,7 @@ func (b *builder) checkClaimNames() error {
 		}
 		for _, template := range s.VolumeClaimTemplates {
 			for ordinal := range max(s.Replicas, s.Ordinal+1) {
-				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], s.Name, ordinal)
+				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], dns(s.Name), ordinal)
 				if volume := b.claimNames[name]; volume != "" {
 					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
 				}
@@ -529,7 +529,12 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			} else if template := p.templates[v.Source]; template != "" {
 				mount["name"] = template
 			} else {
-				name, err := b.claim(p, v.Source, "volume:"+v.Source, b.volumes[v.Source])
+				volume := b.volumes[v.Source]
+				if err := b.checkHookClaims(u, volume); err != nil {
+					return nil, err
+				}
+				b.warnRenamedClaim(u.key, cmp.Or(u.podNamespace(), p.owner.podNamespace()), cmp.Or(volume.ClaimName, v.Source), cmp.Or(volume.ClaimName, dns(v.Source)))
+				name, err := b.claim(p, v.Source, "volume:"+v.Source, volume)
 				if err != nil {
 					return nil, err
 				}

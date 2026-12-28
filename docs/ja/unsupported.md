@@ -58,7 +58,7 @@
 | 機能 | 処理 |
 |---|---|
 | 異なる名前空間のワークロード | 生成されるチャートは一つの名前空間を使用。元の名前空間が異なるワークロードの名前がその名前空間で重複する場合、変換はエラーで終了 |
-| 異なる名前空間の ConfigMap、Secret、PVC | CronJob や復元したフックの Job が使う ConfigMap や Secret、または Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap や Secret と重複する場合、内容が同じものは一つのリソースにまとめ、内容が異なれば変換はエラーで終了。CronJob や復元したフックの Job が使う PVC はデータが異なる可能性があるためまとめない。その名前空間で別の PVC と名前が重複する場合、変換はエラーで終了。`manifests` にあるフック付きの ConfigMap と Secret も、互いに、または `manifests` のほかの同名リソースとまとめることはない |
+| 異なる名前空間の ConfigMap、Secret、PVC | CronJob や復元したフックの Job が使う ConfigMap や Secret、または Ingress の TLS Secret の名前が、その名前空間で保存済みの別の ConfigMap や Secret と重複する場合、内容が同じものは一つのリソースにまとめ、内容が異なれば変換はエラーで終了。復元した Job、CronJob、Pod が使う PVC はデータが異なる可能性があるためまとめない。別の名前空間に同名の PVC があり、それがフック付きであるか、ほかのワークロードに使われている場合は、`--strict` を付けなくても変換はエラーで終了。Job、CronJob、Pod 自身の PVC がチャートに含まれていない場合も同様。Pod と、インストールまたはアップグレードのフックが付いていない Job については、アプリケーションだけが使う通常の PVC は検出されない。アプリケーションや復元されない Job がフック付き PVC を使い、別の名前空間にも同名のフック付き PVC がある場合も、変換はエラーで終了。StatefulSet の `volumeClaimTemplates` から作られる PVC が、別の名前空間（リリースの名前空間を除く）のフック付き PVC と同名の場合も同様。いずれの場合も、元のチャートで一方の PVC の名前を変更してから変換し直す。`manifests` にあるフック付きの ConfigMap と Secret も、互いに、または `manifests` のほかの同名リソースとまとめることはない |
 | 未設定の `${TAG}`、無効なフラグ | 通知して空文字列に置換。`${TAG:?}` は未設定または空ならエラー。`--publish-all`、`--kube-version`、`--ingress` 関連のフラグは通知して無視 |
 | `networks`（通常の既定ネットワークを除く）、`network_mode`、`container_name`、`hostname`、`logging`、未対応のサービスや `deploy` のフィールド | 報告されたフィールドごとにスキップ。ネットワークエイリアスや固定 IP は Kubernetes のネットワーク設定に反映されない |
 | 未対応の入れ子のオプション | 報告されたパスごとにスキップ。例は `healthcheck.start_interval`、`ports[0].host_ip`、ingress 以外のポートの `mode`、`configs` や `secrets` の `uid` と `gid`、`volumes[0].bind.propagation`、`volumes[0].volume.nocopy`。Kubernetes はイメージの内容をコピーしないため、`emptyDir` ボリューム、`volume.subpath` を使うマウント、`podSecurityContext.fsGroup` がある場合の `nocopy` は報告しない |
@@ -67,6 +67,7 @@
 | `build` | `image` があれば `build` をスキップ。`image` がなければエラー |
 | 無効なサービス名 | 通知して小文字に変換。`_` など連続した無効文字を `-` に置換し、両端のハイフンを削除。必要に応じて `svc-` を付け、63 文字を超える場合は短縮してハッシュを追加。環境変数内の参照は変更しない。名前や PVC の競合はエラー |
 | `root` 以外のユーザー名またはグループ名 | ユーザーとグループを個別に確認し、未対応の名前ごとに警告を表示してスキップ |
+| StatefulSet（`my.db` など）の名前が変更され、その PVC をほかのワークロードが古い名前で使う場合 | 警告を表示し、スキップとして扱う（両者の名前空間が異なると確認できる場合を除く）。両者は PVC を共有しなくなる。元のチャートで StatefulSet の名前を変更してから変換し直す |
 | 常駐サービスを依存先とする `depends_on` | Kubernetes は起動順を保証しないため依存関係をスキップ。ただし、依存先が同じ Pod のネイティブサイドカーになる場合は除く。変換時に見つからない依存先は通知して無視。循環依存はエラー |
 | 複数のサービスが同じ一度限りの処理またはネイティブサイドカーに依存する場合 | 通知し、依存する各 Pod で initContainer を実行。initContainer のポート（`expose` を含む）はスキップ。プローブは警告なしで省略。ネイティブサイドカーのポートとプローブは保持 |
 | サービスの統合先の Pod が別の ServiceAccount を使う場合 | 該当する Pod ごとに、サービスの `serviceAccountName` をスキップ。コンテナは Pod のアカウントで動くため、権限が不足することがある。このバージョンの teachart で元のチャートから変換し直すか、アカウントを自分で調整する |

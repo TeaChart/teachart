@@ -216,6 +216,9 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 	if err := b.checkClaimNames(); err != nil {
 		return nil, err
 	}
+	if err := b.checkSavedClaims(); err != nil {
+		return nil, err
+	}
 	if err := b.readTLSSecrets(); err != nil {
 		return nil, err
 	}

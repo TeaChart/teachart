@@ -58,7 +58,7 @@
 | 特性 | 处理方式 |
 |---|---|
 | 来自不同命名空间的工作负载 | 生成的 chart 只使用一个命名空间。如果原本位于不同命名空间的工作负载在该命名空间中重名，转换会报错并退出 |
-| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。CronJob 和还原的钩子 Job 使用的 PVC 中的数据可能不同，因此不会合并：如果在该命名空间中与另一个 PVC 重名，转换会报错并退出。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
+| 来自不同命名空间的 ConfigMap、Secret 和 PVC | 如果 CronJob 或还原的钩子 Job 使用的 ConfigMap、Secret，或 Ingress 的 TLS Secret，在该命名空间中与另一个已保存的 ConfigMap 或 Secret 重名，内容相同的会合并为一个资源，内容不同则转换报错并退出。还原的 Job、CronJob 或 Pod 使用的 PVC 中的数据可能不同，因此不会合并：如果其他命名空间有同名的 PVC，并且该 PVC 带钩子或被其他工作负载使用，即使不带 `--strict`，转换也会报错并退出。chart 中没有该 Job、CronJob 或 Pod 自己的 PVC 时也是如此。对于 Pod 以及不带安装或升级钩子的 Job，无法检测到仅由应用使用的普通 PVC。如果应用或未还原的 Job 使用带钩子的 PVC，而其他命名空间也有同名的带钩子的 PVC，转换同样会报错并退出。如果 StatefulSet 通过 `volumeClaimTemplates` 创建的 PVC 与其他命名空间（release 的命名空间除外）中带钩子的 PVC 同名，也会如此。遇到以上情况，请在原 chart 中为其中一个 PVC 改名，然后重新转换。`manifests` 中带钩子的 ConfigMap 和 Secret 之间，以及它们与其中其他同名资源之间，也不会合并 |
 | 未设置的 `${TAG}`、无效参数 | 提示并替换为空字符串。`${TAG:?}` 缺失或为空时报错。忽略 `--publish-all`、`--kube-version` 和 `--ingress` 系列参数并提示 |
 | `networks`（普通默认网络除外）、`network_mode`、`container_name`、`hostname`、`logging`、其他未映射的服务或 `deploy` 字段 | 逐项跳过并提示。网络别名和静态 IP 不会用于配置 Kubernetes 网络 |
 | 不支持的嵌套选项 | 按路径逐项跳过，如 `healthcheck.start_interval`、`ports[0].host_ip`、非 ingress 的端口 `mode`、`configs` 或 `secrets` 的 `uid` 或 `gid`、`volumes[0].bind.propagation` 和 `volumes[0].volume.nocopy`。`emptyDir` 卷、使用 `volume.subpath` 的挂载或设置了 `podSecurityContext.fsGroup` 时不提示 `nocopy`，因为 Kubernetes 从不复制镜像内容 |
@@ -67,6 +67,7 @@
 | `build` | 有 `image` 时跳过 `build`。没有 `image` 时报错 |
 | 服务名不合法 | 提示并转为小写，将 `_` 等连续非法字符替换为 `-`，去掉首尾连字符，必要时加 `svc-` 前缀。超过 63 个字符时截短并附加哈希。环境变量中的引用不变。名称或 PVC 冲突时报错 |
 | `root` 以外的用户名或组名 | 分别检查用户和组，跳过不支持的名称并逐项显示警告 |
+| StatefulSet（例如 `my.db`）被改名，而其他工作负载仍按旧名称使用它的 PVC | 显示警告，并视为跳过，除非能确定两者来自不同的命名空间。两者不再共用该 PVC。请在原 chart 中为 StatefulSet 改名，然后重新转换 |
 | 指向常驻服务的 `depends_on` | 跳过依赖，Kubernetes 不保证启动顺序；依赖的服务转为同一 Pod 中的原生 sidecar 时除外。转换阶段遇到缺失的依赖时忽略并提示。循环依赖报错 |
 | 多个服务依赖同一个一次性服务或原生 sidecar | 提示。每个依赖它的 Pod 都会运行该 initContainer。跳过 initContainer 的端口（含 `expose`），忽略探针且不提示。原生 sidecar 会保留端口和探针 |
 | 服务并入 Pod，但指定的 ServiceAccount 与该 Pod 的不同 | 对每个这样的 Pod，跳过该服务的 `serviceAccountName`。容器以 Pod 的账号运行，可能缺少权限。请用当前版本的 teachart 从原 chart 重新转换，或自行调整账号 |

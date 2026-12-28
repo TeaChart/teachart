@@ -279,8 +279,8 @@ func (c *converter) restoreInstallJobs() {
 	}
 }
 
-// claimsConflict reports whether the conversion back to Helm would reject two claims of the same name, or
-// give a restored Job the claim of another namespace.
+// claimsConflict reports whether the conversion back to Helm would reject restored Jobs for their claims.
+// It ignores clashes with delete and test hook Jobs, which falling back would only hide, not resolve.
 func (c *converter) claimsConflict(mounted map[string]bool) bool {
 	for _, w := range c.restoredJobs() {
 		for _, volume := range w.pod.Volumes {
@@ -313,7 +313,7 @@ func (c *converter) claimsConflict(mounted map[string]bool) bool {
 		}
 		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
 			for ordinal := range max(w.statefulReplicas(), w.ordinal+1) {
-				if claimNames[fmt.Sprintf("%s-%s-%d", template.Name, w.stateful.Name, ordinal)] != "" {
+				if claimNames[fmt.Sprintf("%s-%s-%d", template.Name, ResourceName(w.stateful.Name), ordinal)] != "" {
 					return true
 				}
 			}
