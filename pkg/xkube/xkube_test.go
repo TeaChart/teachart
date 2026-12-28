@@ -3,6 +3,8 @@
 package xkube
 
 import (
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -132,6 +134,49 @@ func TestStrictService(t *testing.T) {
 			_, err := DecodeService("web", map[string]any{Key: raw})
 			require.ErrorContains(t, err, "services.web.x-kubernetes."+field)
 		})
+	}
+}
+
+func TestStatefulSetServiceName(t *testing.T) {
+	decode := func(changes map[string]any, remove ...string) (Workload, error) {
+		set := map[string]any{"name": "db", "ordinal": 0, "replicas": 1}
+		maps.Copy(set, changes)
+		for _, field := range remove {
+			delete(set, field)
+		}
+		return DecodeService("db", map[string]any{Key: map[string]any{"statefulSet": set}})
+	}
+	const path = "services.db.x-kubernetes.statefulSet"
+
+	w, err := decode(nil)
+	require.NoError(t, err)
+	require.Empty(t, w.StatefulSet.ServiceName)
+	for _, value := range []string{"", "peers", "0-db", strings.Repeat("a", 63)} {
+		w, err := decode(map[string]any{"serviceName": value})
+		require.NoError(t, err, "serviceName %q", value)
+		require.Equal(t, value, w.StatefulSet.ServiceName)
+	}
+
+	_, err = decode(map[string]any{"serviceName": nil})
+	require.ErrorContains(t, err, path+".serviceName: unexpected null")
+	for value, rule := range map[string]string{
+		"db.peers":              "must not contain dots",
+		"Peers":                 "a lowercase RFC 1123 label must consist of",
+		"my_db":                 "a lowercase RFC 1123 label must consist of",
+		strings.Repeat("a", 64): "must be no more than 63 characters",
+	} {
+		_, err := decode(map[string]any{"serviceName": value})
+		require.ErrorContains(t, err, path+`.serviceName "`+value+`": `)
+		require.ErrorContains(t, err, rule)
+	}
+
+	for _, field := range []string{"name", "ordinal", "replicas"} {
+		_, err := decode(nil, field)
+		require.EqualError(t, err, path+"."+field+": required")
+	}
+	for field, value := range map[string]any{"name": "", "ordinal": -1, "replicas": -1} {
+		_, err := decode(map[string]any{field: value})
+		require.EqualError(t, err, path+": invalid name, ordinal or replicas")
 	}
 }
 

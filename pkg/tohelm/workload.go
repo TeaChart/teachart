@@ -445,7 +445,9 @@ func (b *builder) workload(u *unit) error {
 	case u.ext.StatefulSet != nil:
 		kind = "StatefulSet"
 		s := u.ext.StatefulSet
-		spec["serviceName"] = s.ServiceName
+		if s.ServiceName != "" {
+			spec["serviceName"] = s.ServiceName
+		}
 		if s.PodManagementPolicy != "" {
 			spec["podManagementPolicy"] = s.PodManagementPolicy
 		}

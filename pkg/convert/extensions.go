@@ -306,7 +306,10 @@ func (w *workload) statefulMetadata() map[string]any {
 	if spec.Replicas != nil {
 		replicas = int(*spec.Replicas)
 	}
-	m := map[string]any{"name": w.stateful.Name, "serviceName": spec.ServiceName, "ordinal": w.ordinal, "replicas": replicas}
+	m := map[string]any{"name": w.stateful.Name, "ordinal": w.ordinal, "replicas": replicas}
+	if spec.ServiceName != "" {
+		m["serviceName"] = spec.ServiceName
+	}
 	if spec.PodManagementPolicy != "" {
 		m["podManagementPolicy"] = string(spec.PodManagementPolicy)
 	}

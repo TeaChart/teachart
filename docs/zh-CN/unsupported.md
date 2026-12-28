@@ -33,6 +33,7 @@
 | 随机宿主机端口 | 多副本 Deployment 和 ReplicaSet 使用随机宿主机端口。请使用提示中的服务名。如果多个副本属于同一个 `web` 服务，用 `docker compose port --index 2 web 8080` 查询第 2 个副本。如果拆分为 `web-0` 和 `web-1` 两个服务，用 `docker compose port web-1 8080`（等同于提示中的 `docker compose port --index 1 web-1 8080`） |
 | 固定宿主机端口 | StatefulSet 只有序号为 0 的副本发布 Service 端口。固定端口和协议重复时警告冲突，启动可能失败 |
 | DaemonSet、大规模 StatefulSet | 提示。DaemonSet 运行一个副本，StatefulSet 运行所有副本（超过 10 个时提示 CPU 和内存开销） |
+| StatefulSet 的 `serviceName` 非空但不是 DNS-1123 标签 | 报错并停止转换 |
 | 工作负载重名 | 提示并追加小写的资源类型。仍重名则报错 |
 | `grpc` 存活探针 | 跳过。`httpGet` 和 `tcpSocket` 会转换，但容器中找不到指定名称的端口，或探针没有设置 `host` 且端口只由 Pod 中的其他容器声明时跳过 |
 | 就绪和启动探针 | Compose 忽略这些探针，不显示警告；但 `startupProbe` 会延长 `httpGet` 和 `tcpSocket` 存活探针的 `start_period`。`httpGet`、`tcpSocket` 和 `grpc` 探针保存在 `x-kubernetes` 供转回 Helm 时使用。对于原生 sidecar，`startupProbe` 会转为 `healthcheck`（无法转换时跳过并显示警告），`exec` 探针也会保存 |

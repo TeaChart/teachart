@@ -113,7 +113,7 @@ type TLSSecret struct {
 type StatefulSet struct {
 	Name                 string            `json:"name"`
 	Ordinal              int               `json:"ordinal"`
-	ServiceName          string            `json:"serviceName"`
+	ServiceName          string            `json:"serviceName,omitempty"`
 	Replicas             int               `json:"replicas"`
 	PodManagementPolicy  string            `json:"podManagementPolicy,omitempty"`
 	VolumeClaimTemplates []map[string]any  `json:"volumeClaimTemplates,omitempty"`
@@ -235,7 +235,7 @@ func decode(path string, ext map[string]any, dst any) error {
 			}
 		}
 		if sts, ok := obj["statefulSet"].(map[string]any); ok {
-			for _, field := range []string{"name", "ordinal", "serviceName", "replicas"} {
+			for _, field := range []string{"name", "ordinal", "replicas"} {
 				if sts[field] == nil {
 					return fmt.Errorf("%s.statefulSet.%s: required", path, field)
 				}
@@ -378,8 +378,13 @@ func DecodeService(name string, ext map[string]any) (Workload, error) {
 		}
 	}
 	if s := w.StatefulSet; s != nil {
-		if s.Name == "" || s.ServiceName == "" || s.Ordinal < 0 || s.Replicas < 0 {
-			return w, fmt.Errorf("%s.statefulSet: invalid name, serviceName, ordinal or replicas", path)
+		if s.Name == "" || s.Ordinal < 0 || s.Replicas < 0 {
+			return w, fmt.Errorf("%s.statefulSet: invalid name, ordinal or replicas", path)
+		}
+		if s.ServiceName != "" {
+			if problems := validation.IsDNS1123Label(s.ServiceName); len(problems) > 0 {
+				return w, fmt.Errorf("%s.statefulSet.serviceName %q: %s", path, s.ServiceName, strings.Join(problems, "; "))
+			}
 		}
 		for i, claim := range s.VolumeClaimTemplates {
 			field := fmt.Sprintf("%s.statefulSet.volumeClaimTemplates[%d]", path, i)

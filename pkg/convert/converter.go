@@ -13,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -259,6 +260,11 @@ func (c *converter) collect(obj object) error {
 		var sts appsv1.StatefulSet
 		if err := obj.decode(&sts); err != nil {
 			return err
+		}
+		if name := sts.Spec.ServiceName; name != "" {
+			if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+				return fmt.Errorf("StatefulSet %s: spec.serviceName %q: %s", sts.Name, name, strings.Join(problems, "; "))
+			}
 		}
 		w = &workload{podLabels: sts.Spec.Template.Labels, replicas: sts.Spec.Replicas, pod: sts.Spec.Template.Spec, stateful: &sts}
 	case "DaemonSet":
