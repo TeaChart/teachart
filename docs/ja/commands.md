@@ -11,7 +11,7 @@
 | `teachart init` | TeaChart チャートを初期化します。 |
 | `teachart template REPO_NAME` | テンプレートをローカルでレンダリングします。 |
 | `teachart convert CHART\|COMPOSE` | 標準の Helm チャートを Compose に、または Compose プロジェクトや TeaChart チャートを Helm に変換します。 |
-| `teachart lint [PATHS]` | チャートを検査します。 |
+| `teachart lint [PATHS]` | ローカルのチャートを検査します。 |
 | `teachart package CHART_DIR` | チャートのディレクトリを `<name>-<version>.tgz` にパッケージ化します。 |
 | `teachart push ARCHIVE oci://HOST/PATH` | パッケージ化した TeaChart チャートを OCI レジストリにプッシュします（`--force` で既存のバージョンを上書き）。 |
 | `teachart repo` | チャートリポジトリの追加、削除、一覧表示、更新を行います。 |

@@ -11,7 +11,7 @@ Run `teachart <command> -h` for all flags.
 | `teachart init` | Initialize a teachart |
 | `teachart template REPO_NAME` | Render templates locally |
 | `teachart convert CHART\|COMPOSE` | Convert a standard Helm chart to Compose, or a Compose project or TeaChart chart to Helm |
-| `teachart lint [PATHS]` | Lint charts. |
+| `teachart lint [PATHS]` | Lint local charts. |
 | `teachart package CHART_DIR` | Package a chart directory as `<name>-<version>.tgz` |
 | `teachart push ARCHIVE oci://HOST/PATH` | Push a packaged TeaChart chart to an OCI registry (`--force` overwrites an existing version) |
 | `teachart repo` | Add, remove, list or update chart repositories |

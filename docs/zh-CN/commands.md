@@ -11,7 +11,7 @@
 | `teachart init` | 初始化一个 TeaChart chart |
 | `teachart template REPO_NAME` | 在本地渲染模板 |
 | `teachart convert CHART\|COMPOSE` | 将标准 Helm chart 转换为 Compose，或将 Compose 项目、TeaChart chart 转换为 Helm chart |
-| `teachart lint [PATHS]` | 检查 chart |
+| `teachart lint [PATHS]` | 检查本地 chart |
 | `teachart package CHART_DIR` | 将 chart 目录打包为 `<name>-<version>.tgz` |
 | `teachart push ARCHIVE oci://HOST/PATH` | 将打包好的 TeaChart chart 推送到 OCI 注册表（`--force` 覆盖已有版本） |
 | `teachart repo` | 添加、移除、列出或更新 chart 仓库 |
