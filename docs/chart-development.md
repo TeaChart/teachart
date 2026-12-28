@@ -136,6 +136,7 @@ For example, `templates/scripts/start.sh` becomes `.teachart/scripts/start.sh`.
 
 Run these commands from the directory containing `demo/`. `teachart template` prints the rendered files. Add `--save` to write them to disk.
 `teachart lint` renders in strict mode and checks the Compose configuration.
+It checks only local charts and does not accept `--version` or `--commit`. To check a particular version, check out or download that version first, then pass its path.
 
 ``` bash
 teachart template --dir ./demo

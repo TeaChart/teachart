@@ -46,11 +46,20 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 		values:        values.Options{},
 	}
 
+	rejected := []string{"version", "commit"}
 	cmd := &cobra.Command{
 		Use:   "lint [PATHS]",
-		Short: "Lint charts.",
-		Long:  "Lint charts. If neither PATHS nor --dir is given, lint the current directory.",
+		Short: "Lint local charts.",
+		Long: `Lint local charts. If neither PATHS nor --dir is given, lint the current directory.
+
+Only local charts are checked. To check a particular version of a chart, first
+get the files of that version, then pass their path.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, name := range rejected {
+				if cmd.Flags().Changed(name) {
+					return fmt.Errorf("--%s cannot be used with `lint`, which only checks local charts", name)
+				}
+			}
 			if err := opts.helm.checkIngress(cmd.Flags()); err != nil {
 				return err
 			}
@@ -68,6 +77,10 @@ func NewLintCmd(ctx context.Context, globalOptions *options.GlobalOptions) *cobr
 	flags := cmd.Flags()
 	addChartFlags(flags, opts.ChartOptions)
 	flags.Lookup("dir").Usage = "additional chart directory to lint, appended to PATHS"
+	flags.Lookup("repo").Usage = "Helm repository or registry whose host --username and --password are used for when fetching dependencies"
+	for _, name := range rejected {
+		flags.Lookup(name).Hidden = true
+	}
 	addHelmFlags(flags, opts.helm)
 	addValueFlags(flags, &opts.values)
 	addConfigFlasg(flags, opts.configOptions)
