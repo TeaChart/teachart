@@ -279,58 +279,6 @@ func (c *converter) restoreInstallJobs() {
 	}
 }
 
-// claimsConflict reports whether the conversion back to Helm would reject restored Jobs for their claims.
-// It ignores clashes with delete and test hook Jobs, which falling back would only hide, not resolve.
-func (c *converter) claimsConflict(mounted map[string]bool) bool {
-	for _, w := range c.restoredJobs() {
-		for _, volume := range w.pod.Volumes {
-			claim := volume.PersistentVolumeClaim
-			if claim != nil && slices.ContainsFunc(c.manifests, func(obj object) bool {
-				return obj.kind == "PersistentVolumeClaim" && obj.meta.Name == claim.ClaimName && c.objectNamespace(obj) != w.namespace
-			}) {
-				return true
-			}
-		}
-	}
-	claimNames, templates := map[string]string{}, map[string]bool{}
-	for name, volume := range c.volumes {
-		ext, _ := volume.Extensions[kubeKey].(map[string]any)
-		claim, _ := ext["claimName"].(string)
-		if claim == "" {
-			continue
-		}
-		if claimNames[claim] != "" {
-			return true
-		}
-		claimNames[claim] = name
-	}
-	for _, w := range c.workloads {
-		if w.stateful == nil {
-			continue
-		}
-		for _, name := range w.claimVolumes {
-			templates[name] = true
-		}
-		for _, template := range w.stateful.Spec.VolumeClaimTemplates {
-			for ordinal := range max(w.statefulReplicas(), w.ordinal+1) {
-				if claimNames[fmt.Sprintf("%s-%s-%d", template.Name, ResourceName(w.stateful.Name), ordinal)] != "" {
-					return true
-				}
-			}
-		}
-	}
-	for name, volume := range c.volumes {
-		ext, _ := volume.Extensions[kubeKey].(map[string]any)
-		if !mounted[name] || templates[name] || ext["emptyDir"] == true || ext["claimName"] != nil {
-			continue
-		}
-		if claimNames[ResourceName(name)] != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // manifestsConflict reports whether restored Jobs bring in a resource that a chart, which has only one
 // namespace, cannot contain next to one of another namespace.
 func (c *converter) manifestsConflict() bool {

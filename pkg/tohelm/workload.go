@@ -445,9 +445,6 @@ func (b *builder) workload(u *unit) error {
 	case u.ext.StatefulSet != nil:
 		kind = "StatefulSet"
 		s := u.ext.StatefulSet
-		if err := b.checkStatefulSetClaims(u); err != nil {
-			return err
-		}
 		if s.ServiceName != "" {
 			spec["serviceName"] = s.ServiceName
 		}

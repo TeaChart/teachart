@@ -208,7 +208,7 @@ func TestCronJobFields(t *testing.T) {
 		r := convertManifest(t, cronJobManifest("nightly", `schedule: "@every 1h"`, "", "containers: [{name: task, image: busybox, volumeMounts: [{name: v, mountPath: /v}]}]\nvolumes: [{name: v, persistentVolumeClaim: {claimName: data}}]"))
 		assert.Empty(t, r.Project.Services)
 		require.Contains(t, r.Project.Volumes, "data")
-		assert.Equal(t, map[string]any{"claimName": "data"}, r.Project.Volumes["data"].Extensions[kubeKey])
+		assert.Equal(t, map[string]any{"claimName": "data", "claim": map[string]any{"namespace": "default", "name": "data"}}, r.Project.Volumes["data"].Extensions[kubeKey])
 	})
 }
 

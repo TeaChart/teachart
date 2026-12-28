@@ -378,20 +378,13 @@ func (c *converter) keepReferences(mounted map[string]bool) {
 			owner := claimOwner(w.namespace, claim)
 			// Compose does not create the volume if no service mounts it, as for a skipped CronJob.
 			name := c.reserveVolume(claim, owner)
-			c.recordClaimName(name, claim)
+			c.extendVolume(name, "claimName", claim)
 			if !mounted[name] && ordinary("PersistentVolumeClaim/"+claim) {
 				keep(owner)
 			}
 		}
 	}
-	for _, resources := range c.hookResources {
-		for _, r := range resources {
-			name := c.volumeNames[claimOwner(r.source.namespace, r.source.name)]
-			if _, used := c.volumes[name]; used && r.source.kind == "PersistentVolumeClaim" {
-				c.recordClaimName(name, r.source.name)
-			}
-		}
-	}
+	c.recordClaimNames()
 
 	proxied := map[string]bool{}
 	for _, ingress := range c.proxiedIngresses() {
@@ -460,18 +453,6 @@ func (c *converter) mountedVolumes() map[string]bool {
 		}
 	}
 	return mounted
-}
-
-// recordClaimName lets the conversion back to Helm find claims that would share a name.
-func (c *converter) recordClaimName(volume, claim string) {
-	config := c.volumes[volume]
-	ext, _ := config.Extensions[kubeKey].(map[string]any)
-	if ext = maps.Clone(ext); ext == nil {
-		ext = map[string]any{}
-	}
-	ext["claimName"] = claim
-	config.Extensions = types.Extensions{kubeKey: ext}
-	c.volumes[volume] = config
 }
 
 type podReference struct {

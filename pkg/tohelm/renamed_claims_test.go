@@ -51,6 +51,9 @@ func TestClaimsOfRenamedStatefulSet(t *testing.T) {
 			for key, svc := range p.Services {
 				if tc.forget != "" && strings.HasPrefix(key, tc.forget) {
 					delete(svc.Extensions[xkube.Key].(object)["container"].(object), "pod")
+					for _, volume := range p.Volumes {
+						delete(volume.Extensions[xkube.Key].(object), "claim")
+					}
 				}
 			}
 			r, err := Convert(p, "")

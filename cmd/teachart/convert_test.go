@@ -717,6 +717,12 @@ kind: PersistentVolumeClaim
 metadata: {name: data, namespace: other, annotations: {helm.sh/hook: post-upgrade}}
 spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
 `
+	requireClaimCollision(t, manifests, "Job migrate of the release namespace uses PVC data, but manifests contain PVC data of namespace other")
+}
+
+// composeFromManifests converts a Helm chart with the manifests and returns its compose.yaml.
+func composeFromManifests(t *testing.T, manifests string) string {
+	t.Helper()
 	dir := t.TempDir()
 	chart, project := filepath.Join(dir, "chart"), filepath.Join(dir, "compose")
 	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o755))
@@ -725,17 +731,84 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
 	}
 	_, _, err := runTeachart(t, "convert", chart, "-p", "demo", "-o", project)
 	require.NoError(t, err)
+	return filepath.Join(project, "compose.yaml")
+}
 
+func requireClaimCollision(t *testing.T, manifests, want string) {
+	t.Helper()
+	compose := composeFromManifests(t, manifests)
 	for name, flags := range map[string][]string{"default": nil, "strict": {"--strict"}} {
 		t.Run(name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "helm")
-			_, _, err := runTeachart(t, append([]string{"convert", filepath.Join(project, "compose.yaml"), "-o", output}, flags...)...)
-			require.ErrorContains(t, err, "Job migrate of the release namespace uses PVC data, but manifests contain PVC data of namespace other")
+			_, _, err := runTeachart(t, append([]string{"convert", compose, "-o", output}, flags...)...)
+			require.ErrorContains(t, err, want)
 			assert.NoDirExists(t, output)
 		})
 	}
 }
 
+func claimPod(claim string) string {
+	return "{restartPolicy: Never, containers: [{name: main, image: busybox, volumeMounts: [{name: v, mountPath: /v}]}], volumes: [{name: v, persistentVolumeClaim: {claimName: " + claim + "}}]}"
+}
+
+func claimDeployment(namespace, name, claim string) string {
+	pod := strings.Replace(claimPod(claim), "restartPolicy: Never", "restartPolicy: Always", 1)
+	return "---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: " + name + ", namespace: " + namespace + "}\nspec: {selector: {matchLabels: {app: " + name + "}}, template: {metadata: {labels: {app: " + name + "}}, spec: " + pod + "}}\n"
+}
+
+func TestConvertSavedClaimCollision(t *testing.T) {
+	const pvc = "---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: %s}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}\n"
+	for user, saved := range map[string]string{
+		"Job clean": "---\napiVersion: batch/v1\nkind: Job\nmetadata: {name: clean, namespace: other, annotations: {helm.sh/hook: pre-delete}}\nspec: {template: {spec: " + claimPod("data") + "}}\n",
+		"Pod check": "---\napiVersion: v1\nkind: Pod\nmetadata: {name: check, namespace: other, annotations: {helm.sh/hook: test}}\nspec: " + claimPod("data") + "\n",
+	} {
+		for name, claims := range map[string]string{
+			"PVCs in the chart":     fmt.Sprintf(pvc, "default") + fmt.Sprintf(pvc, "other"),
+			"PVCs not in the chart": "",
+		} {
+			t.Run(user+"/"+name, func(t *testing.T) {
+				requireClaimCollision(t, claimDeployment("default", "web", "data")+claims+saved,
+					user+" of namespace other and service web of namespace default both map to PVC data; claims from different namespaces cannot have the same name in one chart, rename one in the original chart")
+			})
+		}
+	}
+}
+
+func TestConvertStatefulSetClaimCollision(t *testing.T) {
+	const db = `---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: default}
+spec:
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template: {metadata: {labels: {app: db}}, spec: {containers: [{name: db, image: busybox, volumeMounts: [{name: data, mountPath: /data}]}]}}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}}]
+`
+	const want = "service aaa of namespace other and StatefulSet db of namespace default both map to PVC data-db-0; claims from different namespaces cannot have the same name in one chart, rename one in the original chart"
+	aaa, web := claimDeployment("other", "aaa", "data-db-0"), claimDeployment("default", "web", "data-db-0")
+	t.Run("shared with an application", func(t *testing.T) { requireClaimCollision(t, aaa+db+web, want) })
+	t.Run("StatefulSet only", func(t *testing.T) { requireClaimCollision(t, aaa+db, want) })
+
+	for name, tc := range map[string]struct {
+		manifests string
+		claims    map[string]string
+	}{
+		"reversed":         {web + db + aaa, map[string]string{"web": "data-db-0", "aaa": "data-db-0-1"}},
+		"ordinal not used": {claimDeployment("other", "aaa", "data-db-1") + db, map[string]string{"aaa": "data-db-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "helm")
+			_, _, err := runTeachart(t, "convert", composeFromManifests(t, tc.manifests), "-o", output, "--strict")
+			require.NoError(t, err)
+			for service, claim := range tc.claims {
+				content, err := os.ReadFile(filepath.Join(output, "templates", service+".yaml"))
+				require.NoError(t, err)
+				assert.Contains(t, string(content), "claimName: "+claim+"\n")
+			}
+		})
+	}
+}
 func TestConvertRejectsEmptyImageNamingTheService(t *testing.T) {
 	outputDir, _, _, err := convertHelmTestChart(t, "--set", "web.image.repository=")
 	require.Error(t, err)

@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/stretchr/testify/require"
 	"github.com/yp05327/teachart/pkg/convert"
 	"github.com/yp05327/teachart/pkg/xkube"
+	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
 )
@@ -96,15 +98,15 @@ func TestCronJobsOfDifferentNamespaces(t *testing.T) {
 		"PVC of a CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), namespacedCronJob("other", "two", claim)},
 			"map to PVC data"},
 		"PVC of a StatefulSet": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), namespacedCronJob("other", "two", setClaim)},
-			"and StatefulSet db both map to PVC data-db-1"},
+			"CronJob two of namespace other and StatefulSet db of namespace compose-ns both map to PVC data-db-1"},
 		"PVC of a StatefulSet, not in the chart": {[]string{namespacedStatefulSet("other"), namespacedCronJob("", "two", setClaim)},
-			"and StatefulSet db both map to PVC data-db-1"},
+			"CronJob two of the release namespace and StatefulSet db of namespace other both map to PVC data-db-1"},
 		"PVC of a skipped CronJob and a workload, one not in the chart": {[]string{namespacedClaim("", "data"), namespacedDeployment("", "web", claim), every(namespacedCronJob("other", "two", claim))},
 			"map to PVC data"},
 		"PVC of two skipped CronJobs, none in the chart": {[]string{every(namespacedCronJob("", "one", claim)), every(namespacedCronJob("other", "two", claim))},
 			"map to PVC data"},
 		"PVC of a StatefulSet and a skipped CronJob": {[]string{namespacedStatefulSet(""), namespacedClaim("other", "data-db-1"), every(namespacedCronJob("other", "two", setClaim))},
-			"and StatefulSet db both map to PVC data-db-1"},
+			"CronJob two of namespace other and StatefulSet db of namespace compose-ns both map to PVC data-db-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			convertBack(t, convert.Options{}, tc.docs, func(t *testing.T, _ *Result, err error) {
@@ -212,7 +214,7 @@ func TestSavedJobClaimsOfDifferentNamespaces(t *testing.T) {
 		clean := hooked("helm.sh/hook: pre-delete", namespacedDoc("other", "batch/v1", "Job", "clean", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(data)+"}}}"))
 		docs := []string{withAccount("seed", hookJob("seed", "post-install", data)), namespacedClaim("", "data"), clean}
 		convertBack(t, convert.Options{}, docs, func(t *testing.T, _ *Result, err error) {
-			require.ErrorContains(t, err, "Job clean"+clash(other, release))
+			require.ErrorContains(t, err, "Job clean of "+other+" and service seed of namespace compose-ns both map to PVC data; "+claimRemedy)
 		})
 	})
 }
@@ -233,19 +235,20 @@ func TestStatefulSetClaimsOfDifferentNamespaces(t *testing.T) {
 		forget  bool
 		wantErr string
 	}{
-		"first replica":                           {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
-		"last replica":                            {docs: []string{namespacedStatefulSet("team"), hookClaim("other", "data-db-1")}, wantErr: clash("team", "data-db-1")},
-		"own and another namespace":               {docs: []string{namespacedStatefulSet("team"), hookClaim("team", "data-db-0"), hookClaim("other", "data-db-0")}, wantErr: clash("team", "data-db-0")},
-		"no such replica":                         {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-2")}},
-		"no replicas":                             {docs: []string{strings.Replace(namespacedStatefulSet(""), "replicas: 2", "replicas: 0", 1), hookClaim("other", "data-db-0")}},
-		"same namespace":                          {docs: []string{namespacedStatefulSet("other"), hookClaim("other", "data-db-0")}},
-		"release namespace":                       {docs: []string{namespacedStatefulSet(""), hookClaim("", "data-db-0")}},
-		"PVC without namespace":                   {docs: []string{namespacedStatefulSet("team"), hookClaim("", "data-db-0")}},
-		"namespace of the pod unset":              {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, forget: true},
+		"first replica":             {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
+		"last replica":              {docs: []string{namespacedStatefulSet("team"), hookClaim("other", "data-db-1")}, wantErr: clash("team", "data-db-1")},
+		"own and another namespace": {docs: []string{namespacedStatefulSet("team"), hookClaim("team", "data-db-0"), hookClaim("other", "data-db-0")}, wantErr: clash("team", "data-db-0")},
+		"no such replica":           {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-2")}},
+		"no replicas":               {docs: []string{strings.Replace(namespacedStatefulSet(""), "replicas: 2", "replicas: 0", 1), hookClaim("other", "data-db-0")}, wantErr: clash("compose-ns", "data-db-0")},
+		"same namespace":            {docs: []string{namespacedStatefulSet("other"), hookClaim("other", "data-db-0")}},
+		"release namespace":         {docs: []string{namespacedStatefulSet(""), hookClaim("", "data-db-0")}},
+		"PVC without namespace":     {docs: []string{namespacedStatefulSet("team"), hookClaim("", "data-db-0")}, wantErr: "StatefulSet db of namespace team uses PVC data-db-0, but manifests contain PVC data-db-0 of the release namespace; " + claimRemedy},
+		"namespace of the pod unset": {docs: []string{namespacedStatefulSet(""), hookClaim("other", "data-db-0")}, forget: true, wantErr: "StatefulSet db and PVC data-db-0 of namespace other in the manifests both map to PVC data-db-0, but the project does not record whether they use the same claim; " +
+			"convert the original chart again with this version of teachart, or set container.pod in x-kubernetes of the services of StatefulSet db"},
 		"original name of a renamed StatefulSet":  {docs: []string{renamed, hookClaim("other", "data-my.db-0")}},
-		"generated name of a renamed StatefulSet": {docs: []string{renamed, hookClaim("other", "data-my-db-0")}, wantErr: "StatefulSet my.db of namespace compose-ns uses PVC data-my-db-0, but manifests contain PVC data-my-db-0 of namespace other; " + claimRemedy},
+		"generated name of a renamed StatefulSet": {docs: []string{renamed, hookClaim("other", "data-my-db-0")}, wantErr: "StatefulSet my.db of namespace compose-ns (PVC data-my.db-0) and PVC data-my-db-0 of namespace other in the manifests (PVC data-my-db-0) both map to PVC data-my-db-0; " + claimNameRemedy},
 		"CronJob, original name":                  {docs: []string{renamed, cronJob("data-my.db-1")}},
-		"CronJob, generated name":                 {docs: []string{renamed, cronJob("data-my-db-1")}, wantErr: "and StatefulSet my.db both map to PVC data-my-db-1"},
+		"CronJob, generated name":                 {docs: []string{renamed, cronJob("data-my-db-1")}, wantErr: "CronJob two of namespace other (PVC data-my-db-1) and StatefulSet my.db of namespace compose-ns (PVC data-my.db-1) both map to PVC data-my-db-1; " + claimNameRemedy},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := produceOptions(t, strings.Join(tc.docs, ""), convert.Options{NoSymlinks: true})
@@ -464,6 +467,180 @@ func TestHookSecretOfAnotherNamespace(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, certificate, decode[core.Secret](t, render(t, r), "Secret/cert").Data["tls.crt"])
 			})
+		})
+	}
+}
+
+func namespacedHook(namespace, kind, name, hook, volume string) string {
+	body := "spec: {" + namespacedPod(volume) + "}"
+	version := "v1"
+	if kind == "Job" {
+		version, body = "batch/v1", "spec: {template: {spec: {restartPolicy: Never, "+namespacedPod(volume)+"}}}"
+	}
+	return hooked("helm.sh/hook: "+hook, namespacedDoc(namespace, version, kind, name, body))
+}
+
+func renderedHooks(t *testing.T, r *Result) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, r.Write(dir))
+	return hookDocuments(t, renderChart(t, dir))
+}
+
+func deploymentClaim(t *testing.T, docs map[string]string, name string) string {
+	t.Helper()
+	volumes := decode[apps.Deployment](t, docs, "Deployment/"+name).Spec.Template.Spec.Volumes
+	require.Len(t, volumes, 1)
+	require.NotNil(t, volumes[0].PersistentVolumeClaim)
+	return volumes[0].PersistentVolumeClaim.ClaimName
+}
+
+func claimVolumeOf(name string) string { return "persistentVolumeClaim: {claimName: " + name + "}" }
+
+func TestSharedClaims(t *testing.T) {
+	for _, namespace := range []string{"", "other"} {
+		for _, claim := range []string{"data", "data.v1"} {
+			for key, saved := range map[string]string{
+				"Job/clean@pre-delete": namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf(claim)),
+				"Pod/check@test":       namespacedHook(namespace, "Pod", "check", "test", claimVolumeOf(claim)),
+				"CronJob/backup":       namespacedCronJob(namespace, "backup", claimVolumeOf(claim)),
+			} {
+				t.Run(fmt.Sprintf("%q/%s/%s", namespace, claim, key), func(t *testing.T) {
+					docs := []string{namespacedDeployment(namespace, "web", claimVolumeOf(claim)), namespacedClaim(namespace, claim), saved}
+					convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+						require.NoError(t, err)
+						docs := renderedHooks(t, r)
+						require.Equal(t, claim, deploymentClaim(t, docs, "web"))
+						require.Contains(t, docs[key]+"\n", "claimName: "+claim+"\n")
+						require.Equal(t, []string{"PersistentVolumeClaim/" + claim}, claimsOf(docs))
+					})
+				})
+			}
+		}
+		t.Run(fmt.Sprintf("%q/StatefulSet", namespace), func(t *testing.T) {
+			docs := []string{namespacedDeployment(namespace, "web", claimVolumeOf("data-db-0")), namespacedStatefulSet(namespace),
+				namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf("data-db-0"))}
+			convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+				require.NoError(t, err)
+				docs := renderedHooks(t, r)
+				require.Equal(t, "data-db-0", deploymentClaim(t, docs, "web"))
+				require.Len(t, claimsOf(docs), 1)
+			})
+		})
+	}
+
+	t.Run("applications of two namespaces", func(t *testing.T) {
+		docs := []string{namespacedDeployment("", "web", claimVolumeOf("data")), namespacedClaim("", "data"),
+			namespacedDeployment("other", "api", claimVolumeOf("data")), namespacedClaim("other", "data")}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, r *Result, err error) {
+			require.NoError(t, err)
+			docs := renderedHooks(t, r)
+			require.NotEqual(t, deploymentClaim(t, docs, "web"), deploymentClaim(t, docs, "api"))
+			require.ElementsMatch(t, []string{"PersistentVolumeClaim/data", "PersistentVolumeClaim/data-1"}, claimsOf(docs))
+		})
+	})
+
+	t.Run("different names with one generated name", func(t *testing.T) {
+		docs := []string{namespacedDeployment("", "web", claimVolumeOf("data.v1")), namespacedDeployment("", "api", claimVolumeOf("data-v1"))}
+		convertBack(t, convert.Options{}, docs, func(t *testing.T, _ *Result, err error) {
+			require.ErrorContains(t, err, "service web of namespace compose-ns (PVC data.v1)")
+			require.ErrorContains(t, err, "service api of namespace compose-ns (PVC data-v1)")
+			require.ErrorContains(t, err, "both map to PVC data-v1; "+claimNameRemedy)
+		})
+	})
+
+	t.Run("claim split by an unused PVC of another namespace", func(t *testing.T) {
+		p := produce(t, namespacedClaim("other", "data-db-0")+namespacedDeployment("", "web", claimVolumeOf("data-db-0"))+namespacedStatefulSet(""))
+		_, err := Convert(p, "")
+		require.EqualError(t, err, "service web of namespace compose-ns and StatefulSet db of namespace compose-ns share PVC data-db-0, but would get the PVCs data-db-0-1 and data-db-0; "+claimRemedy)
+	})
+
+	t.Run("install Job falls back for a claim of a delete hook", func(t *testing.T) {
+		p := produce(t, namespacedDeployment("other", "api", claimVolumeOf("data"))+withAccount("seed", hookJob("seed", "post-install", claimVolumeOf("data")))+
+			namespacedHook("other", "Job", "clean", "pre-delete", claimVolumeOf("data")))
+		r, err := Convert(p, "")
+		require.NoError(t, err)
+		docs := renderedHooks(t, r)
+		require.Contains(t, docs, "Job/seed")
+		require.Equal(t, "data", deploymentClaim(t, docs, "api"))
+		require.Contains(t, docs["Job/seed"], "claimName: data-1")
+	})
+}
+
+func TestClaimsWithoutSources(t *testing.T) {
+	web := namespacedDeployment("", "web", claimVolumeOf("data"))
+	clean := func(namespace string) string {
+		return namespacedHook(namespace, "Job", "clean", "pre-delete", claimVolumeOf("data"))
+	}
+	const unknown = "the project does not record whether they use the same claim; convert the original chart again with this version of teachart, or set "
+	for name, tc := range map[string]struct {
+		docs []string
+		want string
+	}{
+		"release namespace":      {docs: []string{web, clean("")}},
+		"StatefulSet":            {docs: []string{namespacedDeployment("", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}},
+		"known other namespace":  {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data")), namespacedDeployment("", "api", noVolume), clean("other")}},
+		"CronJob":                {docs: []string{web, namespacedCronJob("", "backup", claimVolumeOf("data"))}},
+		"different namespaces":   {docs: []string{web, clean("other")}, want: "Job clean of namespace other and service web of namespace compose-ns both map to PVC data; " + claimRemedy},
+		"StatefulSet of another": {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data-db-0")), namespacedStatefulSet("")}, want: "service web of namespace other and StatefulSet db of namespace compose-ns both map to PVC data-db-0; " + claimRemedy},
+		"unknown release":        {docs: []string{web, namespacedDeployment("other", "api", noVolume), clean("")}, want: unknown + "namespace in x-kubernetes of the project"},
+		"release only in an upgrade Job": {docs: []string{namespacedDeployment("other", "web", claimVolumeOf("data")), hookJob("migrate", "pre-upgrade", noVolume), clean("")},
+			want: unknown + "namespace in x-kubernetes of the project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := produce(t, strings.Join(tc.docs, ""))
+			delete(p.Extensions[xkube.Key].(object), "namespace")
+			for _, volume := range p.Volumes {
+				ext := volume.Extensions[xkube.Key].(object)
+				delete(ext, "claim")
+				delete(ext, "claimName")
+			}
+			_, err := Convert(p, "")
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	job := object{"apiVersion": "batch/v1", "kind": "Job", "metadata": object{"name": "clean", "annotations": object{hookAnnotation: "pre-delete"}},
+		"spec": object{"template": object{"spec": object{"volumes": []any{object{"name": "v", "persistentVolumeClaim": object{"claimName": "data"}}}}}}}
+	service := func(volume string) types.ServiceConfig {
+		return types.ServiceConfig{Image: "nginx", Volumes: []types.ServiceVolumeConfig{{Type: "volume", Source: volume, Target: "/data"}}}
+	}
+	for name, tc := range map[string]struct {
+		project, web, api object
+		want              string
+	}{
+		"nothing recorded": {want: unknown + "namespace in x-kubernetes of the project and claim in x-kubernetes of volume data"},
+		"claimName":        {web: object{"claimName": "data"}, api: object{"claimName": "data"}},
+		"claim":            {project: object{"namespace": "apps"}, web: object{"claim": object{"namespace": "apps", "name": "data"}}},
+		"other claim":      {project: object{"namespace": "apps"}, web: object{"claim": object{"namespace": "team", "name": "data"}}, want: "both map to PVC data; " + claimRemedy},
+	} {
+		t.Run("hand-written/"+name, func(t *testing.T) {
+			extension := object{"manifests": []any{job}}
+			maps.Copy(extension, tc.project)
+			p := &types.Project{Name: "demo", Extensions: types.Extensions{xkube.Key: extension},
+				Services: types.Services{"web": service("data"), "api": service("cache")},
+				Volumes:  types.Volumes{"data": {}, "cache": {}}}
+			for volume, ext := range map[string]object{"data": tc.web, "cache": tc.api} {
+				if ext != nil {
+					p.Volumes[volume] = types.VolumeConfig{Extensions: types.Extensions{xkube.Key: ext}}
+				}
+			}
+			r, err := Convert(p, "")
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			docs := renderedHooks(t, r)
+			require.Equal(t, "data", deploymentClaim(t, docs, "web"))
+			if tc.api != nil {
+				require.Equal(t, "data", deploymentClaim(t, docs, "api"))
+				require.Equal(t, []string{"PersistentVolumeClaim/data"}, claimsOf(docs))
+			}
 		})
 	}
 }

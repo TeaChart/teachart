@@ -501,7 +501,7 @@ services:
     - {type: tmpfs, target: /ram, tmpfs: {mode: 1023}}
     - {type: bind, source: /var/log/web, target: /host, bind: {}}
 volumes:
-  web-data: {}
+  web-data: {x-kubernetes: {claim: {namespace: default, name: web-data}}}
 `,
 		},
 		{

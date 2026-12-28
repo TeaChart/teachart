@@ -46,12 +46,17 @@ type builder struct {
 	persistence object
 	volumes     map[string]xkube.Volume
 	services    map[string]object
-	claims      map[string]string
-	claimNames  map[string]string
-	resources   map[string]string
-	manifests   map[string]manifestSource
-	tlsSecrets  []tlsSecret
-	preserved   map[string]bool
+	// claims are keyed by the source of the volume, and knownClaims by name.
+	claims           map[string]*claimUse
+	knownClaims      map[string]bool
+	releaseNamespace string
+	// otherNamespaces are those that manifests name, which are never that of the release.
+	otherNamespaces map[string]bool
+	sets            map[string]recordedSet
+	resources       map[string]string
+	manifests       map[string]manifestSource
+	tlsSecrets      []tlsSecret
+	preserved       map[string]bool
 	// hookClaims are the hook PVCs in the manifests by name. ordinaryClaims lose their hook, and
 	// preInstallClaims keep only pre-install.
 	hookClaims       map[string][]object
@@ -193,7 +198,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		units: map[string]*unit{}, replicas: map[string]bool{}, services: map[string]object{},
 		resources: map[string]string{}, manifests: map[string]manifestSource{},
 		preserved:   map[string]bool{},
-		persistence: object{}, volumes: map[string]xkube.Volume{}, claims: map[string]string{},
+		persistence: object{}, volumes: map[string]xkube.Volume{}, claims: map[string]*claimUse{}, knownClaims: map[string]bool{},
 	}
 	for _, key := range slices.Sorted(maps.Keys(project.Volumes)) {
 		v, err := xkube.DecodeVolume(key, project.Volumes[key].Extensions)
@@ -213,10 +218,7 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 	if err := b.plan(); err != nil {
 		return nil, err
 	}
-	if err := b.checkClaimNames(); err != nil {
-		return nil, err
-	}
-	if err := b.checkSavedClaims(); err != nil {
+	if err := b.readNamespaces(); err != nil {
 		return nil, err
 	}
 	if err := b.readTLSSecrets(); err != nil {
@@ -231,6 +233,9 @@ func Convert(project *types.Project, renderDir string) (*Result, error) {
 		if err := b.workload(u); err != nil {
 			return nil, fmt.Errorf("services.%s: %w", u.key, err)
 		}
+	}
+	if err := b.checkClaims(); err != nil {
+		return nil, err
 	}
 	for i, m := range b.restoredManifests() {
 		file := fmt.Sprintf("templates/manifest.%d.yaml", i)

@@ -737,7 +737,9 @@ func TestInstallHookFallback(t *testing.T) {
 	hookClaim := func(namespace, hooks string) string {
 		return hooked("helm.sh/hook: "+hooks, namespacedClaim(namespace, "data"))
 	}
-	const hookClaimErr = "volume data and a hook in the manifests both map to PVC data"
+	const hookClaimErr = " of namespace compose-ns uses PVC data, but manifests contain PVC data of namespace other; " + claimRemedy
+	const setClaimErr = "service migrate of namespace compose-ns and StatefulSet db of namespace other both map to PVC data-db-1; " + claimRemedy
+	const renamedSetErr = "service migrate of namespace compose-ns (PVC data-my-db-1) and StatefulSet my.db of namespace other (PVC data-my.db-1) both map to PVC data-my-db-1; " + claimNameRemedy
 	const settingsVolume, loginVolume = "configMap: {name: settings}", "secret: {secretName: login}"
 	for name, tc := range map[string]struct {
 		docs     []string
@@ -751,8 +753,8 @@ func TestInstallHookFallback(t *testing.T) {
 		"absent PVC of pre-install Job":        {docs: []string{namespacedDeployment("other", "api", data), hookIn("pre-install", data)}, reversed: true},
 		"absent PVC of post-install Job":       {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data)}, reversed: true},
 		"PVC only in the other namespace":      {docs: []string{namespacedDeployment("other", "api", data), hookIn("post-install", data), namespacedClaim("other", "data")}},
-		"PVC of a StatefulSet":                 {docs: []string{namespacedStatefulSet("other"), hookIn("post-install", "persistentVolumeClaim: {claimName: data-db-1}")}},
-		"PVC of a renamed StatefulSet":         {docs: []string{strings.Replace(namespacedStatefulSet("other"), "name: db", "name: my.db", 1), hookIn("post-install", "persistentVolumeClaim: {claimName: data-my-db-1}")}},
+		"PVC of a StatefulSet":                 {docs: []string{namespacedStatefulSet("other"), hookIn("post-install", "persistentVolumeClaim: {claimName: data-db-1}")}, wantErr: setClaimErr},
+		"PVC of a renamed StatefulSet":         {docs: []string{strings.Replace(namespacedStatefulSet("other"), "name: db", "name: my.db", 1), hookIn("post-install", "persistentVolumeClaim: {claimName: data-my-db-1}")}, wantErr: renamedSetErr},
 		"ConfigMap of a CronJob":               {docs: []string{cronJob(settingsVolume), hookIn("post-install", settingsVolume), config("a"), in("other", config("b"))}},
 		"Secret of a CronJob":                  {docs: []string{cronJob(loginVolume), hookIn("post-install", loginVolume), password("a"), in("other", password("b"))}},
 		"ConfigMap of a hook":                  {docs: []string{hookIn("post-install", settingsVolume), config("a"), in("other", hooked("helm.sh/hook: pre-upgrade", config("b")))}},
@@ -764,7 +766,7 @@ func TestInstallHookFallback(t *testing.T) {
 		"hook PVC, post-install Job":           {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-install")}, wantErr: hookClaimErr},
 		"PVC of a delete hook":                 {docs: []string{hookIn("post-install", data), hookClaim("other", "pre-delete")}, wantErr: hookClaimErr},
 		"hook PVC and ordinary PVC of the Job": {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data"), hookClaim("other", "post-install")}, wantErr: hookClaimErr},
-		"hook PVCs in both namespaces":         {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), hookClaim("other", "post-install")}, wantErr: "service migrate uses PVC data, but manifests contain hook PVCs data of the release namespace and namespace other; " + claimRemedy},
+		"hook PVCs in both namespaces":         {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), hookClaim("other", "post-install")}, wantErr: "service migrate" + hookClaimErr},
 		"hook PVC of the Job":                  {docs: []string{hookIn("pre-install", data), hookClaim("", "pre-install"), namespacedClaim("other", "data")}, restored: true},
 		"PVC of the same namespace":            {docs: []string{namespacedDeployment("", "api", data), hookIn("post-install", data), namespacedClaim("", "data")}, restored: true},
 		"PVC with another generated name":      {docs: []string{namespacedDeployment("other", "api", "persistentVolumeClaim: {claimName: data.v1}"), hookIn("post-install", "persistentVolumeClaim: {claimName: data.v1}"), namespacedClaim("", "data.v1")}, restored: true},

@@ -78,25 +78,16 @@ func (b *builder) source(name string) string {
 	return filepath.Clean(file)
 }
 
-func (b *builder) claim(p *podVolumes, key, source string, v xkube.Volume) (string, error) {
-	if name := p.claims[source]; name != "" {
-		return name, nil
-	}
+func (b *builder) claim(p *podVolumes, u *unit, key, source string, v xkube.Volume) string {
 	name := cmp.Or(v.ClaimName, dns(key))
-	other, ok := b.claims[name]
-	if named := b.claimNames[name]; ok && other != source || named != "" && "volume:"+named != source {
-		return "", fmt.Errorf("multiple volumes map to PVC %s; claims from different namespaces cannot have the same name in one chart", name)
+	b.useVolume(p.owner, u, key, source, name, v)
+	if volumeName := p.claims[source]; volumeName != "" {
+		return volumeName
 	}
 	volumeName := p.allocate(name)
 	p.claims[source] = volumeName
-	exists := ok
-	if !ok {
-		var err error
-		if exists, err = b.usesHookClaim(p.owner, key, name, v); err != nil {
-			return "", err
-		}
-		b.claims[name] = source
-	}
+	exists := b.knownClaims[name] || b.usesHookClaim(p.owner, name, v)
+	b.knownClaims[name] = true
 	if !exists {
 		if len(v.AccessModes) == 0 {
 			v.AccessModes = []string{"ReadWriteOnce"}
@@ -126,45 +117,10 @@ spec:
 `, name, indent(2, b.yaml(object{"accessModes": v.AccessModes})), key, v.StorageClassName != nil)
 	}
 	p.list = append(p.list, object{"name": volumeName, "persistentVolumeClaim": object{"claimName": name}})
-	return volumeName, nil
+	return volumeName
 }
 
 const maxFile = 1 << 20
-
-// checkClaimNames maps the claims that manifests refer to by name to their volumes, which may be mounted
-// only by services outside the chart.
-func (b *builder) checkClaimNames() error {
-	b.claimNames = map[string]string{}
-	for _, key := range slices.Sorted(maps.Keys(b.volumes)) {
-		name := b.volumes[key].ClaimName
-		if name == "" {
-			continue
-		}
-		if other := b.claimNames[name]; other != "" {
-			return fmt.Errorf("volumes %s and %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", other, key, name)
-		}
-		b.claimNames[name] = key
-	}
-	for _, key := range slices.Sorted(maps.Keys(b.project.Services)) {
-		ext, err := xkube.DecodeService(key, b.project.Services[key].Extensions)
-		if err != nil {
-			return err
-		}
-		s := ext.StatefulSet
-		if s == nil {
-			continue
-		}
-		for _, template := range s.VolumeClaimTemplates {
-			for ordinal := range max(s.Replicas, s.Ordinal+1) {
-				name := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], dns(s.Name), ordinal)
-				if volume := b.claimNames[name]; volume != "" {
-					return fmt.Errorf("volume %s and StatefulSet %s both map to PVC %s; claims from different namespaces cannot have the same name in one chart", volume, s.Name, name)
-				}
-			}
-		}
-	}
-	return nil
-}
 
 func readFile(name string) ([]byte, error) {
 	f, err := os.Open(name)
@@ -400,8 +356,8 @@ func (b *builder) bind(p *podVolumes, mount object, file string) error {
 			b.warn(convert.WarningNotice, "%s: existing contents of %s will not be copied to the PVC", p.owner.key, slash(file))
 		}
 	}
-	mount["name"], err = b.claim(p, dns(p.owner.name+"-"+filepath.Base(file)), file, xkube.Volume{})
-	return err
+	mount["name"] = b.claim(p, p.owner, dns(p.owner.name+"-"+filepath.Base(file)), file, xkube.Volume{})
+	return nil
 }
 
 func fileTarget(source, target string, secret bool) string {
@@ -529,16 +485,7 @@ func (b *builder) mounts(p *podVolumes, u *unit) ([]object, error) {
 			} else if template := p.templates[v.Source]; template != "" {
 				mount["name"] = template
 			} else {
-				volume := b.volumes[v.Source]
-				if err := b.checkHookClaims(u, volume); err != nil {
-					return nil, err
-				}
-				b.warnRenamedClaim(u.key, cmp.Or(u.podNamespace(), p.owner.podNamespace()), cmp.Or(volume.ClaimName, v.Source), cmp.Or(volume.ClaimName, dns(v.Source)))
-				name, err := b.claim(p, v.Source, "volume:"+v.Source, volume)
-				if err != nil {
-					return nil, err
-				}
-				mount["name"] = name
+				mount["name"] = b.claim(p, u, v.Source, volumeSource(v.Source), b.volumes[v.Source])
 			}
 		default:
 			b.warn(convert.WarningSkip, "%s: skipped %s volume at %s", u.key, v.Type, target)

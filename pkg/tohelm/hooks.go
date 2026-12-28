@@ -24,7 +24,6 @@ const (
 
 	defaultAccount = "default"
 	accountRemedy  = "convert the original chart again with this version of teachart, or adjust the ServiceAccount yourself"
-	claimRemedy    = "claims from different namespaces cannot have the same name in one chart, rename one in the original chart and convert it again"
 )
 
 // splitAnnotation returns the sorted values of a list in an annotation of m.
@@ -66,7 +65,7 @@ func (b *builder) readHooks() {
 			if !slices.Contains(hooks, hookPreInstall) {
 				continue
 			}
-			for _, claim := range podClaims(jobPod(m)) {
+			for _, claim := range convert.ManifestClaims(m) {
 				b.installJobClaims[claim] = true
 			}
 		}
@@ -78,148 +77,6 @@ func jobPod(m object) object {
 	template, _ := spec["template"].(object)
 	pod, _ := template["spec"].(object)
 	return pod
-}
-
-func podClaims(pod object) []string {
-	var claims []string
-	volumes, _ := pod["volumes"].([]any)
-	for _, item := range volumes {
-		volume, _ := item.(object)
-		source, _ := volume["persistentVolumeClaim"].(object)
-		if claim, _ := source["claimName"].(string); claim != "" {
-			claims = append(claims, claim)
-		}
-	}
-	return claims
-}
-
-func manifestNamespace(m object) string {
-	meta, _ := m["metadata"].(object)
-	namespace, _ := meta["namespace"].(string)
-	return namespace
-}
-
-// claimNamespaces returns the sorted namespaces of the claims, with "" for that of the release.
-func claimNamespaces(claims []object) []string {
-	var namespaces []string
-	for _, m := range claims {
-		namespaces = append(namespaces, manifestNamespace(m))
-	}
-	slices.Sort(namespaces)
-	return slices.Compact(namespaces)
-}
-
-func describeNamespaces(namespaces ...string) string {
-	var names []string
-	for _, namespace := range namespaces {
-		if namespace == "" {
-			names = append(names, "the release namespace")
-		} else {
-			names = append(names, "namespace "+namespace)
-		}
-	}
-	return strings.Join(names, " and ")
-}
-
-// checkSavedClaims rejects a claim of another namespace even if the namespace of the Job or Pod has none,
-// because the user may have created that one.
-func (b *builder) checkSavedClaims() error {
-	claims := map[string][]object{}
-	for _, m := range b.top.Manifests {
-		if m["kind"] == "PersistentVolumeClaim" {
-			meta, _ := m["metadata"].(object)
-			name, _ := meta["name"].(string)
-			claims[name] = append(claims[name], m)
-		}
-	}
-	for _, m := range b.top.Manifests {
-		var pod object
-		switch m["kind"] {
-		case "Job":
-			pod = jobPod(m)
-		case "CronJob":
-			spec, _ := m["spec"].(object)
-			template, _ := spec["jobTemplate"].(object)
-			pod = jobPod(template)
-		case "Pod":
-			pod, _ = m["spec"].(object)
-		}
-		meta, _ := m["metadata"].(object)
-		own := manifestNamespace(m)
-		for _, claim := range podClaims(pod) {
-			others := slices.DeleteFunc(claimNamespaces(claims[claim]), func(namespace string) bool { return namespace == own })
-			if len(others) > 0 {
-				return fmt.Errorf("%s %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",
-					m["kind"], meta["name"], describeNamespaces(own), claim, claim, describeNamespaces(others...), claimRemedy)
-			}
-			b.warnRenamedClaim(fmt.Sprintf("%s %s", m["kind"], meta["name"]), own, claim, claim)
-		}
-	}
-	return nil
-}
-
-// warnRenamedClaim expects the original and the generated name of the claim that the user mounts, and ""
-// for a namespace that the project does not record.
-func (b *builder) warnRenamedClaim(user, namespace, original, generated string) {
-	for _, key := range slices.Sorted(maps.Keys(b.units)) {
-		u := b.units[key]
-		s := u.ext.StatefulSet
-		if u.key != key || s == nil || u.name == s.Name {
-			continue
-		}
-		own, _, _ := strings.Cut(u.statefulSource(), "/")
-		if namespace != "" && own != "" && namespace != own {
-			continue
-		}
-		for _, template := range s.VolumeClaimTemplates {
-			for ordinal := range max(s.Replicas, s.Ordinal+1) {
-				name := template["metadata"].(object)["name"]
-				renamed := fmt.Sprintf("%s-%s-%d", name, u.name, ordinal)
-				if original == fmt.Sprintf("%s-%s-%d", name, s.Name, ordinal) && generated != renamed {
-					b.warn(convert.WarningSkip, "%s: PVC %s is no longer a claim of StatefulSet %s, which is renamed to %s and uses PVC %s instead; if they shared the claim, they no longer do, rename the StatefulSet in the original chart and convert it again",
-						user, original, s.Name, u.name, renamed)
-				}
-			}
-		}
-	}
-}
-
-func (u *unit) podNamespace() string {
-	namespace, _, ok := strings.Cut(u.ext.Container.Pod, "/")
-	if !ok {
-		return ""
-	}
-	return namespace
-}
-
-func (b *builder) checkHookClaims(u *unit, v xkube.Volume) error {
-	namespaces := claimNamespaces(b.hookClaims[v.ClaimName])
-	if len(namespaces) < 2 || ordinaryVolume(v) {
-		return nil
-	}
-	return fmt.Errorf("service %s uses PVC %s, but manifests contain hook PVCs %s of %s; %s",
-		u.key, v.ClaimName, v.ClaimName, describeNamespaces(namespaces...), claimRemedy)
-}
-
-// checkStatefulSetClaims skips hook claims without a namespace, because the project does not record
-// whether the StatefulSet was in the release namespace.
-func (b *builder) checkStatefulSetClaims(u *unit) error {
-	s := u.ext.StatefulSet
-	own, _, _ := strings.Cut(u.statefulSource(), "/")
-	if own == "" {
-		return nil
-	}
-	for _, template := range s.VolumeClaimTemplates {
-		for ordinal := range s.Replicas {
-			claim := fmt.Sprintf("%s-%s-%d", template["metadata"].(object)["name"], u.name, ordinal)
-			others := slices.DeleteFunc(claimNamespaces(b.hookClaims[claim]), func(namespace string) bool { return namespace == "" || namespace == own })
-			if len(others) > 0 {
-				return fmt.Errorf("StatefulSet %s of %s uses PVC %s, but manifests contain PVC %s of %s; %s",
-					s.Name, describeNamespaces(own), claim, claim, describeNamespaces(others...), claimRemedy)
-			}
-		}
-	}
-	return nil
 }
 
 // ordinaryVolume reports whether the volume has the spec of an ordinary claim, which the original chart
@@ -338,16 +195,10 @@ func (b *builder) renameHookedJobs(names map[string]string) {
 }
 
 // usesHookClaim reports whether the manifests contain the claim of the volume.
-func (b *builder) usesHookClaim(u *unit, key, name string, v xkube.Volume) (bool, error) {
+func (b *builder) usesHookClaim(u *unit, name string, v xkube.Volume) bool {
 	claims := b.hookClaims[name]
-	if len(claims) == 0 {
-		return false, nil
-	}
-	if v.ClaimName != name {
-		return false, fmt.Errorf("volume %s and a hook in the manifests both map to PVC %s; if they are the same claim, set claimName to %s in x-kubernetes of the volume", key, name, name)
-	}
-	if ordinaryVolume(v) {
-		return false, nil
+	if len(claims) == 0 || ordinaryVolume(v) {
+		return false
 	}
 	switch {
 	case !slices.ContainsFunc(claims, func(m object) bool { return !lastingClaim(m) }):
@@ -358,7 +209,7 @@ func (b *builder) usesHookClaim(u *unit, key, name string, v xkube.Volume) (bool
 		b.ordinaryClaims[name] = true
 		b.warn(convert.WarningNotice, "PVC %s: removed its Helm hook, because %s needs the claim outside of that hook", name, u.key)
 	}
-	return true, nil
+	return true
 }
 
 func isPreInstall(m object) bool { return slices.Contains(manifestHooks(m), hookPreInstall) }
