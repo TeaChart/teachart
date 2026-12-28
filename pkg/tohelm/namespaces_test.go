@@ -730,4 +730,45 @@ func TestClaimsWithoutSources(t *testing.T) {
 			})
 		}
 	}
+
+	for saved, tc := range map[string]struct{ release, other string }{
+		"Job clean":   {namespacedHook("", "Job", "clean", "pre-delete", claimVolumeOf("data.v1")), namespacedHook("other", "Job", "clean", "pre-delete", claimVolumeOf("data.v1"))},
+		"PVC data.v1": {hooked("helm.sh/hook: post-upgrade", namespacedClaim("", "data.v1")), hooked("helm.sh/hook: post-upgrade", namespacedClaim("other", "data.v1"))},
+	} {
+		where := " of the release namespace"
+		if strings.HasPrefix(saved, "PVC") {
+			where += " in the manifests"
+		}
+		warning := "service web of namespace compose-ns: volume data.v1 maps to PVC data-v1, but " + saved + where + " keeps PVC data.v1, so they may no longer share the claim; " +
+			"if they do share it, set claimName to data.v1 in x-kubernetes of the volume, or convert the original chart again with this version of teachart"
+		for name, variant := range map[string]struct {
+			doc       string
+			claimName bool
+			want      []string
+		}{
+			"same namespace":      {doc: tc.release, want: []string{warning}},
+			"different namespace": {doc: tc.other},
+			"claimName":           {doc: tc.release, claimName: true},
+		} {
+			t.Run("changed name/"+saved+"/"+name, func(t *testing.T) {
+				p := produce(t, namespacedDeployment("", "web", claimVolumeOf("data.v1"))+variant.doc)
+				delete(p.Extensions[xkube.Key].(object), "namespace")
+				ext := p.Volumes["data.v1"].Extensions[xkube.Key].(object)
+				delete(ext, "claim")
+				delete(ext, "claimName")
+				if variant.claimName {
+					ext["claimName"] = "data.v1"
+				}
+				r, err := Convert(p, "")
+				require.NoError(t, err)
+				var got []string
+				for _, message := range messagesOf(r, convert.WarningSkip) {
+					if strings.Contains(message, "PVC") {
+						got = append(got, message)
+					}
+				}
+				require.Equal(t, variant.want, got)
+			})
+		}
+	}
 }

@@ -252,6 +252,11 @@ func (b *builder) sameNamespace(x, y *claimUse) (same, known bool) {
 func (b *builder) checkClaims() error {
 	uses, claims := b.manifestClaims()
 	volumes, sets := b.volumeClaims(), b.statefulSetClaims()
+	for _, volume := range volumes {
+		for _, saved := range slices.Concat(uses, claims) {
+			b.warnRenamedVolume(volume, saved)
+		}
+	}
 	uses = slices.Concat(uses, volumes, sets)
 	for i, x := range uses {
 		for _, y := range uses[i+1:] {
@@ -410,6 +415,16 @@ func (b *builder) unknownOrSplitClaims(x, y *claimUse) error {
 		return fmt.Errorf("%s and %s share PVC %s, but would get the PVCs %s and %s; %s", x, y, x.source, x.name, y.name, claimRemedy)
 	}
 	return nil
+}
+
+// warnRenamedVolume covers projects that do not record the PVC, where the volume key can be its original name.
+func (b *builder) warnRenamedVolume(volume, saved *claimUse) {
+	same, known := b.sameNamespace(volume, saved)
+	if !b.unnamedVolume(volume) || volume.source != saved.source || volume.name == saved.name || known && !same {
+		return
+	}
+	b.warn(convert.WarningSkip, "%s: volume %s maps to PVC %s, but %s keeps PVC %s, so they may no longer share the claim; if they do share it, set claimName to %s in x-kubernetes of the volume, or convert the original chart again with this version of teachart",
+		volume, volume.volume, volume.name, saved, saved.name, saved.name)
 }
 
 // warnRenamedSet also warns if the project does not record the namespaces.

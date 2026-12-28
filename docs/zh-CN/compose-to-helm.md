@@ -137,6 +137,7 @@ x-kubernetes:
 如果因为没有记录命名空间而转换失败，请用当前版本的 teachart 重新转换原 chart，或手动添加报错信息中指出的字段。
 `manifests` 中未写命名空间的资源，只有在已知发行版的命名空间时才能与 `claim` 比较，因此可能需要同时设置卷的 `claim` 和顶层 `namespace`。
 如果卷没有任何命名空间信息，将 `claimName` 设为该 PVC 名即可。如果两个卷对应同一个 PVC，请为两个卷都设置。
+如果没有 `claim` 和 `claimName` 的卷因名称规范化而改变了 PVC 名（例如 `data.v1` 变为 `data-v1`），而保存的工作负载或 `manifests` 中的 PVC 仍使用原名，teachart 会警告它们可能不再共用数据；带 `--strict` 时转换失败。
 
 为避免重名，teachart 在 `<workload>-<container>` 后追加 `-inherited-env-<hash>`。
 哈希取工作负载名、一个 NUL 字节和容器名依次拼接后计算出的 SHA-256 的前 12 个十六进制字符。

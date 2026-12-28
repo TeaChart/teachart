@@ -138,6 +138,7 @@ Projects from older versions and hand-written projects can lack `claim` and the 
 If the conversion fails because the namespaces are not recorded, convert the original chart again with this version of teachart, or add the fields that the error names by hand.
 A resource in `manifests` without a namespace can be compared with `claim` only if the release namespace is known, so you may need both `claim` on the volume and the top-level `namespace`.
 For a volume without namespace information, setting `claimName` to the PVC name is enough. If two volumes stand for the same PVC, set it on both.
+If normalization changes the PVC name of a volume without `claim` and `claimName`, such as `data.v1` to `data-v1`, while a saved workload or a PVC in `manifests` keeps the original name, teachart warns that they may no longer share data, and `--strict` fails.
 
 To avoid name collisions, teachart appends `-inherited-env-<hash>` to `<workload>-<container>`.
 The hash is the first 12 hex digits of SHA-256 over the workload name, a NUL byte and the container name.
