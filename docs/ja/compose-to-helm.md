@@ -63,7 +63,7 @@ helm upgrade demo ./demo-helm -n demo --set services.web.env.MESSAGE=changed --w
 | `deploy.resources.limits` / `reservations` | CPU とメモリの `resources.limits` / `requests` |
 | 匿名ボリューム | マウントごとに個別の `emptyDir` を作成して通知 |
 | `x-kubernetes.emptyDir: true` が付いた名前付きボリューム | Pod 内で共有する `emptyDir` として復元。Compose 専用のサービスとその依存関係はストレージの種類に影響しない |
-| 通常の名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗 |
+| 通常の名前付きボリューム | Compose のボリュームキーを DNS ラベルに正規化して PVC 名に使用（`db_data` は `db-data`）。既定のアクセスモードは `ReadWriteOnce`。異なるキーが正規化後に同じ PVC 名になると変換に失敗（[`claimName`](#x-kubernetes) で一つの PVC を共有する場合を除く） |
 | プロジェクト内のファイルや TeaChart のレンダリング先のファイル・ディレクトリのバインドマウント | 同じマウント先に読み取り専用の ConfigMap を配置。ファイルごとに 1 キー |
 | 存在しないパスを含む、プロジェクト内のその他のディレクトリ | PVC `<service>-<directory>`。同じ Pod 内では同じマウント元の PVC を共有。既存データはコピーしない |
 | `/etc/localtime` などプロジェクト外のバインド元 | ノード上の読み取り専用 `hostPath` に変換して通知。Docker ソケットのマウントはスキップ |
@@ -120,18 +120,23 @@ x-kubernetes:
 | `services.<name>.x-kubernetes.statefulSet.volumes` | Compose ボリューム名が `<claim>-<set>-<ordinal>` と異なる場合、ボリューム要求テンプレート名との対応を記録 |
 | `volumes.<name>.x-kubernetes` | `accessModes`（リスト）、`size`、`storageClassName` で PVC の既定値を設定。`storageClassName` に空文字列を明示するとクラスを使わない |
 | 同じボリューム | `emptyDir` は任意の真偽値（既定値 `false`）。`true` の場合は Pod 内の `emptyDir` として復元 |
-| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob やフックの Job がその PVC を使う場合、またはフックが付いた PVC をサービスがマウントする場合に、teachart が設定する。保存されたほかの Job や Pod（`pre-delete` の Job やテスト用の Pod など）が、同じ名前空間のアプリケーションと PVC を共有する場合にも設定する（StatefulSet の PVC を除く）。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する |
-| 同じボリューム | `claim` は元の PVC を `namespace` と `name` で記録する（例：`claim: {namespace: other, name: data-db-0}`）。Helm → Compose は、`volumeClaimTemplates` によるものを除き、PVC に由来するすべてのボリュームに書き込む。teachart はこれを使って PVC を区別する。PVC 名の指定には使わない |
+| 同じボリューム | `claimName` は任意で、PVC 名を指定する。省略時はボリュームのキーから名前を決める。復元する CronJob やフックの Job がその PVC を使う場合、またはフックが付いた PVC をサービスがマウントする場合に、teachart が設定する。保存されたほかの Job や Pod（`pre-delete` の Job やテスト用の Pod など）が、同じ名前空間のアプリケーションと PVC を共有する場合にも設定する（StatefulSet の PVC を除く）。CronJob がスキップされ、どのサービスもマウントしないボリュームにも設定する。`claimName` が同じボリュームは、`claim` も同じか、どちらにも名前空間の情報がなければ、一つの PVC を共有する。サイズとアクセスモードは最初のボリュームのものを使う |
+| 同じボリューム | `claim` は元の PVC を `namespace` と `name`（どちらも必須）で記録する（例：`claim: {namespace: other, name: data-db-0}`）。Helm → Compose は、`volumeClaimTemplates` によるものを除き、PVC に由来するすべてのボリュームに書き込む。teachart はこれを使って PVC を区別する。PVC 名の指定には使わない |
 | トップレベルの `x-kubernetes.namespace` | 元のリリースの名前空間。`manifests` で名前空間を省略したリソースはここに属する。プロジェクトに PVC のボリューム、`volumeClaimTemplates`、`manifests` のいずれかがある場合に Helm → Compose が書き込む。生成するチャートの名前空間の指定には使わない |
 
 プロジェクトを Helm に戻すときは、生成時と同じか、より新しいバージョンの teachart を使ってください。古いバージョンは `composeOnlyHealthcheck`、`tlsSecrets`、`hook`、`claim`、トップレベルの `namespace` などの新しいフィールドを認識できず、エラーになります。
+teachart の更新後、最初の差分表示やアップグレードのプレビューには、追加された `claim`、`claimName`、`namespace` フィールドが一度だけ表示されます。ボリュームは再作成されません。
 
 古いバージョンで生成したプロジェクトや手書きのプロジェクトには、`claim` とトップレベルの `namespace` がないことがあります。その場合に PVC の名前が重複すると、teachart は次のように判断します。
 
 - サービスに記録された Pod の名前空間を比較します。同じ名前空間の PVC はこれまでどおり共有し、名前空間が異なれば変換はエラーで終了します。
 - すべての Pod が一つの名前空間にあり、`manifests` にその名前空間が明記されていなければ、それをリリースの名前空間とみなします。そのため、名前空間が一つだけの古いプロジェクトは、通常そのまま変換できます。
 - ボリュームに名前空間の情報がなくても、同じ名前を `claimName` に指定していれば、同一の PVC であると明示したものとみなします。
-- それ以外で同一の PVC かどうかを判断できない場合、変換はエラーで終了します。このバージョンの teachart で元のチャートを変換し直すか、ボリュームに `claim` を手動で追加してください。
+- それ以外で同一の PVC かどうかを判断できない場合、変換はエラーで終了します。たとえば、手書きのプロジェクトでボリュームと保存された Job が同じ PVC 名を使い、名前空間がどこにも記録されていない場合です。
+
+名前空間が記録されていないために変換が失敗した場合は、このバージョンの teachart で元のチャートを変換し直すか、エラーに示されたフィールドを手動で追加してください。
+`manifests` で名前空間を省略したリソースは、リリースの名前空間がわかる場合にだけ `claim` と比較できます。そのため、ボリュームの `claim` とトップレベルの `namespace` の両方が必要になることがあります。
+ボリュームに名前空間の情報がない場合は、`claimName` にその PVC 名を設定するだけで十分です。
 
 名前の衝突を避けるため、teachart は `<workload>-<container>` に `-inherited-env-<hash>` を付けます。
 ハッシュには、ワークロード名、NUL バイト一つ、コンテナ名を順に連結して計算した SHA-256 の先頭 12 桁の 16 進数を使います。
