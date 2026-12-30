@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -82,6 +83,7 @@ func TestTempDirIsPrivate(t *testing.T) {
 				func() { p.upgrade("v2") },
 				func() { p.mustRun(newRollbackCmd) },
 				func() {
+					require.NoError(t, release.CleanDir(p.path()))
 					_, err := p.root("template", "--dir", chart, "--save")
 					require.NoError(t, err)
 				},
@@ -100,23 +102,80 @@ func TestTempDirIsPrivate(t *testing.T) {
 }
 
 func TestTemplateCreatesTempDirOnlyForFiles(t *testing.T) {
-	tea, helm := teaTestChart(t), helmTestChart(t)
-	p := newTestProject(t)
-	for _, args := range [][]string{{"--dir", tea}, {"--dir", helm}, {"--dir", helm, "--save"}} {
-		_, err := p.root(append([]string{"template"}, args...)...)
-		require.NoError(t, err)
-		require.NoDirExists(t, p.path())
-	}
-	_, err := p.root("template", "--dir", tea, "--save", "--set", "broken=true")
-	require.ErrorContains(t, err, "broken chart")
-	require.NoDirExists(t, p.path())
+	brokenHelm := writePackageChart(t, map[string]string{
+		"Chart.yaml":         "apiVersion: v2\nname: demo\nversion: 1.0.0\n",
+		"templates/all.yaml": `{{ fail "broken chart" }}`,
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+		// failures maps arguments that make the command fail to the expected error.
+		failures map[string][]string
+	}{
+		{"teachart", []string{"--dir", teaTestChart(t)}, map[string][]string{
+			"broken chart": {"--dir", teaTestChart(t), "--set", "broken=true"},
+		}},
+		{"helm", []string{"--dir", helmChartDir}, map[string][]string{
+			"broken chart": {"--dir", brokenHelm},
+			"nodePort":     {"--dir", helmChartDir, "--set", "web.service.nodePort=99"},
+		}},
+		{"helm manifests", []string{"--dir", helmChartDir, "--show-manifests"}, map[string][]string{
+			"broken chart": {"--dir", brokenHelm, "--show-manifests"},
+			"nodePort":     {"--dir", helmChartDir, "--show-manifests", "--set", "web.service.nodePort=99"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestProject(t)
+			template := func(args ...string) (stdout, stderr string, err error) {
+				t.Helper()
+				return runTeachart(t, append([]string{"template", "--project-directory", p.global.ProjectDir,
+					"--temp-dir-name", p.global.TempDirName, "-p", p.global.ProjectName}, args...)...)
+			}
+			for message, args := range tc.failures {
+				_, _, err := template(append(slices.Clone(args), "--save")...)
+				require.ErrorContains(t, err, message)
+				require.Empty(t, projectEntries(t, p))
+			}
+			want, _, err := template(tc.args...)
+			require.NoError(t, err)
+			require.Empty(t, projectEntries(t, p))
 
-	_, err = p.root("template", "--dir", tea, "--save")
-	require.NoError(t, err)
-	require.FileExists(t, p.path("compose.yaml"))
-	if runtime.GOOS != "windows" {
-		require.Equal(t, fs.FileMode(0o700), filePerm(t, p.path()))
+			stdout, stderr, err := template(append(slices.Clone(tc.args), "--save")...)
+			require.NoError(t, err)
+			require.Equal(t, want, stdout)
+			require.Equal(t, []string{p.global.TempDirName}, projectEntries(t, p))
+			require.FileExists(t, p.path("compose.yaml"))
+			if tc.name != "teachart" {
+				compose, warnings, err := template("--dir", helmChartDir)
+				require.NoError(t, err)
+				require.Equal(t, warnings, stderr)
+				saved, err := os.ReadFile(p.path("compose.yaml"))
+				require.NoError(t, err)
+				require.Equal(t, compose, string(saved))
+				require.DirExists(t, p.path("files"))
+			}
+			if runtime.GOOS != "windows" {
+				require.Equal(t, fs.FileMode(0o700), filePerm(t, p.path()))
+			}
+		})
 	}
+}
+
+func TestShowManifestsWithoutConversion(t *testing.T) {
+	stdout, _, err := runTeachart(t, "template", helmChartDir, "-p", "demo", "--show-manifests", "--set", "web.service.nodePort=99")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "nodePort: 99")
+}
+
+func projectEntries(t *testing.T, p *testProject) []string {
+	t.Helper()
+	entries, err := os.ReadDir(p.global.ProjectDir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 func TestTempDirPermissionFailure(t *testing.T) {

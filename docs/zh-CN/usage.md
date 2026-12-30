@@ -65,7 +65,8 @@ teachart uninstall --timeout 30 --remove-orphans --rmi local --volumes --clean-t
 记录包含 chart、版本或提交以及你传入的 values，不会保存通过认证选项传入的仓库凭据。
 
 临时目录中的文件可能包含密码，因此 TeaChart 会将该目录的权限设为 `0700`。生成的文件保留各自的权限，例如 YAML 文件仍为 `0644`；阻止其他用户访问的是目录权限。
-已有项目会在下一次 `install`、`upgrade` 或 `rollback` 时收紧权限。在此之前，可以自行运行 `chmod 700 .teachart`。
+已有项目会在下一次 `install`、`upgrade` 或 `rollback` 时收紧权限。在此之前，可以自行运行 `chmod 700 .teachart`。如果使用了 `--temp-dir-name`，请改为对该选项指定的目录运行。
+在 Windows 上，或在不支持 Unix 权限的挂载点上（例如默认配置下 WSL 中的 `/mnt/c`），`0700` 可能不起作用，访问由系统自身的权限控制。
 
 `status` 读取安装记录并显示当前 chart 和容器状态。如果最近一次操作失败或中断，还会显示对应的版本。`list`（`ls`）列出本机上的 TeaChart 项目。
 给 `status` 加上 `--check-updates`，可以[检查 chart 有没有新版本](#检查新版本)。

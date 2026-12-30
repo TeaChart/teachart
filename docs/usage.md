@@ -65,7 +65,8 @@ Each successful `install`, `upgrade` or `rollback` saves the install record at `
 It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
 
 Files in the temporary directory may contain passwords, so TeaChart sets the directory to mode `0700`. Generated files keep their own modes, such as `0644` for YAML files; the directory is what keeps other users out.
-An existing project is tightened at its next `install`, `upgrade` or `rollback`. Until then, you can run `chmod 700 .teachart` yourself.
+An existing project is tightened at its next `install`, `upgrade` or `rollback`. Until then, you can run `chmod 700 .teachart` yourself. If you use `--temp-dir-name`, run it on that directory instead.
+On Windows, or on mounts without Unix permissions such as `/mnt/c` in WSL by default, mode `0700` may have no effect and the system's own permissions apply.
 
 `status` reads the record and shows the current chart and container states. If the latest operation failed or was interrupted, it also shows that revision. `list` (`ls`) shows TeaChart projects on this machine.
 Add `--check-updates` to `status` to [check for a newer chart version](#check-for-new-versions).

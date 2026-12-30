@@ -116,12 +116,7 @@ func tightenExistingTempDir(tempDir string) error {
 }
 
 func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOptions) error {
-	if opts.save {
-		if err := tightenExistingTempDir(opts.GetTempDir()); err != nil {
-			return err
-		}
-	}
-	if opts.showManifests {
+	if opts.showManifests && !opts.save {
 		rendered, err := renderHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 		if err != nil {
 			return err
@@ -133,7 +128,10 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 		return err
 	}
 
-	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if opts.save {
+		opts.helm.outputDir = opts.GetTempDir()
+	}
+	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 	if err != nil {
 		return err
 	}
@@ -142,6 +140,18 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprint(cmd.OutOrStdout(), string(content))
+	if opts.save {
+		if err := release.EnsureTempDir(opts.GetTempDir()); err != nil {
+			return err
+		}
+		if err := result.Write(opts.GetTempDir()); err != nil {
+			return err
+		}
+	}
+	output := string(content)
+	if opts.showManifests {
+		output = rendered.ManifestsYAML()
+	}
+	_, err = fmt.Fprint(cmd.OutOrStdout(), output)
 	return err
 }
