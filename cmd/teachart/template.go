@@ -4,14 +4,20 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/yp05327/teachart/pkg/engine"
+	"github.com/yp05327/teachart/pkg/engine/helm"
 	"github.com/yp05327/teachart/pkg/helmchart"
 	"github.com/yp05327/teachart/pkg/options"
+	"github.com/yp05327/teachart/pkg/release"
 	"helm.sh/helm/v3/pkg/cli/values"
 )
 
@@ -66,7 +72,10 @@ func runTemplate(cmd *cobra.Command, chart *resolvedChart, opts templateOptions)
 	if err != nil {
 		return err
 	}
-	files, err := renderEngine.Render(opts.values, opts.save)
+	files, err := renderEngine.Render(opts.values, false)
+	if err == nil && opts.save {
+		err = saveRendered(renderEngine, opts.GetTempDir(), files)
+	}
 	if err != nil && chart.forced {
 		return wrongChartTypeError(chart.chartType, err)
 	}
@@ -85,8 +94,29 @@ func runTemplate(cmd *cobra.Command, chart *resolvedChart, opts templateOptions)
 	return err
 }
 
+func saveRendered(renderEngine engine.RenderEngine, tempDir string, files map[string]string) error {
+	outputs, err := renderEngine.Outputs(files)
+	if err != nil {
+		return err
+	}
+	if len(outputs) == 0 {
+		return tightenExistingTempDir(tempDir)
+	}
+	if err := release.EnsureTempDir(tempDir); err != nil {
+		return err
+	}
+	return helm.WriteFiles(tempDir, outputs)
+}
+
+func tightenExistingTempDir(tempDir string) error {
+	if _, err := os.Stat(tempDir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return release.EnsureTempDir(tempDir)
+}
+
 func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOptions) error {
-	if opts.showManifests {
+	if opts.showManifests && !opts.save {
 		rendered, err := renderHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 		if err != nil {
 			return err
@@ -98,7 +128,10 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 		return err
 	}
 
-	_, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
+	if opts.save {
+		opts.helm.outputDir = opts.GetTempDir()
+	}
+	rendered, result, err := convertHelmChart(chart, opts.GlobalOptions, opts.helm, opts.values)
 	if err != nil {
 		return err
 	}
@@ -107,6 +140,18 @@ func runTemplateHelm(cmd *cobra.Command, chart *resolvedChart, opts templateOpti
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprint(cmd.OutOrStdout(), string(content))
+	if opts.save {
+		if err := release.EnsureTempDir(opts.GetTempDir()); err != nil {
+			return err
+		}
+		if err := result.Write(opts.GetTempDir()); err != nil {
+			return err
+		}
+	}
+	output := string(content)
+	if opts.showManifests {
+		output = rendered.ManifestsYAML()
+	}
+	_, err = fmt.Fprint(cmd.OutOrStdout(), output)
 	return err
 }

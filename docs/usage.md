@@ -64,6 +64,10 @@ Keep the temporary directory (by default, `.teachart` in the working directory).
 Each successful `install`, `upgrade` or `rollback` saves the install record at `<temp dir>/teachart-release.json` (default `.teachart/teachart-release.json`, mode `0600`).
 It stores the chart, version or commit, and your values. Repository credentials passed via authentication flags are never saved.
 
+Files in the temporary directory may contain passwords, so TeaChart sets the directory to mode `0700`. Generated files keep their own modes, such as `0644` for YAML files; the directory is what keeps other users out.
+An existing project is tightened at its next `install`, `upgrade` or `rollback`. Until then, you can run `chmod 700 .teachart` yourself. If you use `--temp-dir-name`, run it on that directory instead.
+On Windows, or on mounts without Unix permissions such as `/mnt/c` in WSL by default, mode `0700` may have no effect and the system's own permissions apply.
+
 `status` reads the record and shows the current chart and container states. If the latest operation failed or was interrupted, it also shows that revision. `list` (`ls`) shows TeaChart projects on this machine.
 Add `--check-updates` to `status` to [check for a newer chart version](#check-for-new-versions).
 `logs` shows all services or just the ones you name. Follow output with `--follow` (`-f`), limit lines per container with `--tail` (`-n`) or select a time range with `--since` and `--until`. Use `--timestamps` (`-t`) for timestamps, `--no-color` for plain output and `--no-log-prefix` to hide container prefixes.

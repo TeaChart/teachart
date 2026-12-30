@@ -110,7 +110,8 @@ func TestHistoryPermissions(t *testing.T) {
 	parent := t.TempDir()
 	control := filepath.Join(parent, "control")
 	require.NoError(t, os.Mkdir(control, 0755))
-	dir := filepath.Join(parent, ".teachart")
+	project := filepath.Join(parent, "project")
+	dir := filepath.Join(project, ".teachart")
 	mode := func(path string) os.FileMode {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
@@ -118,13 +119,48 @@ func TestHistoryPermissions(t *testing.T) {
 	}
 	for i := range 2 {
 		if i == 1 {
+			require.NoError(t, os.Chmod(dir, 0755))
 			require.NoError(t, os.Chmod(HistoryPath(dir), 0755))
 			require.NoError(t, os.Chmod(revisionPath(dir, 1), 0644))
 		}
 		require.NoError(t, WriteHistory(dir, historyEntry(1, OperationInstall, StatusPending)))
-		require.Equal(t, mode(control), mode(dir))
+		require.Equal(t, mode(control), mode(project))
+		require.Equal(t, os.FileMode(0700), mode(dir))
 		require.Equal(t, os.FileMode(0700), mode(HistoryPath(dir)))
 		require.Equal(t, os.FileMode(0600), mode(revisionPath(dir, 1)))
+	}
+}
+
+func TestEnsureTempDir(t *testing.T) {
+	parent := t.TempDir()
+	file := filepath.Join(parent, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	require.ErrorContains(t, EnsureTempDir(file), "expected a directory")
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support Unix permission bits")
+	}
+	control, project := filepath.Join(parent, "control"), filepath.Join(parent, "project")
+	require.NoError(t, os.Mkdir(control, 0755))
+	require.NoError(t, EnsureTempDir(filepath.Join(project, ".teachart")+"/"))
+	want, err := os.Stat(control)
+	require.NoError(t, err)
+	got, err := os.Stat(project)
+	require.NoError(t, err)
+	require.Equal(t, want.Mode(), got.Mode())
+
+	target, link := filepath.Join(parent, "target"), filepath.Join(parent, "link")
+	require.NoError(t, os.Mkdir(target, 0755))
+	require.NoError(t, os.Symlink(target, link))
+	for _, ensure := range []func() error{
+		func() error { return EnsureTempDir(link) },
+		func() error { return Write(link, validRelease(1)) },
+	} {
+		require.NoError(t, os.Chmod(target, 0755))
+		require.NoError(t, ensure())
+		info, err := os.Stat(target)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0700), info.Mode().Perm())
 	}
 }
 

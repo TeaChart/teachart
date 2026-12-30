@@ -129,6 +129,7 @@ For example, `templates/scripts/start.sh` becomes `.teachart/scripts/start.sh`.
 
 - TeaChart passes all rendered `.yaml` and `.yml` files with content to Docker Compose as configuration files.
 - It creates `.sh` files with mode `0755` and other files with mode `0644`.
+- Mount specific files or subdirectories, never the whole temporary directory. Its mode is `0700`, so a non-root container whose user differs from the host user cannot read it.
 - Use files whose names start with `_`, such as `_helpers.tpl`, for shared template definitions. These partials produce no output files.
 - To save files in another project subdirectory, pass a single directory name such as `--temp-dir-name .gen`. Use the same name when uninstalling.
 

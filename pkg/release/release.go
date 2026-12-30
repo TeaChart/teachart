@@ -252,10 +252,33 @@ func Write(tempDir string, r *Release) error {
 	if r == nil {
 		return errors.New("cannot write a nil release")
 	}
-	if err := os.MkdirAll(tempDir, 0700); err != nil {
+	if err := EnsureTempDir(tempDir); err != nil {
 		return err
 	}
 	return writeJSON(Path(tempDir), r.encoded())
+}
+
+// EnsureTempDir makes tempDir accessible only to its owner. The generated files may contain secrets, but
+// their own modes must let container users read them.
+func EnsureTempDir(tempDir string) error {
+	tempDir = filepath.Clean(tempDir)
+	if err := os.MkdirAll(filepath.Dir(tempDir), 0755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(tempDir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := os.Stat(tempDir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("cannot use %s as the temp directory: expected a directory", tempDir)
+	}
+	if info.Mode().Perm() == 0700 {
+		return nil
+	}
+	return os.Chmod(tempDir, 0700)
 }
 
 func writeJSON(path string, v any) error {
