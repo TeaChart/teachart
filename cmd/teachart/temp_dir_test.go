@@ -116,12 +116,12 @@ func TestTemplateCreatesTempDirOnlyForFiles(t *testing.T) {
 			"broken chart": {"--dir", teaTestChart(t), "--set", "broken=true"},
 		}},
 		{"helm", []string{"--dir", helmChartDir}, map[string][]string{
-			"broken chart": {"--dir", brokenHelm},
-			"nodePort":     {"--dir", helmChartDir, "--set", "web.service.nodePort=99"},
+			"broken chart":     {"--dir", brokenHelm},
+			"service demo-web": {"--dir", helmChartDir, "--set", "web.image.repository="},
 		}},
 		{"helm manifests", []string{"--dir", helmChartDir, "--show-manifests"}, map[string][]string{
-			"broken chart": {"--dir", brokenHelm, "--show-manifests"},
-			"nodePort":     {"--dir", helmChartDir, "--show-manifests", "--set", "web.service.nodePort=99"},
+			"broken chart":     {"--dir", brokenHelm, "--show-manifests"},
+			"service demo-web": {"--dir", helmChartDir, "--show-manifests", "--set", "web.image.repository="},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,9 +162,9 @@ func TestTemplateCreatesTempDirOnlyForFiles(t *testing.T) {
 }
 
 func TestShowManifestsWithoutConversion(t *testing.T) {
-	stdout, _, err := runTeachart(t, "template", helmChartDir, "-p", "demo", "--show-manifests", "--set", "web.service.nodePort=99")
+	stdout, _, err := runTeachart(t, "template", helmChartDir, "-p", "demo", "--show-manifests", "--set", "web.image.repository=")
 	require.NoError(t, err)
-	require.Contains(t, stdout, "nodePort: 99")
+	require.Contains(t, stdout, "kind: Deployment")
 }
 
 func projectEntries(t *testing.T, p *testProject) []string {
